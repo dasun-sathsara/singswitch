@@ -251,13 +251,23 @@ pub struct AppStore {
     snapshot_poll_force_pending: bool,
     _watcher: Option<RecommendedWatcher>,
     watcher_task: Option<Task<()>>,
-    /// Serialized writer for UI settings and the launch-at-login toggle.
+    /// Serialized writer for UI settings.
     ///
-    /// Both are fsync'd writes; doing them inside the click handler stalled
-    /// the UI thread (AGENTS.md: blocked operations go through the async
-    /// layer). A single channel keeps a strict order: two quick toggles
-    /// persist in the order they were clicked, never interleaved.
+    /// The save fsyncs; doing it inside the click handler stalled the UI
+    /// thread (AGENTS.md: blocked operations go through the async layer). A
+    /// single channel keeps a strict order: two quick toggles persist in the
+    /// order they were clicked, never interleaved.
     settings_save_tx: Option<smol::channel::Sender<SettingsSaveJob>>,
+    /// Serialized writer for the launch-at-login registration.
+    ///
+    /// The plist/registry entry and the settings file hold the same fact, and
+    /// only the platform's copy survives a relaunch. Two unawaited writes could
+    /// settle out of order when a slow enable lands after a fast disable,
+    /// so the registration read "enabled" while the setting said "disabled",
+    /// and the next launch snapped the switch back on. One ordered writer keeps
+    /// the last click last; the switch is then set from platform truth rather
+    /// than from the request.
+    launch_login_tx: Option<smol::channel::Sender<bool>>,
     /// Live Clash-style `selector`/`urltest` outbound groups for the active config.
     pub clash_groups: Vec<GroupInfo>,
     clash_endpoint: Option<ClashEndpoint>,
@@ -392,6 +402,7 @@ impl AppStore {
             _watcher: None,
             watcher_task: None,
             settings_save_tx: None,
+            launch_login_tx: None,
             clash_groups: Vec::new(),
             clash_endpoint: None,
             clash_groups_error: None,
@@ -850,36 +861,52 @@ impl AppStore {
     }
 
     pub fn toggle_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        // The toggle writes a LaunchAgent plist (create_dir_all + write) and
-        // then persists settings (fsync); both belong off the UI thread. The
-        // switch shows the requested state at once; a failure reverts it from
-        // the background task's completion.
+        // Show the request at once. The switch is controlled, so it
+        // only repaints from this notify. The ordered writer below settles it
+        // against platform truth. Writing the plist (create_dir_all +
+        // write) belongs off the UI thread (AGENTS.md).
         self.settings.launch_at_login = enabled;
-        self.persist_settings(cx);
+        cx.notify();
+        let Ok(()) = self.launch_login_sender(cx).try_send(enabled) else {
+            // The worker is gone only if the store is being dropped; a lost
+            // registration write then no longer matters to the session.
+            return;
+        };
+    }
+
+    /// Lazily spawn the one launch-at-login writer for this store.
+    fn launch_login_sender(&mut self, cx: &mut Context<Self>) -> smol::channel::Sender<bool> {
+        if let Some(tx) = &self.launch_login_tx {
+            return tx.clone();
+        }
+        let (tx, rx) = smol::channel::unbounded::<bool>();
+        self.launch_login_tx = Some(tx.clone());
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { set_launch_at_login(enabled) })
-                .await;
-            match result {
-                Ok(()) => {
-                    // The switch already shows the new state; no banner.
-                }
-                Err(err) => {
-                    let text = err.to_string();
-                    let _ = this.update(cx, |store, cx| {
-                        // Revert: the toggle claimed a change that did not
-                        // take, and a switch showing a lie is worse than a
-                        // switch flashing back.
-                        store.settings.launch_at_login = !enabled;
-                        store.persist_settings(cx);
+            while let Ok(enabled) = rx.recv().await {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { set_launch_at_login(enabled) })
+                    .await;
+                // Read back the registration instead of echoing the request:
+                // it is the only value that survives a relaunch, and a failed
+                // write must leave the switch where the platform actually is.
+                let settled = cx
+                    .background_executor()
+                    .spawn(async move { is_launch_at_login_enabled() })
+                    .await;
+                let failure = result.err().map(|err| err.to_string());
+                let _ = this.update(cx, |store, cx| {
+                    store.settings.launch_at_login = settled;
+                    store.persist_settings(cx);
+                    if let Some(text) = failure {
                         store.set_notice(NoticeOrigin::Settings, BannerTone::Error, text, cx);
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             }
         })
         .detach();
+        tx
     }
 
     /// The profile's on-disk text, as of the last snapshot.
