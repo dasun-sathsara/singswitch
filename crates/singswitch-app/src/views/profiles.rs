@@ -849,6 +849,10 @@ impl ProfilesView {
                             }),
                     ),
             )
+            .when_some(
+                crate::views::nodes::render_connection_groups(store, cx),
+                |card, groups| card.child(groups),
+            )
             .when_some(issue, |strip, reason| {
                 strip.child(connection_error("service-error", reason, cx))
             })

@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AsyncApp, Context, SharedString, Task, WeakEntity};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use singswitch_core::clash_groups::{
+    ClashEndpoint, GroupInfo, fetch_groups, find_groups, merge_live, read_config,
+    select_group_member,
+};
 use singswitch_core::controller::{Controller, Snapshot, StatusView};
 use singswitch_core::error::{ExitCode, Result as CoreResult, SingSwitchError};
 use singswitch_core::form_model::ProfileFormModel;
@@ -254,6 +258,13 @@ pub struct AppStore {
     /// layer). A single channel keeps a strict order: two quick toggles
     /// persist in the order they were clicked, never interleaved.
     settings_save_tx: Option<smol::channel::Sender<SettingsSaveJob>>,
+    /// Live Clash-style `selector`/`urltest` outbound groups for the active config.
+    pub clash_groups: Vec<GroupInfo>,
+    clash_endpoint: Option<ClashEndpoint>,
+    /// Why live selections are missing when the daemon was expected to answer.
+    pub clash_groups_error: Option<String>,
+    clash_groups_loaded: Option<(Option<String>, bool, u64)>,
+    clash_groups_task: Option<Task<()>>,
     _daemon_tasks: Vec<Task<()>>,
     snapshot_task: Option<Task<()>>,
     log_poll_task: Option<Task<()>>,
@@ -381,6 +392,11 @@ impl AppStore {
             _watcher: None,
             watcher_task: None,
             settings_save_tx: None,
+            clash_groups: Vec::new(),
+            clash_endpoint: None,
+            clash_groups_error: None,
+            clash_groups_loaded: None,
+            clash_groups_task: None,
             _daemon_tasks: Vec::new(),
             snapshot_task: None,
             log_poll_task: None,
@@ -552,6 +568,7 @@ impl AppStore {
         self.window_open = open;
         if open && !was_open {
             self.refresh_snapshot(false, cx);
+            self.refresh_clash_groups(true, cx);
             if self.should_poll_logs() {
                 self.poll_logs_async(cx);
             }
@@ -880,7 +897,7 @@ impl AppStore {
             .and_then(|p| p.raw.clone())
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot, bump_disk: bool) {
+    fn apply_snapshot(&mut self, snap: Snapshot, bump_disk: bool, cx: &mut Context<Self>) {
         let now_running = snap.running;
         if now_running {
             if self.connected_since.is_none() {
@@ -904,6 +921,7 @@ impl AppStore {
         if profiles_changed || bump_disk {
             self.disk_revision = self.disk_revision.wrapping_add(1);
         }
+        self.refresh_clash_groups(false, cx);
 
         // A snapshot that started before a create still lacks the new profile.
         // Let it skip the selection repair, once: the next poll will have it, and
@@ -982,7 +1000,7 @@ impl AppStore {
                     let confirmed_stop = store.stop_requested && !s.running;
                     let changed = s != store.snapshot;
                     if changed || force_disk_bump {
-                        store.apply_snapshot(s, force_disk_bump);
+                        store.apply_snapshot(s, force_disk_bump, cx);
                     }
                     if confirmed_stop {
                         store.stop_requested = false;
@@ -1153,7 +1171,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, false);
+                    store.apply_snapshot(s, false, cx);
                 }
                 match res {
                     Ok(()) => {
@@ -1228,7 +1246,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(()) => {
@@ -1301,7 +1319,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, false);
+                    store.apply_snapshot(s, false, cx);
                 }
                 match res {
                     Ok(()) => {
@@ -1449,7 +1467,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(()) => {
@@ -1558,7 +1576,7 @@ impl AppStore {
             let _ = this.update(cx, |store, cx| {
                 store.auto_sync_in_flight = false;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 // Only disturb the notice when the outcome deserves one: a
                 // clean cycle reports nothing (the user asked for freshness,
@@ -1634,7 +1652,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(_reloaded) => {
@@ -1675,7 +1693,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(report) => {
@@ -1742,7 +1760,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(reloaded) => {
@@ -1841,7 +1859,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, true);
+                    store.apply_snapshot(s, true, cx);
                 }
                 match res {
                     Ok(_) => {
@@ -2045,7 +2063,7 @@ impl AppStore {
                 store.busy_phase = None;
                 store.busy_target = None;
                 if let Some(s) = snap {
-                    store.apply_snapshot(s, false);
+                    store.apply_snapshot(s, false, cx);
                 }
                 match res {
                     Ok(out) if out.success => {
@@ -2391,6 +2409,145 @@ impl AppStore {
         });
         self._daemon_tasks.push(snap_task);
     }
+
+    /// Refresh Clash-style `selector`/`urltest` groups for the active config
+    /// unless the inputs they depend on are unchanged.
+    pub fn refresh_clash_groups(&mut self, force: bool, cx: &mut Context<Self>) {
+        let key = (
+            self.snapshot.active.clone(),
+            self.snapshot.running,
+            self.disk_revision,
+        );
+        let active_config = self.layout().active_config_path.clone();
+        let running = key.1;
+        if !force && self.clash_groups_loaded.as_ref() == Some(&key) {
+            return;
+        }
+        if !force && self.clash_groups_loaded.is_none() && key.0.is_none() && !running {
+            // Nothing activated yet and the first probe has not answered.
+            self.clash_groups_loaded = Some(key);
+            return;
+        }
+        self.clash_groups_loaded = Some(key.clone());
+
+        self.clash_groups_task = Some(cx.spawn(
+            async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let (declared, endpoint) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let config = read_config(&active_config).ok();
+                        let declared = config.as_ref().map(find_groups).unwrap_or_default();
+                        let endpoint = config.as_ref().and_then(ClashEndpoint::from_config);
+                        (declared, endpoint)
+                    })
+                    .await;
+
+                // The Clash API only answers while sing-box runs, and only for configs
+                // that opted in; both are checked here rather than in the fetch so a
+                // read-only profile costs no connection attempt.
+                let live = match (endpoint.clone(), running) {
+                    (Some(endpoint), true) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            fetch_groups(&endpoint.controller, endpoint.secret.as_deref())
+                        })
+                        .await
+                        .map_err(|err| describe_clash_error(&err)),
+                    _ => Ok(Vec::new()),
+                };
+
+                let _ = this.update(cx, |store, cx| {
+                    if store.clash_groups_loaded.as_ref() != Some(&key) {
+                        // A newer load already described a different state.
+                        return;
+                    }
+                    match live {
+                        Ok(live) => {
+                            store.clash_groups = merge_live(declared, &live);
+                            store.clash_groups_error = None;
+                        }
+                        Err(err) => {
+                            store.clash_groups = declared;
+                            store.clash_groups_error = Some(err);
+                        }
+                    }
+                    store.clash_endpoint = endpoint;
+                    cx.notify();
+                });
+            },
+        ));
+    }
+
+    /// Point a Clash `selector` group at another member through the daemon's
+    /// experimental Clash API. Runtime-only: never modifies profile files.
+    pub fn switch_clash_group(
+        &mut self,
+        group: String,
+        member: String,
+        origin: NoticeOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(endpoint) = self.clash_endpoint.clone() else {
+            return;
+        };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let (group_for_worker, member_for_worker) = (group.clone(), member.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    select_group_member(
+                        &endpoint.controller,
+                        endpoint.secret.as_deref(),
+                        &group_for_worker,
+                        &member_for_worker,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |store, cx| {
+                match &result {
+                    // No success banner: the control and tray submenu re-read
+                    // the daemon and show the new member themselves.
+                    Ok(()) => {
+                        if store.settings.auto_refresh_ip && store.window_open {
+                            store.refresh_ip(cx);
+                        }
+                    }
+                    Err(err) => {
+                        let message = describe_clash_error(err);
+                        store.set_notice(origin, BannerTone::Error, message.clone(), cx);
+                        if !store.window_open
+                            && let Some(ctrl) = &store.ctrl
+                        {
+                            ctrl.notifier
+                                .notify_error("Could not switch node", &message);
+                        }
+                    }
+                }
+                // The daemon is the authority on the new selection; ask it rather
+                // than assuming the switch landed as asked.
+                store.refresh_clash_groups(true, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// One line for inline Clash API errors: the human fact first, internal
+/// plumbing (URLs, errno text) kept out of the row.
+fn describe_clash_error(err: &SingSwitchError) -> String {
+    let refused = err
+        .message
+        .to_ascii_lowercase()
+        .contains("connection refused");
+    if refused {
+        return "live selections unavailable: the controller is not answering".to_string();
+    }
+    let mut hint = err.hints.first().cloned().unwrap_or_default();
+    if let Some((cut, _)) = hint.char_indices().nth(77) {
+        hint = format!("{}…", &hint[..cut]);
+    }
+    format!("{} — {}", err.message, hint)
 }
 
 fn classify_watch_event(
