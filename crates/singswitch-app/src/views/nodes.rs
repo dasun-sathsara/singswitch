@@ -106,6 +106,7 @@ fn render_group(group: &GroupInfo, running: bool, busy: bool, cx: &App) -> AnyEl
             Button::new(SharedString::from(format!("node-group-{tag}")))
                 .secondary()
                 .small()
+                .w(px(160.0))
                 .h(px(28.0))
                 .px(px(10.0))
                 .gap(px(6.0))
@@ -120,7 +121,7 @@ fn render_group(group: &GroupInfo, running: bool, busy: bool, cx: &App) -> AnyEl
                 .label(label)
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.min_w(px(176.0));
+                    let mut menu = menu.min_w(px(160.0)).max_w(px(160.0));
                     if members.len() > 10 {
                         menu = menu.scrollable(true).max_h(px(320.0));
                     }
