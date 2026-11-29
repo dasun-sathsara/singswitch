@@ -1,8 +1,10 @@
 use gpui_kit::{App, Entity, Menu, MenuItem, Subscription};
 use gpui_tray::{Icon, Tray};
+use singswitch_core::clash_groups::GroupKind;
 
 use crate::actions::{
-    DisconnectService, EditProfile, Noop, OpenLogsView, OpenMainWindow, QuitApp, SwitchProfile,
+    DisconnectService, EditProfile, Noop, OpenLogsView, OpenMainWindow, QuitApp, SwitchGroup,
+    SwitchProfile,
 };
 use crate::icons::{TrayVisualState, build_tray_icon};
 use crate::state::AppStore;
@@ -56,6 +58,7 @@ struct MenuFingerprint {
     active: Option<String>,
     selected: Option<String>,
     profiles: Vec<(String, bool)>,
+    groups: Vec<(String, Option<String>, Vec<String>)>,
 }
 
 impl MenuFingerprint {
@@ -69,6 +72,12 @@ impl MenuFingerprint {
             .iter()
             .map(|p| (p.name.clone(), p.ready()))
             .collect();
+        let groups = store
+            .clash_groups
+            .iter()
+            .filter(|g| g.kind == GroupKind::Selector)
+            .map(|g| (g.tag.clone(), g.selected.clone(), g.members.clone()))
+            .collect();
         Self {
             running: store.snapshot.running,
             probing: store.is_probing(),
@@ -76,6 +85,7 @@ impl MenuFingerprint {
             active: store.snapshot.active.clone(),
             selected: store.selected_profile.clone(),
             profiles,
+            groups,
         }
     }
 }
@@ -301,6 +311,10 @@ fn build_menu_items(store: &AppStore) -> Vec<MenuItem> {
         items.push(MenuItem::action("View logs", OpenLogsView));
     }
 
+    if snap.running {
+        items.extend(group_items(store, unavailable));
+    }
+
     let mut alternatives: Vec<_> = snap
         .profiles
         .iter()
@@ -341,6 +355,60 @@ fn build_menu_items(store: &AppStore) -> Vec<MenuItem> {
         }
     }
 
+    items
+}
+
+fn group_items(store: &AppStore, disabled: bool) -> Vec<MenuItem> {
+    let selectors: Vec<_> = store
+        .clash_groups
+        .iter()
+        .filter(|g| g.kind == GroupKind::Selector && !g.members.is_empty())
+        .collect();
+    if selectors.is_empty() {
+        return Vec::new();
+    }
+
+    let submenus: Vec<MenuItem> = selectors
+        .into_iter()
+        .map(|group| {
+            let label = match &group.selected {
+                Some(selected) => format!("{} · {selected}", group.tag),
+                None => group.tag.clone(),
+            };
+            let members = group
+                .members
+                .iter()
+                .map(|member| {
+                    let checked = group.selected.as_deref() == Some(member.as_str());
+                    MenuItem::action(
+                        member.clone(),
+                        SwitchGroup {
+                            group: group.tag.clone(),
+                            member: member.clone(),
+                        },
+                    )
+                    .checked(checked)
+                    .disabled(disabled)
+                })
+                .collect();
+            MenuItem::submenu(Menu {
+                name: label.into(),
+                items: members,
+                disabled,
+            })
+        })
+        .collect();
+
+    let mut items = vec![MenuItem::separator()];
+    if submenus.len() <= INLINE_PROFILE_LIMIT {
+        items.extend(submenus);
+    } else {
+        items.push(MenuItem::submenu(Menu {
+            name: "Nodes".into(),
+            items: submenus,
+            disabled,
+        }));
+    }
     items
 }
 

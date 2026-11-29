@@ -124,6 +124,12 @@ pub fn apply_preview_state(scene: &str, store: &Entity<AppStore>, cx: &mut App) 
                 setup_populated_snapshot(s);
             }
         }
+        if matches!(
+            scene,
+            "connections" | "profiles" | "notice" | "nodes" | "editor-guided" | "editor-json"
+        ) {
+            s.refresh_clash_groups(true, cx);
+        }
         cx.notify();
     });
 }

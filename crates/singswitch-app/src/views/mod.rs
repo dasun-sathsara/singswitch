@@ -20,7 +20,6 @@ use crate::shell::set_dock_visible;
 use crate::state::{AppStore, BannerTone, NoticeOrigin};
 use crate::theme::ThemePreference;
 use crate::views::logs::LogsView;
-use crate::views::nodes::NodesStrip;
 use crate::views::profiles::ProfilesView;
 use crate::views::settings::SettingsView;
 
@@ -29,7 +28,6 @@ pub struct WorkspaceShell {
     profiles: Entity<ProfilesView>,
     logs: Entity<LogsView>,
     settings: Entity<SettingsView>,
-    nodes: Entity<NodesStrip>,
     _subs: Vec<Subscription>,
 }
 
@@ -67,9 +65,15 @@ impl WorkspaceShell {
         let profiles = cx.new(|cx| ProfilesView::new(store.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(store.clone(), window, cx));
         let settings = cx.new(|_| SettingsView::new(store.clone()));
-        let nodes = cx.new(|cx| NodesStrip::new(store.clone(), window, cx));
 
         let mut subs = vec![cx.observe(&store, |_, _, cx| cx.notify())];
+
+        let store_activation = store.clone();
+        subs.push(cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                store_activation.update(cx, |s, cx| s.refresh_clash_groups(true, cx));
+            }
+        }));
 
         let store_appearance = store.clone();
         subs.push(window.observe_window_appearance(move |window, cx| {
@@ -91,18 +95,8 @@ impl WorkspaceShell {
             profiles,
             logs,
             settings,
-            nodes,
             _subs: subs,
         }
-    }
-
-    /// Forward a group switch to the nodes strip. Used by the one global
-    /// `SwitchGroup` handler registered at startup: popup menus draw outside
-    /// the element tree, so the dispatch must go through `App::on_action`.
-    pub fn switch_group(&mut self, group: String, member: String, cx: &mut Context<Self>) {
-        self.nodes.update(cx, |strip, cx| {
-            strip.start_switch(group, member, cx);
-        });
     }
 
     /// Stash the editor's unsaved buffer before the window is released.
@@ -263,9 +257,6 @@ impl Render for WorkspaceShell {
                 notice_strip(&self.store, NoticeOrigin::Toolbar, cx),
                 |el, notice| el.child(div().w_full().px(px(14.0)).py(px(4.0)).child(notice)),
             )
-            // Sits between the toolbar and the active stage, only on Connections:
-            // the node a selector points at is part of that screen's story.
-            .child(self.nodes.clone())
             .child(
                 div()
                     .flex_1()

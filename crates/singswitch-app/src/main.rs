@@ -381,18 +381,15 @@ mod desktop {
             open_or_focus_main_window(cx);
         });
 
-        // A group-switch popup menu draws outside the shell's element tree,
-        // so this needs an app-global handler. Exactly one, registered here
-        // at startup: a per-window registration (the old site) leaked one
-        // permanent listener per window open/close cycle. It resolves the
-        // live shell through the global state each dispatch, so a closed
-        // window's stale closure never accumulates and never answers.
+        // Both the connection card's popup menu and the tray menu dispatch
+        // `SwitchGroup`. Routing it directly through `AppStore` keeps switches
+        // working even when the main window is closed to the tray.
         cx.on_action(|action: &SwitchGroup, cx: &mut App| {
-            let Some(view) = cx.global::<AppGlobalState>().main_view.clone() else {
-                return;
-            };
-            view.update(cx, |shell, cx| {
-                shell.switch_group(action.group.clone(), action.member.clone(), cx);
+            let store = cx.global::<AppGlobalState>().store.clone();
+            let group = action.group.clone();
+            let member = action.member.clone();
+            store.update(cx, |s, cx| {
+                s.switch_clash_group(group, member, NoticeOrigin::Stage, cx);
             });
         });
     }
