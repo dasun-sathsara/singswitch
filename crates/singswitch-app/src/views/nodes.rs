@@ -104,14 +104,12 @@ fn render_group(group: &GroupInfo, running: bool, busy: bool, cx: &App) -> AnyEl
             let members = group.members.clone();
             let selected = group.selected.clone();
             Button::new(SharedString::from(format!("node-group-{tag}")))
-                .ghost()
+                .secondary()
+                .small()
                 .h(px(28.0))
                 .px(px(10.0))
                 .gap(px(6.0))
                 .rounded(px(6.0))
-                .bg(cx.theme().muted.opacity(0.5))
-                .border_1()
-                .border_color(cx.theme().border)
                 .text_xs()
                 .font_weight(fonts::EMPHASIS)
                 .text_color(if running {
@@ -122,11 +120,10 @@ fn render_group(group: &GroupInfo, running: bool, busy: bool, cx: &App) -> AnyEl
                 .label(label)
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = if members.len() > 10 {
-                        menu.scrollable(true).max_h(px(320.0))
-                    } else {
-                        menu
-                    };
+                    let mut menu = menu.min_w(px(176.0));
+                    if members.len() > 10 {
+                        menu = menu.scrollable(true).max_h(px(320.0));
+                    }
                     for member in &members {
                         let checked = selected.as_deref() == Some(member.as_str());
                         let action = SwitchGroup {
