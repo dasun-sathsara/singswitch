@@ -133,6 +133,7 @@ impl WorkspaceShell {
             .flex_1()
             .h_full()
             .items_center()
+            .when(cfg!(target_os = "macos"), |nav| nav.pl(px(12.0)))
             .pr(px(12.0))
             .child(
                 h_flex()
