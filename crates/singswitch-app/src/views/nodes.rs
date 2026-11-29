@@ -122,7 +122,11 @@ fn render_group(group: &GroupInfo, running: bool, busy: bool, cx: &App) -> AnyEl
                 .label(label)
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.scrollable(true).max_h(px(320.0));
+                    let mut menu = if members.len() > 10 {
+                        menu.scrollable(true).max_h(px(320.0))
+                    } else {
+                        menu
+                    };
                     for member in &members {
                         let checked = selected.as_deref() == Some(member.as_str());
                         let action = SwitchGroup {
