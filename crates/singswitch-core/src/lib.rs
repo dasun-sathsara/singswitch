@@ -20,3 +20,4 @@ pub mod runner;
 pub mod service;
 pub mod source;
 pub mod sudoers;
+pub mod updater;

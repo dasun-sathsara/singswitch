@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ use crate::service::win_rpc::{
 use crate::service::winsw::WinSwManager;
 use crate::service::{Health, Manager, RunState};
 use crate::source::{read_source, remove_source, sourced_profiles, write_source};
+use crate::updater;
 
 /// Wait after restart before sampling again to catch KeepAlive crash loops.
 pub const DEFAULT_SETTLE_DELAY: Duration = Duration::from_millis(2500);
@@ -238,6 +240,10 @@ impl Controller {
 
     pub fn notify_error(&self, title: &str, message: &str) {
         self.notifier.notify_error(title, message);
+    }
+
+    pub fn notify_info(&self, title: &str, message: &str) {
+        self.notifier.notify_info(title, message);
     }
 
     fn debug(&self, msg: impl AsRef<str>) {
@@ -1167,7 +1173,261 @@ impl Controller {
                 Ok(()) => PipeResponse::success(),
                 Err(e) => PipeResponse::from_error(&e),
             },
+            PipeRequest::InstallSingBox { .. } => {
+                PipeResponse::from_error(&SingSwitchError::permission(
+                    "updating the managed sing-box binary requires an explicit UAC elevation",
+                ))
+            }
         }
+    }
+
+    /// Replace the managed sing-box binary after a verified archive has been
+    /// downloaded. This method is called only by the explicitly elevated CLI
+    /// operation on Windows; the ordinary helper pipe rejects the request.
+    pub fn install_singbox_update(
+        &self,
+        archive_path: &std::path::Path,
+        expected_sha256: &str,
+        version: &str,
+    ) -> Result<()> {
+        if !matches!(
+            self.layout.platform,
+            PlatformKind::Windows | PlatformKind::Darwin
+        ) {
+            return Err(SingSwitchError::general(
+                "automatic sing-box replacement is unavailable on this platform",
+            )
+            .with_hint("download the release manually on this platform"));
+        }
+        updater::verify_archive(archive_path, expected_sha256)?;
+        let root = self.layout.managed_singbox_bin();
+        let Some(bin_dir) = root.parent() else {
+            return Err(SingSwitchError::general(
+                "could not determine the managed sing-box directory",
+            ));
+        };
+        if self.layout.platform == PlatformKind::Windows {
+            fs::create_dir_all(bin_dir)?;
+        }
+        let staging = if self.layout.platform == PlatformKind::Windows {
+            tempfile::Builder::new()
+                .prefix("singswitch-sing-box-extract-")
+                .tempdir_in(bin_dir)?
+        } else {
+            tempfile::Builder::new()
+                .prefix("singswitch-sing-box-extract-")
+                .tempdir()?
+        };
+        let executable = updater::extract_archive(archive_path, staging.path())?;
+        verify_executable(&executable, version)?;
+
+        if self.layout.platform == PlatformKind::Darwin {
+            return self.install_macos_singbox_update(&executable);
+        }
+
+        let was_running = self
+            .manager
+            .probe()
+            .map(|health| health.state == RunState::Running)
+            .unwrap_or(false);
+        if was_running {
+            self.manager.stop()?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if self
+                    .manager
+                    .probe()
+                    .is_ok_and(|health| health.state != RunState::Running)
+                {
+                    break;
+                }
+                (self.sleep_fn)(Duration::from_millis(150));
+            }
+            if self
+                .manager
+                .probe()
+                .is_ok_and(|health| health.state == RunState::Running)
+            {
+                return Err(SingSwitchError::service(
+                    "sing-box did not stop before the update",
+                ));
+            }
+        }
+
+        let old = root.with_extension("exe.singswitch-old");
+        let dll = bin_dir.join("libcronet.dll");
+        let old_dll = bin_dir.join("libcronet.dll.singswitch-old");
+        let _ = fs::remove_file(&old);
+        let _ = fs::remove_file(&old_dll);
+        let had_bin = root.is_file();
+        if had_bin {
+            fs::rename(&root, &old).map_err(|err| {
+                SingSwitchError::service(format!(
+                    "could not stage the current sing-box binary for replacement: {err}"
+                ))
+            })?;
+        }
+        let had_dll = dll.is_file();
+        if had_dll {
+            fs::rename(&dll, &old_dll).map_err(|err| {
+                if had_bin {
+                    let _ = fs::rename(&old, &root);
+                }
+                SingSwitchError::service(format!(
+                    "could not stage the current sing-box runtime DLL: {err}"
+                ))
+            })?;
+        }
+        let install_result = (|| {
+            fs::rename(&executable, &root)?;
+            if let Some(dll_name) = staging.path().join("libcronet.dll").file_name() {
+                let staged_dll = staging.path().join(dll_name);
+                if staged_dll.is_file() {
+                    fs::rename(staged_dll, &dll)?;
+                } else if had_dll {
+                    fs::rename(&old_dll, &dll)?;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        })();
+        if let Err(err) = install_result {
+            let _ = fs::remove_file(&root);
+            if had_bin {
+                let _ = fs::rename(&old, &root);
+            }
+            let _ = fs::remove_file(&dll);
+            if had_dll {
+                let _ = fs::rename(&old_dll, &dll);
+            }
+            return Err(SingSwitchError::service(format!(
+                "could not install sing-box {version}: {err}"
+            )));
+        }
+
+        if was_running && let Err(err) = self.manager.restart() {
+            let _ = fs::remove_file(&root);
+            if had_bin {
+                let _ = fs::rename(&old, &root);
+            }
+            let _ = fs::remove_file(&dll);
+            if had_dll {
+                let _ = fs::rename(&old_dll, &dll);
+            }
+            let _ = self.manager.restart();
+            return Err(SingSwitchError::service(format!(
+                "sing-box {version} was installed but did not restart: {err}"
+            )));
+        }
+        let _ = fs::remove_file(old);
+        let _ = fs::remove_file(old_dll);
+        Ok(())
+    }
+
+    fn install_macos_singbox_update(&self, executable: &std::path::Path) -> Result<()> {
+        let was_running = self
+            .manager
+            .probe()
+            .map(|health| health.state == RunState::Running)
+            .unwrap_or(false);
+        let target = self.layout.managed_singbox_bin();
+        let old = target.with_extension("singswitch-old");
+        let mut shell = String::from("set -eu\n");
+        if was_running {
+            shell.push_str(&format!(
+                "/bin/launchctl bootout {}\n",
+                shell_quote(std::path::Path::new(&self.layout.launchd_label))
+            ));
+        }
+        shell.push_str(&format!(
+            "/bin/rm -f {}\nif [ -e {} ]; then /bin/mv {} {}; fi\n",
+            shell_quote(&old),
+            shell_quote(&target),
+            shell_quote(&target),
+            shell_quote(&old),
+        ));
+        shell.push_str(&format!(
+            "rollback() {{ status=$?; if [ $status -ne 0 ]; then /bin/rm -f {target}; /bin/mv {old} {target} || true; {bootstrap}; fi; exit $status; }}\ntrap rollback EXIT\n",
+            target = shell_quote(&target),
+            old = shell_quote(&old),
+            bootstrap = if was_running {
+                format!(
+                    "/bin/launchctl bootstrap system {} || true",
+                    shell_quote(&self.layout.plist_path)
+                )
+            } else {
+                ":".to_string()
+            },
+        ));
+        shell.push_str(&format!(
+            "/usr/bin/install -m 755 -o root -g wheel {} {}\n",
+            shell_quote(executable),
+            shell_quote(&target),
+        ));
+        if was_running {
+            shell.push_str(&format!(
+                "/bin/launchctl bootstrap system {}\n",
+                shell_quote(&self.layout.plist_path),
+            ));
+        }
+        shell.push_str("trap - EXIT\n");
+        shell.push_str(&format!("/bin/rm -f {}\n", shell_quote(&old)));
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges",
+            shell
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        );
+        let mut command = std::process::Command::new("osascript");
+        command.arg("-e").arg(script);
+        let child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| {
+                SingSwitchError::permission(format!("could not request macOS authorization: {err}"))
+            })?;
+        let (status, output) =
+            crate::runner::wait_with_output(child, Duration::from_secs(300), || {
+                SingSwitchError::service("macOS authorization for the sing-box update timed out")
+            })?;
+        if !status.success() {
+            return Err(SingSwitchError::permission(format!(
+                "macOS did not install the sing-box update: {}",
+                crate::error::first_line(output.trim())
+            )));
+        }
+        Ok(())
+    }
+
+    /// Install a verified update through the existing explicit UAC fallback.
+    /// The ordinary helper pipe rejects binary replacement requests.
+    pub fn gui_install_singbox_update(
+        &self,
+        archive_path: &std::path::Path,
+        expected_sha256: &str,
+        version: &str,
+    ) -> Result<()> {
+        if self.layout.platform == PlatformKind::Windows && !crate::elevation::is_elevated() {
+            #[cfg(windows)]
+            {
+                let req = PipeRequest::InstallSingBox {
+                    archive_path: archive_path.to_string_lossy().into_owned(),
+                    expected_sha256: expected_sha256.to_string(),
+                    version: version.to_string(),
+                };
+                let response = run_windows_hidden_uac_op(&req)?;
+                response.into_result()?;
+                return Ok(());
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(SingSwitchError::permission(
+                    "Windows elevation is unavailable on this platform",
+                ));
+            }
+        }
+        self.install_singbox_update(archive_path, expected_sha256, version)
     }
 
     /// Execute a privileged operation for GUI callers:
@@ -1396,4 +1656,36 @@ fn find_singswitch_cli_exe() -> Option<PathBuf> {
         "",
     );
     (!fallback.as_os_str().is_empty() && fallback.is_file()).then_some(fallback)
+}
+
+fn verify_executable(path: &std::path::Path, expected_version: &str) -> Result<()> {
+    let mut command = std::process::Command::new(path);
+    command
+        .arg("version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command.spawn().map_err(|err| {
+        SingSwitchError::service(format!("the downloaded sing-box could not run: {err}"))
+    })?;
+    let (status, output) = crate::runner::wait_with_output(child, Duration::from_secs(20), || {
+        SingSwitchError::service("the downloaded sing-box did not answer its version command")
+    })?;
+    if !status.success() || !output.contains(expected_version) {
+        return Err(SingSwitchError::service(format!(
+            "the downloaded sing-box reported an unexpected version: {}",
+            crate::error::first_line(output.trim())
+        )));
+    }
+    Ok(())
+}
+
+fn shell_quote(path: &std::path::Path) -> String {
+    let value = path.to_string_lossy();
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
