@@ -111,6 +111,10 @@ impl TrayController {
         let tray = Tray::builder()
             .icon(icons.get(initial_visual))
             .tooltip(initial_tooltip.clone())
+            // Windows follows the shell convention: primary activation opens
+            // the window and the secondary click opens the native tray menu.
+            // On macOS, gpui-tray gives the attached menu precedence on the
+            // primary click, matching the menu-bar interaction there.
             .on_activate(OpenMainWindow)
             .menu(move |cx| build_tray_menu(store_for_menu.read(cx)))
             .build(cx)?;
@@ -143,16 +147,24 @@ impl TrayController {
             spin.update(visual, probing, &tray_for_obs, &icons.transitioning, cx);
 
             if visual != prev_visual {
-                let _ = tray_for_obs.set_icon(icons.get(visual), cx);
-                prev_visual = visual;
+                match tray_for_obs.set_icon(icons.get(visual), cx) {
+                    Ok(()) => prev_visual = visual,
+                    Err(err) => crate::diag::log(&format!(
+                        "tray: failed to update icon to {visual:?}: {err}"
+                    )),
+                }
             }
             if tooltip != prev_tooltip {
-                let _ = tray_for_obs.set_tooltip(Some(tooltip.clone()), cx);
-                prev_tooltip = tooltip;
+                match tray_for_obs.set_tooltip(Some(tooltip.clone()), cx) {
+                    Ok(()) => prev_tooltip = tooltip,
+                    Err(err) => crate::diag::log(&format!("tray: failed to update tooltip: {err}")),
+                }
             }
             if fp != prev_fp {
-                let _ = tray_for_obs.refresh_menu(cx);
-                prev_fp = fp;
+                match tray_for_obs.refresh_menu(cx) {
+                    Ok(()) => prev_fp = fp,
+                    Err(err) => crate::diag::log(&format!("tray: failed to refresh menu: {err}")),
+                }
             }
         });
 
@@ -163,7 +175,9 @@ impl TrayController {
     }
 
     pub fn close(&self, cx: &mut App) {
-        let _ = self.tray.close(cx);
+        if let Err(err) = self.tray.close(cx) {
+            crate::diag::log(&format!("tray: failed to close: {err}"));
+        }
     }
 }
 
@@ -228,8 +242,13 @@ impl GlobeSpin {
                     .await;
                 let reduce = reduce_motion();
                 let icon = if reduce { &resting } else { frame };
-                if cx.update(|cx| tray.set_icon(icon.clone(), cx)).is_err() || reduce {
-                    break;
+                match cx.update(|cx| tray.set_icon(icon.clone(), cx)) {
+                    Ok(()) if !reduce => {}
+                    Ok(()) => break,
+                    Err(err) => {
+                        crate::diag::log(&format!("tray: failed to update animation frame: {err}"));
+                        break;
+                    }
                 }
             }
         }));
