@@ -486,22 +486,11 @@ impl AppStore {
                             .as_ref()
                             .is_none_or(|old| old.version != update.version);
                         store.singbox_update = Some(update.clone());
-                        if changed {
-                            store.set_notice(
-                                NoticeOrigin::Settings,
-                                BannerTone::Warning,
-                                format!(
-                                    "sing-box {} is available. Open Settings to install it.",
-                                    update.version
-                                ),
-                                cx,
+                        if changed && let Some(ctrl) = &store.ctrl {
+                            ctrl.notify_info(
+                                "sing-box update available",
+                                &format!("Version {} is ready in Settings.", update.version),
                             );
-                            if let Some(ctrl) = &store.ctrl {
-                                ctrl.notify_info(
-                                    "sing-box update available",
-                                    &format!("Version {} is ready in Settings.", update.version),
-                                );
-                            }
                         }
                     }
                     Ok(None) => store.singbox_update = None,
