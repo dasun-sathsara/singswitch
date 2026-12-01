@@ -17,6 +17,10 @@ use crate::layout::PlatformKind;
 pub trait Notifier: Send + Sync {
     /// Report a failure the user may not be looking at. `title` names it.
     fn notify_error(&self, title: &str, message: &str);
+
+    /// Report an actionable non-error event, such as a security update. The
+    /// default is silent so CLI callers do not gain unsolicited UI output.
+    fn notify_info(&self, _title: &str, _message: &str) {}
 }
 
 /// Wraps an inner `Notifier` with a live toggle so Settings can disable desktop notifications.
@@ -37,6 +41,12 @@ impl Notifier for ToggleableNotifier {
             self.inner.notify_error(title, message);
         }
     }
+
+    fn notify_info(&self, title: &str, message: &str) {
+        if self.enabled.load(Ordering::Relaxed) {
+            self.inner.notify_info(title, message);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -55,6 +65,10 @@ impl AppleScriptNotifier {
 
 impl Notifier for AppleScriptNotifier {
     fn notify_error(&self, title: &str, message: &str) {
+        Self::send_with_title(title, message);
+    }
+
+    fn notify_info(&self, title: &str, message: &str) {
         Self::send_with_title(title, message);
     }
 }
@@ -101,6 +115,10 @@ impl WindowsToastNotifier {
 
 impl Notifier for WindowsToastNotifier {
     fn notify_error(&self, title: &str, message: &str) {
+        Self::send_toast(title, message);
+    }
+
+    fn notify_info(&self, title: &str, message: &str) {
         Self::send_toast(title, message);
     }
 }

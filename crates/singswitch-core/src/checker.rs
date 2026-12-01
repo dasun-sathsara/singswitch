@@ -14,10 +14,36 @@ const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// The 20s validation budget would make an unreachable server look like a hang
 /// rather than the answer "unreachable".
 const LATENCY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A speed probe gets a larger budget because it intentionally transfers a
+/// bounded body instead of measuring one round trip.
+const SPEED_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Endpoint the latency test fetches. A 204 with no body, so the measured time
 /// is the round trip and not the download.
 pub const DEFAULT_LATENCY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+
+/// Cloudflare's deterministic download endpoint. The `{bytes}` placeholder is
+/// replaced by the caller so the amount of data measured is explicit.
+pub const DEFAULT_SPEED_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes={bytes}";
+
+/// Result of a bounded download measurement through one profile outbound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpeedMeasurement {
+    pub bytes: u64,
+    pub elapsed: Duration,
+}
+
+impl SpeedMeasurement {
+    /// Convert the transfer into decimal megabits per second, matching the
+    /// convention used by network speed-test tools.
+    pub fn megabits_per_second(self) -> f64 {
+        let seconds = self.elapsed.as_secs_f64();
+        if seconds <= f64::EPSILON {
+            return 0.0;
+        }
+        self.bytes as f64 * 8.0 / seconds / 1_000_000.0
+    }
+}
 
 /// How much of sing-box's complaint to keep in a probe error.
 ///
@@ -54,6 +80,40 @@ impl ExecChecker {
 
     fn run_singbox(&self, args: &[&str]) -> Result<(bool, String)> {
         self.run_singbox_with_timeout(args, self.timeout)
+    }
+
+    /// Run a command while discarding its stdout. Speed probes intentionally
+    /// download several megabytes; retaining that body in the diagnostic
+    /// capture buffer would cap the transfer at the pipe limit and corrupt the
+    /// measurement.
+    fn run_singbox_discard_stdout(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(bool, String)> {
+        let bin = self.resolve()?;
+        let mut cmd = Command::new(&bin);
+        cmd.args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = cmd.spawn().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                SingSwitchError::sing_box_missing()
+            } else {
+                SingSwitchError::general(format!("could not run {}: {err}", bin.display()))
+            }
+        })?;
+        crate::runner::wait_with_output(child, timeout, || {
+            SingSwitchError::general(format!("sing-box timed out after {}s", timeout.as_secs()))
+                .with_hint("check that the profile's server is reachable")
+        })
+        .map(|(status, output)| (status.success(), output))
     }
 
     /// Run the managed binary with a caller-chosen deadline.
@@ -169,6 +229,64 @@ impl ExecChecker {
             tail.trim()
         ))
         .with_hint("check the outbound's server and that it is reachable from this machine"))
+    }
+
+    /// Measure a bounded download through `outbound_tag` without activating the
+    /// profile. The URL must return at least `bytes` of deterministic content;
+    /// the default Cloudflare endpoint does exactly that.
+    pub fn probe_download_speed_bytes(
+        &self,
+        config: &[u8],
+        outbound_tag: &str,
+        url: &str,
+        bytes: u64,
+    ) -> Result<SpeedMeasurement> {
+        let tag = outbound_tag.trim();
+        if tag.is_empty() {
+            return Err(SingSwitchError::validation(
+                "this profile has no outbound tag to test".to_string(),
+            )
+            .with_hint("give the outbound a tag in the JSON tab"));
+        }
+        if !(256 * 1024..=64 * 1024 * 1024).contains(&bytes) {
+            return Err(SingSwitchError::validation(
+                "speed-test size must be between 256 KiB and 64 MiB".to_string(),
+            ));
+        }
+        let inert = neutralise_side_effects(config)?;
+        let temp = temp_profile_copy("singswitch-speed-", &inert)?;
+        let path = temp.path().to_string_lossy().into_owned();
+        let started = Instant::now();
+        let (ok, output) = self
+            .run_singbox_discard_stdout(
+                &["tools", "fetch", "-c", &path, "-o", tag, url],
+                SPEED_TIMEOUT,
+            )
+            .map_err(|err| {
+                err.with_hint("the speed test needs sing-box 1.14 or newer and a reachable server")
+            })?;
+        if ok {
+            return Ok(SpeedMeasurement {
+                bytes,
+                elapsed: started.elapsed().max(Duration::from_micros(1)),
+            });
+        }
+        let cleaned = crate::logs::strip_ansi(&output);
+        let trimmed = cleaned.trim();
+        let tail: String = trimmed
+            .chars()
+            .rev()
+            .take(PROBE_ERROR_TAIL)
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+        Err(
+            SingSwitchError::general(format!("speed test through {tag} failed: {}", tail.trim()))
+                .with_hint(
+                    "check the outbound's server and that it is reachable from this machine",
+                ),
+        )
     }
 }
 

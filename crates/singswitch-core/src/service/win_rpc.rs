@@ -49,6 +49,14 @@ pub enum PipeRequest {
     },
     EnsureProfilesDir,
     RepairWindowsHelper,
+    /// Explicitly elevated only. The interactive helper rejects this variant;
+    /// replacing the managed binary must never be available through the normal
+    /// unprivileged profile-control pipe.
+    InstallSingBox {
+        archive_path: String,
+        expected_sha256: String,
+        version: String,
+    },
 }
 
 /// Structured response returned by `singswitch-agent` or `singswitch --elevated-op`.

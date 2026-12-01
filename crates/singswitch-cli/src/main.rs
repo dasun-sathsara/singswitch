@@ -1178,7 +1178,21 @@ fn run_elevated_op_file(req_path: &Path, out_path: Option<&Path>) -> ExitCode {
         }
     };
     let resp = match Controller::from_system(None) {
-        Ok(ctrl) => ctrl.handle_pipe_request(req),
+        Ok(ctrl) => match req {
+            PipeRequest::InstallSingBox {
+                archive_path,
+                expected_sha256,
+                version,
+            } => match ctrl.install_singbox_update(
+                Path::new(&archive_path),
+                &expected_sha256,
+                &version,
+            ) {
+                Ok(()) => PipeResponse::success(),
+                Err(err) => PipeResponse::from_error(&err),
+            },
+            other => ctrl.handle_pipe_request(other),
+        },
         Err(err) => PipeResponse::from_error(&err),
     };
     let code = ExitCode::from_i32(resp.code);

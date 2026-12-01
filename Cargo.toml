@@ -23,6 +23,9 @@ clap_complete = "4.5"
 dirs = "6"
 notify = "8.2"
 regex = "1"
+# Update verification/extraction: compare release versions, hash archives, and
+# unpack the official zip/tar.gz without shelling out to platform tools.
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` everywhere: the app pulls it in transitively but a
 # standalone CLI build does not, so the same `apply_to_json_str_reporting`
@@ -31,6 +34,10 @@ serde = { version = "1", features = ["derive"] }
 # into whole-file diffs on profiles both binaries touch.
 serde_json = { version = "1", features = ["preserve_order"] }
 smol = "2"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }

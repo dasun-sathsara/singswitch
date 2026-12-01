@@ -66,3 +66,13 @@ that user the config directory. No sudoers rule names a wildcard or a user-writa
 
 The scoped rules and typed Windows RPC stop SingSwitch from executing arbitrary commands. They do
 not constrain what sing-box itself writes once it holds root.
+
+## Binary updates
+
+The desktop updater reads only the official stable sing-box release endpoint, selects the exact
+host asset, verifies its SHA-256 digest, rejects unsafe archive paths, and runs the extracted binary
+through `version` before installation. Windows replacement is an explicit UAC operation; the normal
+interactive helper pipe rejects update requests. macOS replacement uses an administrator-authenticated
+`osascript` operation because the managed binary is root-owned. The service is stopped before
+replacement and restarted only after the new executable has been staged, with the previous
+executable and Windows runtime DLL retained for rollback if restart fails.
