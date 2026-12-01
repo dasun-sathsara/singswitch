@@ -153,6 +153,7 @@ impl WorkspaceShell {
                         let store = self.store.clone();
                         let is_active = selected == tab;
                         let has_errors = tab == NavTab::Logs && errors > 0;
+                        let has_update = tab == NavTab::Settings && s.singbox_update.is_some();
 
                         h_flex()
                             .id(SharedString::from(format!("nav-{tab:?}")))
@@ -201,6 +202,15 @@ impl WorkspaceShell {
                                         .font_weight(fonts::EMPHASIS)
                                         .text_color(cx.theme().danger)
                                         .child(errors.to_string()),
+                                )
+                            })
+                            .when(has_update, |btn| {
+                                btn.child(
+                                    div()
+                                        .size(px(6.0))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(cx.theme().primary),
                                 )
                             })
                             .on_click(move |_, _, cx| {

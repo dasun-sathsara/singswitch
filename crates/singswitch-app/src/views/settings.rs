@@ -471,11 +471,30 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
         .border_color(cx.theme().border)
         .bg(surface(cx))
         .child(
-            div()
-                .text_xs()
-                .font_weight(fonts::EMPHASIS)
-                .text_color(cx.theme().muted_foreground)
-                .child("SING-BOX UPDATES"),
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(fonts::EMPHASIS)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("SING-BOX UPDATES"),
+                )
+                .when(update.is_some(), |row| {
+                    row.child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded_full()
+                            .bg(cx.theme().accent)
+                            .text_size(px(11.0))
+                            .font_weight(fonts::EMPHASIS)
+                            .text_color(cx.theme().accent_foreground)
+                            .child("Update available"),
+                    )
+                }),
         )
         .child(
             h_flex()

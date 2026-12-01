@@ -273,6 +273,17 @@ pub fn extract_archive(archive: &Path, staging: &Path) -> Result<PathBuf> {
             std::io::copy(&mut entry, &mut output).map_err(|err| {
                 SingSwitchError::general(format!("could not extract {target_name}: {err}"))
             })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).map_err(
+                    |err| {
+                        SingSwitchError::general(format!(
+                            "could not mark {target_name} executable: {err}"
+                        ))
+                    },
+                )?;
+            }
             found = Some(destination);
         }
     }
