@@ -737,11 +737,18 @@ impl ProfilesView {
                                                     .child(label),
                                             )
                                             .when(connected, |row| {
+                                                let ver = store
+                                                    .singbox_version
+                                                    .as_deref()
+                                                    .map(|v| format!("· sing-box {v}"))
+                                                    .unwrap_or_else(|| {
+                                                        "· sing-box active".to_string()
+                                                    });
                                                 row.child(
                                                     div()
                                                         .text_xs()
                                                         .text_color(cx.theme().muted_foreground)
-                                                        .child("· sing-box active"),
+                                                        .child(ver),
                                                 )
                                             })
                                             .when(
@@ -951,7 +958,7 @@ impl ProfilesView {
             })
             .child(
                 Button::new("library-add")
-                    .secondary()
+                    .primary()
                     .h(px(32.0))
                     .icon(IconName::CirclePlus)
                     .label("Add profile")
@@ -1123,7 +1130,7 @@ impl ProfilesView {
             .bg(if live {
                 cx.theme().success.opacity(0.06)
             } else if selected {
-                cx.theme().muted.opacity(0.4)
+                cx.theme().accent.opacity(0.55)
             } else {
                 gpui_kit::Hsla::transparent_black()
             })
