@@ -64,7 +64,7 @@ impl WorkspaceShell {
 
         let profiles = cx.new(|cx| ProfilesView::new(store.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(store.clone(), window, cx));
-        let settings = cx.new(|_| SettingsView::new(store.clone()));
+        let settings = cx.new(|cx| SettingsView::new(store.clone(), window, cx));
 
         let mut subs = vec![cx.observe(&store, |_, _, cx| cx.notify())];
 
@@ -78,7 +78,12 @@ impl WorkspaceShell {
         let store_appearance = store.clone();
         subs.push(window.observe_window_appearance(move |window, cx| {
             if store_appearance.read(cx).settings.theme == ThemePreference::System {
-                crate::theme::apply_theme(ThemePreference::System, Some(window), cx);
+                crate::theme::apply_theme(
+                    ThemePreference::System,
+                    store_appearance.read(cx).settings.palette,
+                    Some(window),
+                    cx,
+                );
             }
         }));
 

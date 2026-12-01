@@ -15,7 +15,7 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, relative,
 };
-use singswitch_core::checker::{DEFAULT_LATENCY_PROBE_URL, ExecChecker};
+use singswitch_core::checker::ExecChecker;
 use singswitch_core::form_model::{DEFAULT_SERVER_PORT, DEFAULT_TUN_MTU, ProfileFormModel};
 use singswitch_core::readiness::{Field, tun_advisory};
 use std::rc::Rc;
@@ -741,6 +741,9 @@ impl ProfileEditorPanel {
     /// spawns a process and waits on the network, neither of which may happen on
     /// the UI thread.
     fn test_latency(&mut self, cx: &mut Context<Self>) {
+        if !self.store.read(cx).settings.latency_testing_enabled {
+            return;
+        }
         let Some(name) = self.loaded_profile.clone() else {
             return;
         };
@@ -763,6 +766,7 @@ impl ProfileEditorPanel {
         };
         let model = Box::new(model);
         let tag = model.outbound_tag.clone();
+        let probe_url = self.store.read(cx).settings.latency_probe_url.clone();
 
         self.latency_generation = self.latency_generation.wrapping_add(1);
         let generation = self.latency_generation;
@@ -779,7 +783,7 @@ impl ProfileEditorPanel {
                     // and a missing binary belongs in the readout like any other
                     // probe failure instead of being swallowed here.
                     let result = ExecChecker::default()
-                        .probe_latency_bytes(content.as_bytes(), &tag, DEFAULT_LATENCY_PROBE_URL)
+                        .probe_latency_bytes(content.as_bytes(), &tag, &probe_url)
                         .map_err(|err| crate::state::error_text(&err));
                     (name, result)
                 })
@@ -1339,8 +1343,13 @@ impl ProfileEditorPanel {
             .as_deref()
             .and_then(|name| self.latency_readout(name, form.as_ref().ok()));
         let busy = readout.as_ref().is_some_and(|r| r.busy);
-        let can_test = form.as_ref().is_ok_and(Self::latency_testable);
-        let message = readout.as_ref().map(|r| r.text.clone()).unwrap_or_default();
+        let enabled = self.store.read(cx).settings.latency_testing_enabled;
+        let can_test = enabled && form.as_ref().is_ok_and(Self::latency_testable);
+        let message = if enabled {
+            readout.as_ref().map(|r| r.text.clone()).unwrap_or_default()
+        } else {
+            "Disabled in Settings".to_string()
+        };
         let failed = readout.as_ref().is_some_and(|r| r.failed);
         let colour = match failed {
             true => cx.theme().danger,

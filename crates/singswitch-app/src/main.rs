@@ -96,8 +96,8 @@ mod desktop {
             if let Some(scene) = crate::preview::preview_scene() {
                 crate::preview::apply_preview_state(&scene, &store, cx);
             }
-            let theme_pref = store.read(cx).settings.theme;
-            apply_theme(theme_pref, None, cx);
+            let settings = store.read(cx).settings.clone();
+            apply_theme(settings.theme, settings.palette, None, cx);
             // Bind first: macOS menu key equivalents are captured once when
             // the menu is built, so building menus before the bindings gave
             // every app-action item no shortcut to display.
