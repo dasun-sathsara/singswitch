@@ -31,6 +31,7 @@ const ACTIVE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
 // The file watcher already reacts to config writes, so the poll behind a hidden
 // window only guards against a daemon that died unnoticed.
 const BACKGROUND_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(180);
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const SNAPSHOT_TICK_INTERVAL: Duration = Duration::from_secs(1);
 const WATCHER_DEBOUNCE: Duration = Duration::from_millis(150);
 /// How long an administrator password dialog may stay open.
@@ -71,6 +72,14 @@ pub struct Notice {
 pub struct LatencyReading {
     pub since_disk_revision: u64,
     pub result: Result<Duration, String>,
+}
+
+/// The last download-speed probe for one profile, pinned to the config revision
+/// it measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeedReading {
+    pub since_disk_revision: u64,
+    pub result: Result<singswitch_core::checker::SpeedMeasurement, String>,
 }
 
 /// Tone of a notice strip. Only `Warning` and `Error` are raised in practice:
@@ -205,6 +214,11 @@ pub struct AppStore {
     /// Profiles with a probe currently running, so a second click on the same
     /// row cannot stack a second `tools fetch`.
     latency_in_flight: HashSet<String>,
+    pub speed_results: std::collections::HashMap<String, SpeedReading>,
+    speed_in_flight: HashSet<String>,
+    pub singbox_update: Option<singswitch_core::updater::BinaryUpdate>,
+    update_check_in_flight: bool,
+    last_update_check: Instant,
     pub editor_validation: Option<(String, EditorValidationState)>,
     pub selected_tab: NavTab,
     pub selected_profile: Option<String>,
@@ -374,6 +388,11 @@ impl AppStore {
             }),
             latency_results: std::collections::HashMap::new(),
             latency_in_flight: HashSet::new(),
+            speed_results: std::collections::HashMap::new(),
+            speed_in_flight: HashSet::new(),
+            singbox_update: None,
+            update_check_in_flight: false,
+            last_update_check: Instant::now(),
             editor_validation: None,
             selected_tab: NavTab::Profiles,
             editing: false,
@@ -421,6 +440,9 @@ impl AppStore {
         // The poller's first tick waits a full interval, so ask now. This runs
         // on the background executor and cannot delay the first frame.
         store.refresh_snapshot(false, cx);
+        if store.settings.update_checks_enabled {
+            store.check_singbox_update(cx);
+        }
         store
     }
 
@@ -432,6 +454,107 @@ impl AppStore {
     /// Whether a latency probe is running for one profile, for the render side.
     pub fn latency_probing(&self, name: &str) -> bool {
         self.latency_in_flight.contains(name)
+    }
+
+    pub fn speed_probing(&self, name: &str) -> bool {
+        self.speed_in_flight.contains(name)
+    }
+
+    /// Check the official stable sing-box release feed without blocking the UI.
+    pub fn check_singbox_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_check_in_flight {
+            return;
+        }
+        let Some(ctrl) = self.ctrl.clone() else {
+            return;
+        };
+        self.update_check_in_flight = true;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let current = ctrl.checker.version()?;
+                    singswitch_core::updater::check_latest(&current)
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.update_check_in_flight = false;
+                match result {
+                    Ok(Some(update)) => {
+                        let changed = store
+                            .singbox_update
+                            .as_ref()
+                            .is_none_or(|old| old.version != update.version);
+                        store.singbox_update = Some(update.clone());
+                        if changed {
+                            store.set_notice(
+                                NoticeOrigin::Settings,
+                                BannerTone::Warning,
+                                format!(
+                                    "sing-box {} is available. Open Settings to install it.",
+                                    update.version
+                                ),
+                                cx,
+                            );
+                            if let Some(ctrl) = &store.ctrl {
+                                ctrl.notify_info(
+                                    "sing-box update available",
+                                    &format!("Version {} is ready in Settings.", update.version),
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => store.singbox_update = None,
+                    Err(err) => crate::diag::log(&format!("sing-box update check failed: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download, verify, elevate, and atomically install the available binary.
+    pub fn install_singbox_update(&mut self, cx: &mut Context<Self>) {
+        if self.busy_phase.is_some() {
+            return;
+        }
+        let Some(update) = self.singbox_update.clone() else {
+            return;
+        };
+        let Some(ctrl) = self.ctrl.clone() else {
+            return;
+        };
+        self.busy_phase = Some(format!("Updating sing-box to {}...", update.version));
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let archive = singswitch_core::updater::download(&update)?;
+                    ctrl.gui_install_singbox_update(archive.path(), &update.sha256, &update.version)
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.busy_phase = None;
+                match result {
+                    Ok(()) => {
+                        store.singbox_update = None;
+                        // Success is visible in the update card and the service
+                        // state; routine success banners are deliberately absent.
+                        store.dismiss_notice(cx);
+                        store.refresh_snapshot(true, cx);
+                    }
+                    Err(err) => store.set_notice(
+                        NoticeOrigin::Settings,
+                        BannerTone::Error,
+                        error_text(&err),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn is_probing(&self) -> bool {
@@ -833,12 +956,66 @@ impl AppStore {
     pub fn set_theme_preference(&mut self, pref: ThemePreference, cx: &mut Context<Self>) {
         self.settings.theme = pref;
         self.persist_settings(cx);
-        apply_theme(pref, None, cx);
+        apply_theme(pref, self.settings.palette, None, cx);
+        cx.notify();
+    }
+
+    pub fn set_theme_palette(
+        &mut self,
+        palette: crate::theme::ThemePalette,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.palette = palette;
+        self.persist_settings(cx);
+        apply_theme(self.settings.theme, palette, None, cx);
         cx.notify();
     }
 
     pub fn set_auto_refresh_ip(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.auto_refresh_ip = enabled;
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_latency_testing_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.latency_testing_enabled = enabled;
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_speed_testing_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.speed_testing_enabled = enabled;
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_update_checks_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.update_checks_enabled = enabled;
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_latency_probe_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if let Ok(url) = singswitch_core::remote::normalise_profile_url(&url) {
+            self.settings.latency_probe_url = url;
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_speed_test_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if let Ok(url) = singswitch_core::remote::normalise_profile_url(&url) {
+            self.settings.speed_test_url = url;
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_speed_test_bytes(&mut self, bytes: u64, cx: &mut Context<Self>) {
+        self.settings.speed_test_bytes = bytes.clamp(
+            crate::theme::MIN_SPEED_TEST_BYTES,
+            crate::theme::MAX_SPEED_TEST_BYTES,
+        );
         self.persist_settings(cx);
         cx.notify();
     }
@@ -942,6 +1119,8 @@ impl AppStore {
             // A profile that no longer exists takes its latency reading with it;
             // a renamed-away entry must not paint a row for a name that is gone.
             self.latency_results
+                .retain(|name, _| snap.profiles.iter().any(|p| &p.name == name));
+            self.speed_results
                 .retain(|name, _| snap.profiles.iter().any(|p| &p.name == name));
         }
         self.snapshot = snap;
@@ -1926,6 +2105,9 @@ impl AppStore {
     /// Testing must never touch the running daemon: `tools fetch` only
     /// pre-starts the outbound.
     pub fn test_profile_latency(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.settings.latency_testing_enabled {
+            return;
+        }
         if self.latency_in_flight.contains(&name) {
             return;
         }
@@ -1938,6 +2120,7 @@ impl AppStore {
         else {
             return;
         };
+        let probe_url = self.settings.latency_probe_url.clone();
         self.latency_in_flight.insert(name.clone());
         cx.notify();
 
@@ -1959,11 +2142,7 @@ impl AppStore {
                             false => Err(format!("{probe_name} has no outbound to test")),
                         })?;
                     singswitch_core::checker::ExecChecker::default()
-                        .probe_latency(
-                            &path,
-                            &tag,
-                            singswitch_core::checker::DEFAULT_LATENCY_PROBE_URL,
-                        )
+                        .probe_latency(&path, &tag, &probe_url)
                         .map_err(|err| crate::state::error_text(&err))
                 })
                 .await;
@@ -1973,6 +2152,70 @@ impl AppStore {
                 store.latency_results.insert(
                     name.clone(),
                     LatencyReading {
+                        since_disk_revision: store.disk_revision,
+                        result,
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Run a bounded download-speed probe through a named profile's outbound.
+    /// The transfer is deliberately independent from the running daemon, just
+    /// like latency testing, and the reading is pinned to the profile revision.
+    pub fn test_profile_speed(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.settings.speed_testing_enabled || self.speed_in_flight.contains(&name) {
+            return;
+        }
+        let Some(path) = self
+            .snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.name == name)
+            .map(|profile| profile.path.clone())
+        else {
+            return;
+        };
+        let url = self
+            .settings
+            .speed_test_url
+            .replace("{bytes}", &self.settings.speed_test_bytes.to_string());
+        let bytes = self.settings.speed_test_bytes;
+        self.speed_in_flight.insert(name.clone());
+        cx.notify();
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let probe_name = name.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let tag = std::fs::read_to_string(&path)
+                        .map_err(|err| format!("could not read {probe_name}: {err}"))
+                        .and_then(|raw| {
+                            ProfileFormModel::from_json_str(&raw)
+                                .map_err(|err| format!("{probe_name} is not a valid config: {err}"))
+                        })
+                        .and_then(|model| {
+                            model
+                                .has_managed_outbound
+                                .then_some(model.outbound_tag)
+                                .ok_or_else(|| format!("{probe_name} has no outbound to test"))
+                        })?;
+                    let content = std::fs::read(&path)
+                        .map_err(|err| format!("could not read {probe_name}: {err}"))?;
+                    singswitch_core::checker::ExecChecker::default()
+                        .probe_download_speed_bytes(&content, &tag, &url, bytes)
+                        .map_err(|err| crate::state::error_text(&err))
+                })
+                .await;
+
+            let _ = this.update(cx, |store, cx| {
+                store.speed_in_flight.remove(&name);
+                store.speed_results.insert(
+                    name,
+                    SpeedReading {
                         since_disk_revision: store.disk_revision,
                         result,
                     },
@@ -2427,6 +2670,12 @@ impl AppStore {
                         // another wake-up a second and another thing to cancel
                         // when the store goes away.
                         store.maybe_auto_sync(cx);
+                        if store.settings.update_checks_enabled
+                            && store.last_update_check.elapsed() >= UPDATE_CHECK_INTERVAL
+                        {
+                            store.last_update_check = Instant::now();
+                            store.check_singbox_update(cx);
+                        }
                     })
                     .is_ok();
                 if !keep_going {

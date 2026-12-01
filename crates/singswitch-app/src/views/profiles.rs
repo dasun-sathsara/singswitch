@@ -1,6 +1,7 @@
 use crate::fonts;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -14,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::icons::TrayVisualState;
-use crate::state::{AppStore, BannerTone, LatencyReading, NoticeOrigin};
+use crate::state::{AppStore, BannerTone, LatencyReading, NoticeOrigin, SpeedReading};
 use crate::views::editor::{ProfileEditorPanel, format_latency};
 use singswitch_core::logs::contains_ignore_ascii_case;
 use singswitch_core::profile::Profile;
@@ -584,6 +585,37 @@ impl ProfilesView {
 
         let connected = snap.running && visual == TrayVisualState::Connected;
         let broken = visual == TrayVisualState::Broken;
+        let accent = div()
+            .id("connection-accent")
+            .w(px(3.0))
+            .flex_none()
+            .rounded_full()
+            .bg(if connected {
+                cx.theme().success
+            } else if broken {
+                cx.theme().danger
+            } else if visual == TrayVisualState::Transitioning {
+                cx.theme().warning
+            } else {
+                cx.theme().muted_foreground.opacity(0.4)
+            });
+        let accent = if visual == TrayVisualState::Transitioning {
+            use gpui_kit::linear;
+            use gpui_kit::{Animation, AnimationExt as _};
+            accent
+                .with_animation(
+                    gpui_kit::ElementId::Name("connection-accent-pulse".into()),
+                    Animation::new(Duration::from_millis(900))
+                        .repeat()
+                        .with_easing(linear),
+                    |this, delta| {
+                        this.opacity(0.62 + 0.38 * (delta * std::f32::consts::TAU).sin().abs())
+                    },
+                )
+                .into_any_element()
+        } else {
+            accent.into_any_element()
+        };
 
         v_flex()
             .w_full()
@@ -604,22 +636,7 @@ impl ProfilesView {
                     .w_full()
                     .items_stretch()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .id("connection-accent")
-                            .w(px(3.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(if connected {
-                                cx.theme().success
-                            } else if broken {
-                                cx.theme().danger
-                            } else if visual == TrayVisualState::Transitioning {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().muted_foreground.opacity(0.4)
-                            }),
-                    )
+                    .child(accent)
                     // LEFT: Status & Profile Identity
                     .child(
                         h_flex()
@@ -1033,10 +1050,11 @@ impl ProfilesView {
                                     .pl(px(32.0))
                                     .child("PROFILE"),
                             )
-                            .child(div().w(px(200.0)).flex_none().child("SERVER / ENDPOINT"))
+                            .child(div().w(px(170.0)).flex_none().child("SERVER / ENDPOINT"))
                             .child(div().w(px(90.0)).flex_none().child("LATENCY"))
-                            .child(div().w(px(110.0)).flex_none().child("STATUS"))
-                            .child(div().w(px(150.0)).flex_none()),
+                            .child(div().w(px(100.0)).flex_none().child("DOWNLOAD"))
+                            .child(div().w(px(100.0)).flex_none().child("STATUS"))
+                            .child(div().w(px(140.0)).flex_none()),
                     )
                     .child(
                         v_flex()
@@ -1170,7 +1188,7 @@ impl ProfilesView {
                     )
                     .child(
                         div()
-                            .w(px(200.0))
+                            .w(px(170.0))
                             .flex_none()
                             .font_family(fonts::mono_family())
                             .text_size(px(12.0))
@@ -1179,9 +1197,10 @@ impl ProfilesView {
                             .child(endpoint.unwrap_or_else(|| "—".into())),
                     )
                     .child(self.render_latency_cell(profile, row, store, busy, cx))
+                    .child(self.render_speed_cell(profile, row, store, busy, cx))
                     .child(
                         h_flex()
-                            .w(px(110.0))
+                            .w(px(100.0))
                             .flex_none()
                             .items_center()
                             .gap(px(6.0))
@@ -1196,7 +1215,7 @@ impl ProfilesView {
                     )
                     .child(
                         h_flex()
-                            .w(px(150.0))
+                            .w(px(140.0))
                             .flex_none()
                             .justify_end()
                             .gap(px(4.0))
@@ -1267,8 +1286,11 @@ impl ProfilesView {
         let reading: Option<&LatencyReading> = store.latency_results.get(&name);
         let stale = reading.is_some_and(|r| r.since_disk_revision != store.disk_revision);
         let probing = store.latency_probing(&name);
+        let enabled = store.settings.latency_testing_enabled;
 
-        let (text, color) = if probing {
+        let (text, color) = if !enabled {
+            ("Off".to_string(), cx.theme().muted_foreground.opacity(0.6))
+        } else if probing {
             ("Testing…".to_string(), cx.theme().muted_foreground)
         } else if stale {
             ("—".to_string(), cx.theme().muted_foreground.opacity(0.6))
@@ -1297,9 +1319,71 @@ impl ProfilesView {
                 .icon(IconName::Gauge)
                 .accessibility_label(format!("Test latency for {}", profile.name))
                 .loading(probing)
-                .disabled(probing || !testable || busy)
+                .disabled(!enabled || probing || !testable || busy)
                 .on_click(move |_, _, cx| {
                     test.update(cx, |s, cx| s.test_profile_latency(test_name.clone(), cx));
+                }),
+            )
+            .child(
+                div()
+                    .font_family(fonts::mono_family())
+                    .text_xs()
+                    .truncate()
+                    .text_color(color)
+                    .child(text),
+            )
+    }
+
+    fn render_speed_cell(
+        &self,
+        profile: &Profile,
+        row: usize,
+        store: &AppStore,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let name = profile.name.clone();
+        let testable = profile.config_parsed && profile.facts.endpoint.is_some();
+        let reading: Option<&SpeedReading> = store.speed_results.get(&name);
+        let stale = reading.is_some_and(|r| r.since_disk_revision != store.disk_revision);
+        let probing = store.speed_probing(&name);
+        let enabled = store.settings.speed_testing_enabled;
+        let (text, color) = if !enabled {
+            ("Off".to_string(), cx.theme().muted_foreground.opacity(0.6))
+        } else if probing {
+            ("Testing…".to_string(), cx.theme().muted_foreground)
+        } else if stale {
+            ("—".to_string(), cx.theme().muted_foreground.opacity(0.6))
+        } else {
+            match reading.map(|r| &r.result) {
+                Some(Ok(measurement)) => (
+                    format!("{:.1} Mbps", measurement.megabits_per_second()),
+                    crate::theme::success_text(cx),
+                ),
+                Some(Err(message)) => (truncate_label(message, 18), cx.theme().danger),
+                None => ("—".to_string(), cx.theme().muted_foreground.opacity(0.6)),
+            }
+        };
+        let test = self.store.clone();
+        let test_name = name.clone();
+        h_flex()
+            .w(px(100.0))
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                Button::new(gpui_kit::ElementId::NamedInteger(
+                    "speed".into(),
+                    row as u64,
+                ))
+                .ghost()
+                .xsmall()
+                .icon(IconName::CloudDownload)
+                .accessibility_label(format!("Test download speed for {}", profile.name))
+                .loading(probing)
+                .disabled(!enabled || probing || !testable || busy)
+                .on_click(move |_, _, cx| {
+                    test.update(cx, |s, cx| s.test_profile_speed(test_name.clone(), cx));
                 }),
             )
             .child(

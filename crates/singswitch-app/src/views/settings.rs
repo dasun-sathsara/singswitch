@@ -1,29 +1,64 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use singswitch_core::layout::Layout;
 
 use crate::fonts;
 use crate::state::{AppStore, NoticeOrigin};
-use crate::theme::{ThemePreference, surface};
+use crate::theme::{ThemePalette, ThemePreference, surface};
 
 pub struct SettingsView {
     store: Entity<AppStore>,
+    latency_url: Entity<InputState>,
+    speed_url: Entity<InputState>,
+    _subs: [gpui_kit::Subscription; 2],
 }
 
 impl SettingsView {
-    pub fn new(store: Entity<AppStore>) -> Self {
-        Self { store }
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let latency_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(store.read(cx).settings.latency_probe_url.clone())
+                .placeholder("https://example.com/204")
+        });
+        let speed_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(store.read(cx).settings.speed_test_url.clone())
+                .placeholder("https://speed.cloudflare.com/__down?bytes={bytes}")
+        });
+        let latency_store = store.clone();
+        let latency_sub = cx.subscribe(&latency_url, move |_, state, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                latency_store.update(cx, |s, cx| {
+                    s.set_latency_probe_url(state.read(cx).value().to_string(), cx)
+                });
+            }
+        });
+        let speed_store = store.clone();
+        let speed_sub = cx.subscribe(&speed_url, move |_, state, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                speed_store.update(cx, |s, cx| {
+                    s.set_speed_test_url(state.read(cx).value().to_string(), cx)
+                });
+            }
+        });
+        Self {
+            store,
+            latency_url,
+            speed_url,
+            _subs: [latency_sub, speed_sub],
+        }
     }
 }
 
@@ -60,14 +95,27 @@ impl Render for SettingsView {
                     ),
             )
             .when_some(notice, |el, notice| el.child(notice))
-            .child(render_appearance_card(settings.theme, &self.store, cx))
-            .child(render_behavior_card(&settings, &self.store, cx))
+            .child(render_appearance_card(
+                settings.theme,
+                settings.palette,
+                &self.store,
+                cx,
+            ))
+            .child(render_behavior_card(
+                &settings,
+                &self.store,
+                &self.latency_url,
+                &self.speed_url,
+                cx,
+            ))
+            .child(render_update_card(&self.store, cx))
             .child(render_paths_card(layout, cx))
     }
 }
 
 fn render_appearance_card(
     current: ThemePreference,
+    palette: ThemePalette,
     store: &Entity<AppStore>,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
@@ -143,6 +191,55 @@ fn render_appearance_card(
                         )),
                 ),
         )
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(cx.theme().border.opacity(0.5))
+                .child(
+                    v_flex()
+                        .gap(px(2.0))
+                        .child(div().text_sm().font_medium().child("Palette"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    "Choose the atmosphere while keeping status meanings intact.",
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(cx.theme().muted.opacity(0.6))
+                        .border_1()
+                        .border_color(cx.theme().border.opacity(0.5))
+                        .child(palette_button(ThemePalette::Aster, palette, store))
+                        .child(palette_button(ThemePalette::Slate, palette, store))
+                        .child(palette_button(ThemePalette::Ember, palette, store)),
+                ),
+        )
+}
+
+fn palette_button(target: ThemePalette, current: ThemePalette, store: &Entity<AppStore>) -> Button {
+    let store = store.clone();
+    Button::new(SharedString::from(format!(
+        "palette-{}",
+        target.label().to_lowercase()
+    )))
+    .h(px(28.0))
+    .when(current == target, Button::secondary)
+    .when(current != target, Button::ghost)
+    .label(target.label())
+    .on_click(move |_, _, cx| {
+        store.update(cx, |s, cx| s.set_theme_palette(target, cx));
+    })
 }
 
 fn theme_button(
@@ -168,6 +265,8 @@ fn theme_button(
 fn render_behavior_card(
     settings: &crate::theme::UiSettings,
     store: &Entity<AppStore>,
+    latency_url: &Entity<InputState>,
+    speed_url: &Entity<InputState>,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
     let store_login = store.clone();
@@ -186,7 +285,7 @@ fn render_behavior_card(
                 .text_xs()
                 .font_weight(fonts::EMPHASIS)
                 .text_color(cx.theme().muted_foreground)
-                .child("STARTUP AND NOTIFICATIONS"),
+                .child("BEHAVIOR AND NETWORK TESTS"),
         )
         .child(setting_switch_row(
             SwitchRowSpec {
@@ -214,9 +313,224 @@ fn render_behavior_card(
             },
             cx,
         ))
+        .child(setting_switch_row(
+            SwitchRowSpec {
+                id: "set-update-checks",
+                title: "Check for sing-box updates",
+                description: "Check the official stable release feed every six hours.",
+                checked: settings.update_checks_enabled,
+                border_top: true,
+            },
+            {
+                let store = store.clone();
+                move |checked, _, cx| {
+                    store.update(cx, |s, cx| s.set_update_checks_enabled(*checked, cx));
+                }
+            },
+            cx,
+        ))
+        .child(setting_switch_row(
+            SwitchRowSpec {
+                id: "set-latency-testing",
+                title: "Enable latency tests",
+                description: "Allow profile rows to measure round-trip time through an outbound.",
+                checked: settings.latency_testing_enabled,
+                border_top: true,
+            },
+            {
+                let store = store.clone();
+                move |checked, _, cx| {
+                    store.update(cx, |s, cx| s.set_latency_testing_enabled(*checked, cx));
+                }
+            },
+            cx,
+        ))
+        .child(network_test_url_row(
+            "Latency endpoint",
+            "A small 204/empty response used for round-trip timing.",
+            latency_url,
+            cx,
+        ))
+        .child(setting_switch_row(
+            SwitchRowSpec {
+                id: "set-speed-testing",
+                title: "Enable speed tests",
+                description: "Allow profile rows to measure bounded download throughput.",
+                checked: settings.speed_testing_enabled,
+                border_top: true,
+            },
+            {
+                let store = store.clone();
+                move |checked, _, cx| {
+                    store.update(cx, |s, cx| s.set_speed_testing_enabled(*checked, cx));
+                }
+            },
+            cx,
+        ))
+        .child(network_test_url_row(
+            "Speed endpoint",
+            "Use a {bytes} placeholder so the transfer size stays bounded.",
+            speed_url,
+            cx,
+        ))
+        .child(render_speed_size_row(settings.speed_test_bytes, store, cx))
         // Desktop notifications are reserved for failures (AGENTS.md); there is
         // no routine event left to toggle, so the row is gone.
         .child(render_auto_sync_row(settings, store, cx))
+}
+
+fn render_speed_size_row(bytes: u64, store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElement {
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    const CHOICES: [(u64, &str); 4] = [
+        (1024 * 1024, "1 MiB"),
+        (4 * 1024 * 1024, "4 MiB"),
+        (16 * 1024 * 1024, "16 MiB"),
+        (64 * 1024 * 1024, "64 MiB"),
+    ];
+    let label = CHOICES
+        .iter()
+        .find(|(value, _)| *value == bytes)
+        .map(|(_, label)| *label)
+        .unwrap_or("Custom");
+    let store_for_menu = store.clone();
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .pt(px(8.0))
+        .child(
+            v_flex()
+                .flex_1()
+                .pr(px(12.0))
+                .child(div().text_sm().child("Download sample size"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Larger samples are steadier but use more data."),
+                ),
+        )
+        .child(
+            Button::new("set-speed-size")
+                .secondary()
+                .small()
+                .min_w(px(90.0))
+                .label(label)
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for (value, label) in CHOICES {
+                        let store = store_for_menu.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.to_string())
+                                .checked(value == bytes)
+                                .on_click(move |_, _, cx| {
+                                    store.update(cx, |s, cx| s.set_speed_test_bytes(value, cx));
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+        .into_any_element()
+}
+
+fn network_test_url_row(
+    title: &'static str,
+    description: &'static str,
+    input: &Entity<InputState>,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .pt(px(8.0))
+        .child(div().text_sm().child(title))
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(description),
+        )
+        .child(Input::new(input).cleanable(true))
+}
+
+fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElement {
+    let snapshot = store.read(cx);
+    let update = snapshot.singbox_update.clone();
+    let busy = snapshot.is_busy();
+    let can_install = cfg!(windows) || cfg!(target_os = "macos");
+    let store_install = store.clone();
+    let store_check = store.clone();
+    v_flex()
+        .w_full()
+        .p(px(12.0))
+        .gap(px(8.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(surface(cx))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(fonts::EMPHASIS)
+                .text_color(cx.theme().muted_foreground)
+                .child("SING-BOX UPDATES"),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(div().text_sm().child(match update.as_ref() {
+                            Some(update) => format!("Version {} is ready", update.version),
+                            None => "Sing-box is up to date".to_string(),
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if can_install {
+                                    "Downloads are verified before the managed binary is replaced."
+                                } else {
+                                    "Downloads are verified; replace the managed binary manually on this platform."
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .child(
+                            Button::new("check-singbox-update")
+                                .secondary()
+                                .small()
+                                .label("Check now")
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    store_check.update(cx, |s, cx| s.check_singbox_update(cx));
+                                }),
+                        )
+                        .when(update.is_some(), |row| {
+                            row.child(
+                                Button::new("install-singbox-update")
+                                    .primary()
+                                    .small()
+                                    .label(if can_install { "Install" } else { "Manual only" })
+                                    .disabled(busy || !can_install)
+                                    .on_click(move |_, _, cx| {
+                                        store_install
+                                            .update(cx, |s, cx| s.install_singbox_update(cx));
+                                    }),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 /// One row presenting the auto-sync interval as a labeled value with a menu
