@@ -10,7 +10,7 @@ use singswitch_core::service::{Health, RunState};
 
 use crate::actions::NavTab;
 use crate::state::{AppStore, LogRecord};
-use crate::theme::ThemePreference;
+use crate::theme::{ThemePalette, ThemePreference};
 
 pub fn preview_scene() -> Option<String> {
     flag_value("--preview").or_else(|| std::env::var("SINGSWITCH_PREVIEW").ok())
@@ -23,6 +23,16 @@ pub fn preview_theme() -> Option<ThemePreference> {
             "dark" => ThemePreference::Dark,
             "light" => ThemePreference::Light,
             _ => ThemePreference::System,
+        })
+}
+
+pub fn preview_palette() -> Option<ThemePalette> {
+    flag_value("--palette")
+        .or_else(|| std::env::var("SINGSWITCH_PALETTE").ok())
+        .map(|p| match p.to_lowercase().as_str() {
+            "slate" => ThemePalette::Slate,
+            "ember" => ThemePalette::Ember,
+            _ => ThemePalette::Aster,
         })
 }
 
@@ -296,6 +306,7 @@ fn setup_populated_snapshot(s: &mut AppStore) {
     };
 
     s.selected_profile = Some("home-vless".to_string());
+    s.singbox_version = Some("1.14.4".to_string());
     // Show one measured and one failed reading in the LATENCY column, so the
     // captures exercise both states.
     s.latency_results.insert(

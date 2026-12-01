@@ -45,7 +45,7 @@ pub struct LogsView {
     filtered_indices: Rc<Vec<usize>>,
     item_sizes: Rc<Vec<GpuiSize<Pixels>>>,
 
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 impl LogsView {
@@ -63,6 +63,7 @@ impl LogsView {
                 store_sub.update(cx, |s, cx| s.set_log_search(query, cx));
             }
         });
+        let store_observer = cx.observe(&store, |_, _, cx| cx.notify());
 
         Self {
             store,
@@ -78,7 +79,7 @@ impl LogsView {
             cached_front: None,
             filtered_indices: Rc::new(Vec::new()),
             item_sizes: Rc::new(Vec::new()),
-            _sub: sub,
+            _subs: [sub, store_observer],
         }
     }
 

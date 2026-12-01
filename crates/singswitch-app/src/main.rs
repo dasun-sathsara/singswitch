@@ -93,6 +93,9 @@ mod desktop {
             if let Some(theme) = crate::preview::preview_theme() {
                 store.update(cx, |s, _| s.settings.theme = theme);
             }
+            if let Some(palette) = crate::preview::preview_palette() {
+                store.update(cx, |s, _| s.settings.palette = palette);
+            }
             if let Some(scene) = crate::preview::preview_scene() {
                 crate::preview::apply_preview_state(&scene, &store, cx);
             }

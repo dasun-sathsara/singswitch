@@ -216,8 +216,11 @@ pub struct AppStore {
     latency_in_flight: HashSet<String>,
     pub speed_results: std::collections::HashMap<String, SpeedReading>,
     speed_in_flight: HashSet<String>,
+    pub singbox_version: Option<String>,
     pub singbox_update: Option<singswitch_core::updater::BinaryUpdate>,
-    update_check_in_flight: bool,
+    pub update_check_in_flight: bool,
+    pub update_install_version: Option<String>,
+    pub update_installed_version: Option<String>,
     last_update_check: Instant,
     pub editor_validation: Option<(String, EditorValidationState)>,
     pub selected_tab: NavTab,
@@ -390,8 +393,11 @@ impl AppStore {
             latency_in_flight: HashSet::new(),
             speed_results: std::collections::HashMap::new(),
             speed_in_flight: HashSet::new(),
+            singbox_version: None,
             singbox_update: None,
             update_check_in_flight: false,
+            update_install_version: None,
+            update_installed_version: None,
             last_update_check: Instant::now(),
             editor_validation: None,
             selected_tab: NavTab::Profiles,
@@ -442,8 +448,31 @@ impl AppStore {
         store.refresh_snapshot(false, cx);
         if store.settings.update_checks_enabled {
             store.check_singbox_update(cx);
+        } else {
+            store.refresh_singbox_version(cx);
         }
         store
+    }
+
+    /// Read the managed `sing-box` version off the UI thread so Settings and
+    /// Connections show it even when automatic update checks are disabled.
+    pub fn refresh_singbox_version(&mut self, cx: &mut Context<Self>) {
+        let Some(ctrl) = self.ctrl.clone() else {
+            return;
+        };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let version = cx
+                .background_executor()
+                .spawn(async move { ctrl.checker.version().ok() })
+                .await;
+            if let Some(version) = version {
+                let _ = this.update(cx, |store, cx| {
+                    store.singbox_version = Some(version);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Whether the state on screen is still the placeholder.
@@ -462,25 +491,29 @@ impl AppStore {
 
     /// Check the official stable sing-box release feed without blocking the UI.
     pub fn check_singbox_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_check_in_flight {
+        if self.update_check_in_flight || self.update_install_version.is_some() {
             return;
         }
         let Some(ctrl) = self.ctrl.clone() else {
             return;
         };
         self.update_check_in_flight = true;
+        cx.notify();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let current = ctrl.checker.version()?;
-                    singswitch_core::updater::check_latest(&current)
+                    let update = singswitch_core::updater::check_latest(&current)?;
+                    Ok::<_, SingSwitchError>((current, update))
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 store.update_check_in_flight = false;
                 match result {
-                    Ok(Some(update)) => {
+                    Ok((current, Some(update))) => {
+                        store.singbox_version = Some(current);
+                        store.update_installed_version = None;
                         let changed = store
                             .singbox_update
                             .as_ref()
@@ -493,7 +526,10 @@ impl AppStore {
                             );
                         }
                     }
-                    Ok(None) => store.singbox_update = None,
+                    Ok((current, None)) => {
+                        store.singbox_version = Some(current);
+                        store.singbox_update = None;
+                    }
                     Err(err) => crate::diag::log(&format!("sing-box update check failed: {err}")),
                 }
                 cx.notify();
@@ -504,7 +540,7 @@ impl AppStore {
 
     /// Download, verify, elevate, and atomically install the available binary.
     pub fn install_singbox_update(&mut self, cx: &mut Context<Self>) {
-        if self.busy_phase.is_some() {
+        if self.busy_phase.is_some() || self.update_install_version.is_some() {
             return;
         }
         let Some(update) = self.singbox_update.clone() else {
@@ -513,6 +549,8 @@ impl AppStore {
         let Some(ctrl) = self.ctrl.clone() else {
             return;
         };
+        self.update_install_version = Some(update.version.clone());
+        self.update_installed_version = None;
         self.busy_phase = Some(format!("Updating sing-box to {}...", update.version));
         cx.notify();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -520,13 +558,25 @@ impl AppStore {
                 .background_executor()
                 .spawn(async move {
                     let archive = singswitch_core::updater::download(&update)?;
-                    ctrl.gui_install_singbox_update(archive.path(), &update.sha256, &update.version)
+                    ctrl.gui_install_singbox_update(
+                        archive.path(),
+                        &update.sha256,
+                        &update.version,
+                    )?;
+                    let installed = ctrl
+                        .checker
+                        .version()
+                        .unwrap_or_else(|_| update.version.clone());
+                    Ok::<String, SingSwitchError>(installed)
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
+                store.update_install_version = None;
                 store.busy_phase = None;
                 match result {
-                    Ok(()) => {
+                    Ok(installed_version) => {
+                        store.singbox_version = Some(installed_version.clone());
+                        store.update_installed_version = Some(installed_version);
                         store.singbox_update = None;
                         // Success is visible in the update card and the service
                         // state; routine success banners are deliberately absent.

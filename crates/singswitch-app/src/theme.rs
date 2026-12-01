@@ -231,25 +231,25 @@ struct PaletteColors {
 
 fn palette_colors(palette: ThemePalette, dark: bool) -> PaletteColors {
     match (palette, dark) {
-        // Aster: restrained indigo with a cool paper white and a blue-black
-        // dark canvas. The accent stays rare, reserved for action and focus.
+        // Aster: restrained indigo with a cool slate-paper canvas and an
+        // obsidian-navy dark canvas.
         (ThemePalette::Aster, false) => PaletteColors {
-            background: 0xF7F8FB,
+            background: 0xEEF1F8,
             foreground: 0x171A24,
-            muted: 0xECEEF5,
-            muted_foreground: 0x535A6B,
-            border: 0xD8DCE7,
-            input: 0xC5CBD8,
-            secondary: 0xE9EDF5,
+            muted: 0xE4E8F4,
+            muted_foreground: 0x4E566A,
+            border: 0xCBD3E6,
+            input: 0xBAC4DC,
+            secondary: 0xE2E7F5,
             secondary_foreground: 0x171A24,
-            secondary_hover: 0xDFE5F0,
-            secondary_active: 0xD4DCE9,
+            secondary_hover: 0xD6DDF0,
+            secondary_active: 0xC9D2EA,
             warning_foreground: 0xFFFFFF,
             popover: 0xFFFFFF,
             popover_foreground: 0x171A24,
-            title_bar: 0xF1F3F8,
-            title_bar_border: 0xD8DCE7,
-            accent: 0xE8E9FF,
+            title_bar: 0xE6EAF4,
+            title_bar_border: 0xCBD3E6,
+            accent: 0xE5E7FF,
             accent_foreground: 0x3730A3,
             primary: 0x4F46E5,
             primary_hover: 0x4338CA,
@@ -263,27 +263,27 @@ fn palette_colors(palette: ThemePalette, dark: bool) -> PaletteColors {
             button_danger_active: 0xFECACA,
             button_danger_foreground: 0x9F1239,
             ring: 0x4F46E5,
-            selection: 0xDFE2FF,
+            selection: 0xDCE0FF,
             caret: 0x4338CA,
             switch: 0x6B7280,
         },
         (ThemePalette::Aster, true) => PaletteColors {
-            background: 0x0E1117,
+            background: 0x0B0E16,
             foreground: 0xF5F7FB,
-            muted: 0x1A1F2B,
+            muted: 0x1A2030,
             muted_foreground: 0xAEB7C7,
-            border: 0x2A3241,
-            input: 0x303A4C,
-            secondary: 0x202734,
+            border: 0x2A334A,
+            input: 0x343F5A,
+            secondary: 0x1E2538,
             secondary_foreground: 0xF5F7FB,
-            secondary_hover: 0x2B3444,
-            secondary_active: 0x374151,
+            secondary_hover: 0x28314A,
+            secondary_active: 0x333E5C,
             warning_foreground: 0x111827,
-            popover: 0x161B24,
+            popover: 0x131824,
             popover_foreground: 0xF5F7FB,
-            title_bar: 0x121722,
-            title_bar_border: 0x242B38,
-            accent: 0x20224A,
+            title_bar: 0x0F131E,
+            title_bar_border: 0x242D42,
+            accent: 0x222552,
             accent_foreground: 0xC7D2FE,
             primary: 0x818CF8,
             primary_hover: 0xA5B4FC,
@@ -301,138 +301,137 @@ fn palette_colors(palette: ThemePalette, dark: bool) -> PaletteColors {
             caret: 0xC7D2FE,
             switch: 0x64748B,
         },
-        // Slate: cooler, quieter blue-green neutrals. It reads well in dense
-        // logs and settings surfaces without turning the whole window teal.
+        // Slate: mineral sea-glass neutrals with steel-teal action color and
+        // deep pine-slate dark mode.
         (ThemePalette::Slate, false) => PaletteColors {
-            background: 0xF6F8FA,
-            foreground: 0x15202B,
-            muted: 0xE9EFF2,
-            muted_foreground: 0x4B5B66,
-            border: 0xD4DEE4,
-            input: 0xBECBD3,
-            secondary: 0xE8EEF1,
-            secondary_foreground: 0x15202B,
-            secondary_hover: 0xDCE7EC,
-            secondary_active: 0xD2E0E7,
+            background: 0xE6EFEF,
+            foreground: 0x132225,
+            muted: 0xD8E6E6,
+            muted_foreground: 0x425B5E,
+            border: 0xB8CECE,
+            input: 0xA4C0C0,
+            secondary: 0xD5E4E4,
+            secondary_foreground: 0x132225,
+            secondary_hover: 0xC6DBDB,
+            secondary_active: 0xB6D0D0,
             warning_foreground: 0xFFFFFF,
-            popover: 0xFFFFFF,
-            popover_foreground: 0x15202B,
-            title_bar: 0xEFF3F5,
-            title_bar_border: 0xD4DEE4,
-            accent: 0xDFF3F1,
-            accent_foreground: 0x115E59,
-            primary: 0x0F766E,
-            primary_hover: 0x0D5F59,
-            primary_active: 0x134E4A,
+            popover: 0xF7FBFA,
+            popover_foreground: 0x132225,
+            title_bar: 0xDCE8E8,
+            title_bar_border: 0xB8CECE,
+            accent: 0xD2EEF2,
+            accent_foreground: 0x0E5A6D,
+            primary: 0x0E7490,
+            primary_hover: 0x0B5D74,
+            primary_active: 0x155E75,
             primary_foreground: 0xFFFFFF,
-            success: 0x047857,
+            success: 0x0F766E,
             warning: 0xA16207,
             danger: 0xB42318,
             button_danger: 0xFEE4E2,
             button_danger_hover: 0xFECDCA,
             button_danger_active: 0xFECACA,
             button_danger_foreground: 0x9F1239,
-            ring: 0x0F766E,
-            selection: 0xD1FAE5,
-            caret: 0x0F766E,
+            ring: 0x0E7490,
+            selection: 0xCBEBF0,
+            caret: 0x0E7490,
             switch: 0x64748B,
         },
         (ThemePalette::Slate, true) => PaletteColors {
-            background: 0x0D1518,
+            background: 0x081315,
             foreground: 0xEAF7F5,
-            muted: 0x162225,
-            muted_foreground: 0xA6BBB9,
-            border: 0x29383B,
-            input: 0x334447,
-            secondary: 0x1B292B,
+            muted: 0x14272B,
+            muted_foreground: 0x9DB8B5,
+            border: 0x233B3F,
+            input: 0x2D4B50,
+            secondary: 0x172D31,
             secondary_foreground: 0xEAF7F5,
-            secondary_hover: 0x243536,
-            secondary_active: 0x2D4143,
+            secondary_hover: 0x1F3B40,
+            secondary_active: 0x27494F,
             warning_foreground: 0x0D1518,
-            popover: 0x111C1E,
+            popover: 0x0E1D20,
             popover_foreground: 0xEAF7F5,
-            title_bar: 0x101A1D,
-            title_bar_border: 0x243235,
-            accent: 0x153A3B,
-            accent_foreground: 0xA7F3D0,
-            primary: 0x2DD4BF,
-            primary_hover: 0x5EEAD4,
-            primary_active: 0x99F6E4,
-            primary_foreground: 0x0B2524,
-            success: 0x34D399,
+            title_bar: 0x0B1719,
+            title_bar_border: 0x1E3438,
+            accent: 0x143842,
+            accent_foreground: 0xBAE6FD,
+            primary: 0x38BDF8,
+            primary_hover: 0x7DD3FC,
+            primary_active: 0xBAE6FD,
+            primary_foreground: 0x082F49,
+            success: 0x2DD4BF,
             warning: 0xFBBF24,
             danger: 0xFB7185,
             button_danger: 0x48212B,
             button_danger_hover: 0x5B2935,
             button_danger_active: 0x6E3240,
             button_danger_foreground: 0xFECDD3,
-            ring: 0x5EEAD4,
-            selection: 0x1E4A48,
-            caret: 0x99F6E4,
+            ring: 0x7DD3FC,
+            selection: 0x194652,
+            caret: 0xBAE6FD,
             switch: 0x64748B,
         },
-        // Ember: a restrained terracotta accent against warm stone surfaces.
-        // It is intentionally not orange everywhere; warmth belongs to action
-        // and focus while status colors remain shared and predictable.
+        // Ember: warm cream parchment and ivory surfaces with terracotta action
+        // color, paired with an espresso-charcoal dark mode.
         (ThemePalette::Ember, false) => PaletteColors {
-            background: 0xFAF8F6,
-            foreground: 0x241A17,
-            muted: 0xF1ECE8,
-            muted_foreground: 0x675A54,
-            border: 0xE2D8D1,
-            input: 0xCFC1B8,
-            secondary: 0xF0EAE5,
-            secondary_foreground: 0x241A17,
-            secondary_hover: 0xE7DED6,
-            secondary_active: 0xDDD0C7,
+            background: 0xF4ECE3,
+            foreground: 0x261914,
+            muted: 0xE9DDD0,
+            muted_foreground: 0x65544B,
+            border: 0xD4C1AE,
+            input: 0xC2AA93,
+            secondary: 0xE7D9CB,
+            secondary_foreground: 0x261914,
+            secondary_hover: 0xDECBB9,
+            secondary_active: 0xD2BBA5,
             warning_foreground: 0xFFFFFF,
-            popover: 0xFFFFFF,
-            popover_foreground: 0x241A17,
-            title_bar: 0xF5F0EC,
-            title_bar_border: 0xE2D8D1,
-            accent: 0xFCE8DF,
+            popover: 0xFFFDF8,
+            popover_foreground: 0x261914,
+            title_bar: 0xECE1D5,
+            title_bar_border: 0xD4C1AE,
+            accent: 0xFCE2D2,
             accent_foreground: 0x9A3412,
             primary: 0xC2410C,
             primary_hover: 0x9A3412,
             primary_active: 0x7C2D12,
             primary_foreground: 0xFFFFFF,
-            success: 0x047857,
-            warning: 0xA16207,
-            danger: 0xB42318,
+            success: 0x166534,
+            warning: 0xB45309,
+            danger: 0xB91C1C,
             button_danger: 0xFEE4E2,
             button_danger_hover: 0xFECDCA,
             button_danger_active: 0xFECACA,
             button_danger_foreground: 0x9F1239,
             ring: 0xC2410C,
-            selection: 0xFDE1D3,
+            selection: 0xFBD9C6,
             caret: 0x9A3412,
             switch: 0x78716C,
         },
         (ThemePalette::Ember, true) => PaletteColors {
-            background: 0x171211,
+            background: 0x16100E,
             foreground: 0xF9F3EF,
-            muted: 0x241B18,
+            muted: 0x2B1F1A,
             muted_foreground: 0xC5B4A9,
-            border: 0x3A2923,
-            input: 0x49342A,
-            secondary: 0x2B201C,
+            border: 0x453229,
+            input: 0x573E33,
+            secondary: 0x31231D,
             secondary_foreground: 0xF9F3EF,
-            secondary_hover: 0x382820,
-            secondary_active: 0x453027,
+            secondary_hover: 0x3E2D25,
+            secondary_active: 0x4C372D,
             warning_foreground: 0x171211,
-            popover: 0x1D1614,
+            popover: 0x211815,
             popover_foreground: 0xF9F3EF,
-            title_bar: 0x1A1412,
-            title_bar_border: 0x31231F,
-            accent: 0x43241A,
+            title_bar: 0x1C1411,
+            title_bar_border: 0x3A2922,
+            accent: 0x472518,
             accent_foreground: 0xFED7AA,
             primary: 0xFB923C,
             primary_hover: 0xFDBA74,
             primary_active: 0xFED7AA,
             primary_foreground: 0x2A160D,
-            success: 0x34D399,
-            warning: 0xFBBF24,
-            danger: 0xFB7185,
+            success: 0x4ADE80,
+            warning: 0xF59E0B,
+            danger: 0xF87171,
             button_danger: 0x48212B,
             button_danger_hover: 0x5B2935,
             button_danger_active: 0x6E3240,
@@ -457,6 +456,10 @@ fn apply_palette(theme: &mut Theme, palette: ThemePalette) {
     theme.secondary_foreground = rgb(c.secondary_foreground).into();
     theme.secondary_hover = rgb(c.secondary_hover).into();
     theme.secondary_active = rgb(c.secondary_active).into();
+    theme.button_secondary = rgb(c.secondary).into();
+    theme.button_secondary_foreground = rgb(c.secondary_foreground).into();
+    theme.button_secondary_hover = rgb(c.secondary_hover).into();
+    theme.button_secondary_active = rgb(c.secondary_active).into();
     theme.warning_foreground = rgb(c.warning_foreground).into();
     theme.popover = rgb(c.popover).into();
     theme.popover_foreground = rgb(c.popover_foreground).into();
@@ -468,6 +471,15 @@ fn apply_palette(theme: &mut Theme, palette: ThemePalette) {
     theme.primary_hover = rgb(c.primary_hover).into();
     theme.primary_active = rgb(c.primary_active).into();
     theme.primary_foreground = rgb(c.primary_foreground).into();
+    theme.button_primary = rgb(c.primary).into();
+    theme.button_primary_hover = rgb(c.primary_hover).into();
+    theme.button_primary_active = rgb(c.primary_active).into();
+    theme.button_primary_foreground = rgb(c.primary_foreground).into();
+    theme.link = rgb(c.primary).into();
+    theme.link_hover = rgb(c.primary_hover).into();
+    theme.link_active = rgb(c.primary_active).into();
+    theme.progress_bar = rgb(c.primary).into();
+    theme.slider_bar = rgb(c.primary).into();
     theme.success = rgb(c.success).into();
     theme.warning = rgb(c.warning).into();
     theme.danger = rgb(c.danger).into();
@@ -540,17 +552,9 @@ pub fn selection_tint(cx: &App) -> gpui_kit::Hsla {
     cx.theme().selection
 }
 
-/// The success colour at text grade.
-///
-/// `theme().success` is tuned for fills and indicators (light `#059669` is
-/// 3.77:1 on white), but several places set small text in it: the profile
-/// status word, the connected state words, the "Valid JSON" footer. Small
-/// text needs 4.5:1, so light theme answers with a deeper green while dark
-/// keeps the fill green, which already clears 7:1 on every surface.
+/// The success colour at text grade. Each palette sets its light `success`
+/// token at >= 4.5:1 on its card surface so small text (Connected, latency,
+/// download speed) follows the active theme cleanly.
 pub fn success_text(cx: &App) -> gpui_kit::Hsla {
-    if cx.theme().is_dark() {
-        cx.theme().success
-    } else {
-        rgb(0x047857).into()
-    }
+    cx.theme().success
 }

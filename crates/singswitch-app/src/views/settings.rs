@@ -22,7 +22,7 @@ pub struct SettingsView {
     store: Entity<AppStore>,
     latency_url: Entity<InputState>,
     speed_url: Entity<InputState>,
-    _subs: [gpui_kit::Subscription; 2],
+    _subs: [gpui_kit::Subscription; 3],
 }
 
 impl SettingsView {
@@ -53,11 +53,12 @@ impl SettingsView {
                 });
             }
         });
+        let store_observer = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
             store,
             latency_url,
             speed_url,
-            _subs: [latency_sub, speed_sub],
+            _subs: [latency_sub, speed_sub, store_observer],
         }
     }
 }
@@ -457,11 +458,81 @@ fn network_test_url_row(
 
 fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElement {
     let snapshot = store.read(cx);
+    let current_version = snapshot.singbox_version.clone();
     let update = snapshot.singbox_update.clone();
+    let checking = snapshot.update_check_in_flight;
+    let installing_version = snapshot.update_install_version.clone();
+    let installed_version = snapshot.update_installed_version.clone();
+    let installing = installing_version.is_some();
     let busy = snapshot.is_busy();
     let can_install = cfg!(windows) || cfg!(target_os = "macos");
     let store_install = store.clone();
     let store_check = store.clone();
+
+    let badge = if installing {
+        Some((
+            "Installing…".to_string(),
+            cx.theme().accent,
+            cx.theme().accent_foreground,
+        ))
+    } else if update.is_some() {
+        Some((
+            "Update available".to_string(),
+            cx.theme().accent,
+            cx.theme().accent_foreground,
+        ))
+    } else if let Some(ver) = &installed_version {
+        Some((
+            format!("Updated to {ver}"),
+            cx.theme().success.opacity(0.14),
+            crate::theme::success_text(cx),
+        ))
+    } else {
+        current_version.as_ref().map(|ver| {
+            (
+                format!("v{ver}"),
+                cx.theme().muted,
+                cx.theme().muted_foreground,
+            )
+        })
+    };
+
+    let headline = if let Some(ver) = &installing_version {
+        format!("Installing sing-box {ver}…")
+    } else if let Some(update) = &update {
+        format!("sing-box {} is available", update.version)
+    } else if let Some(ver) = &installed_version {
+        format!("Updated to sing-box {ver}")
+    } else if let Some(ver) = &current_version {
+        format!("sing-box {ver} is up to date")
+    } else if checking {
+        "Checking sing-box version…".to_string()
+    } else {
+        "sing-box updates".to_string()
+    };
+
+    let detail = if installing {
+        "Downloading, verifying SHA-256 checksum, and replacing the managed binary.".to_string()
+    } else if checking {
+        "Checking official stable GitHub releases…".to_string()
+    } else if update.is_some() {
+        let cur = current_version
+            .as_deref()
+            .map(|ver| format!("Current version: {ver} · "))
+            .unwrap_or_default();
+        if can_install {
+            format!("{cur}Downloads are SHA-256 verified before replacement.")
+        } else {
+            format!(
+                "{cur}Downloads are verified; replace the managed binary manually on this platform."
+            )
+        }
+    } else if installed_version.is_some() {
+        "The new binary is verified and active.".to_string()
+    } else {
+        "Verified against official stable GitHub releases.".to_string()
+    };
+
     v_flex()
         .w_full()
         .p(px(12.0))
@@ -482,17 +553,17 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                         .text_color(cx.theme().muted_foreground)
                         .child("SING-BOX UPDATES"),
                 )
-                .when(update.is_some(), |row| {
+                .when_some(badge, |row, (label, bg, fg)| {
                     row.child(
                         div()
                             .px(px(7.0))
                             .py(px(2.0))
                             .rounded_full()
-                            .bg(cx.theme().accent)
+                            .bg(bg)
                             .text_size(px(11.0))
                             .font_weight(fonts::EMPHASIS)
-                            .text_color(cx.theme().accent_foreground)
-                            .child("Update available"),
+                            .text_color(fg)
+                            .child(label),
                     )
                 }),
         )
@@ -506,19 +577,12 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                     v_flex()
                         .flex_1()
                         .gap(px(2.0))
-                        .child(div().text_sm().child(match update.as_ref() {
-                            Some(update) => format!("Version {} is ready", update.version),
-                            None => "Sing-box is up to date".to_string(),
-                        }))
+                        .child(div().text_sm().child(headline))
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(if can_install {
-                                    "Downloads are verified before the managed binary is replaced."
-                                } else {
-                                    "Downloads are verified; replace the managed binary manually on this platform."
-                                }),
+                                .child(detail),
                         ),
                 )
                 .child(
@@ -528,19 +592,27 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                             Button::new("check-singbox-update")
                                 .secondary()
                                 .small()
-                                .label("Check now")
-                                .disabled(busy)
+                                .label(if checking { "Checking…" } else { "Check now" })
+                                .loading(checking)
+                                .disabled(busy || checking || installing)
                                 .on_click(move |_, _, cx| {
                                     store_check.update(cx, |s, cx| s.check_singbox_update(cx));
                                 }),
                         )
-                        .when(update.is_some(), |row| {
+                        .when(update.is_some() || installing, |row| {
                             row.child(
                                 Button::new("install-singbox-update")
                                     .primary()
                                     .small()
-                                    .label(if can_install { "Install" } else { "Manual only" })
-                                    .disabled(busy || !can_install)
+                                    .label(if installing {
+                                        "Installing…"
+                                    } else if can_install {
+                                        "Install"
+                                    } else {
+                                        "Manual only"
+                                    })
+                                    .loading(installing)
+                                    .disabled(busy || !can_install || installing)
                                     .on_click(move |_, _, cx| {
                                         store_install
                                             .update(cx, |s, cx| s.install_singbox_update(cx));

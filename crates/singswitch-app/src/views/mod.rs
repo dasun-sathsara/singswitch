@@ -186,7 +186,7 @@ impl WorkspaceShell {
                                 cx.theme().muted_foreground
                             })
                             .child(Icon::new(icon).small().text_color(if is_active {
-                                cx.theme().foreground
+                                cx.theme().primary
                             } else {
                                 cx.theme().muted_foreground
                             }))
@@ -206,11 +206,22 @@ impl WorkspaceShell {
                             })
                             .when(has_update, |btn| {
                                 btn.child(
-                                    div()
-                                        .size(px(6.0))
-                                        .flex_none()
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(3.0))
+                                        .px(px(6.0))
+                                        .py(px(1.0))
                                         .rounded_full()
-                                        .bg(cx.theme().primary),
+                                        .bg(cx.theme().accent)
+                                        .text_size(px(11.0))
+                                        .font_weight(fonts::EMPHASIS)
+                                        .text_color(cx.theme().accent_foreground)
+                                        .child(
+                                            Icon::new(IconName::CloudDownload)
+                                                .size(px(11.0))
+                                                .text_color(cx.theme().accent_foreground),
+                                        )
+                                        .child("Update"),
                                 )
                             })
                             .on_click(move |_, _, cx| {
