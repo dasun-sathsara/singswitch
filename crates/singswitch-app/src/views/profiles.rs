@@ -26,15 +26,7 @@ pub struct ProfilesView {
     editor: Entity<ProfileEditorPanel>,
     search_input: Entity<InputState>,
     expanded_profile: Option<String>,
-    /// Drives the Disconnect button's hover animation. A tiny entity because
-    /// the animation frame callback only has `&mut App`, not the view.
-    disconnect_hover: Entity<HoverSpring>,
     _subs: [Subscription; 2],
-}
-
-/// Hover progress for one animated control: 0.0 idle, 1.0 hovered.
-pub struct HoverSpring {
-    pub value: f32,
 }
 
 impl ProfilesView {
@@ -56,13 +48,11 @@ impl ProfilesView {
 
         let store_observer = cx.observe(&store, |_, _, cx| cx.notify());
 
-        let disconnect_hover = cx.new(|_| HoverSpring { value: 0.0 });
         Self {
             store,
             editor,
             search_input,
             expanded_profile: None,
-            disconnect_hover,
             _subs: [sub, store_observer],
         }
     }
@@ -108,7 +98,13 @@ impl ProfilesView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child("Create a profile from the VLESS + Reality template."),
                         )
-                        .child(Input::new(&name_input).cleanable(true)),
+                        .child(
+                            Input::new(&name_input)
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true),
+                        ),
                 )
                 .when_some(error.borrow().clone(), |dialog, message| {
                     dialog.child(div().text_sm().text_color(cx.theme().danger).child(message))
@@ -185,8 +181,20 @@ impl ProfilesView {
                                     "Fetch a sing-box JSON config over HTTP(S) and validate it.",
                                 ),
                         )
-                        .child(Input::new(&name_input).cleanable(true))
-                        .child(Input::new(&url_input).cleanable(true)),
+                        .child(
+                            Input::new(&name_input)
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true),
+                        )
+                        .child(
+                            Input::new(&url_input)
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true),
+                        ),
                 )
                 .when_some(error.borrow().clone(), |dialog, message| {
                     dialog.child(div().text_sm().text_color(cx.theme().danger).child(message))
@@ -275,8 +283,20 @@ impl ProfilesView {
                                     "Paste a vless, trojan, hysteria2, ss or vmess link. It is converted to a sing-box config and validated before it is saved.",
                                 ),
                         )
-                        .child(Input::new(&name_input).cleanable(true))
-                        .child(Input::new(&link_input).cleanable(true)),
+                        .child(
+                            Input::new(&name_input)
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true),
+                        )
+                        .child(
+                            Input::new(&link_input)
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true),
+                        ),
                 )
                 .when_some(error.borrow().clone(), |dialog, message| {
                     dialog.child(div().text_sm().text_color(cx.theme().danger).child(message))
@@ -440,10 +460,12 @@ impl ProfilesView {
                     .border_color(cx.theme().border)
                     .bg(crate::theme::surface(cx))
                     .child(
-                        div()
+                        h_flex()
                             .size(px(48.0))
                             .rounded_full()
                             .bg(cx.theme().muted)
+                            .border_1()
+                            .border_color(cx.theme().border)
                             .items_center()
                             .justify_center()
                             .child(
@@ -885,46 +907,22 @@ impl ProfilesView {
             })
     }
 
-    /// The Disconnect button with a subtle hover animation: on hover its fill
-    /// deepens by one step and it eases to 97% scale, so the affordance reads
-    /// as motion rather than a snap. The animation re-keys on hover state so
-    /// entering and leaving each play once.
+    /// The Disconnect button using the native secondary button states so its
+    /// hover and active fills match every other secondary action on screen.
     fn render_disconnect_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        use gpui_kit::{Animation, AnimationExt as _};
-        use std::time::Duration;
-
-        let hovered = self.disconnect_hover.read(cx).value > 0.5;
         let busy = self.store.read(cx).is_busy();
         let disconnect = self.store.clone();
-        let hover_spring = self.disconnect_hover.clone();
 
-        let base_bg = cx.theme().secondary;
-
-        let mut btn = Button::new("connection-disconnect")
+        Button::new("connection-disconnect")
             .secondary()
             .h(px(32.0))
             .flex_none()
             .icon(IconName::PowerOff)
             .label("Disconnect")
-            .disabled(busy);
-        btn = btn.on_click(move |_, _, cx| {
-            disconnect.update(cx, |s, cx| s.disconnect(NoticeOrigin::Stage, cx));
-        });
-
-        div()
-            .id("connection-disconnect-wrap")
-            .on_hover(move |hovered, _window, cx| {
-                let target = if *hovered { 1.0 } else { 0.0 };
-                hover_spring.update(cx, |spring, cx| {
-                    spring.value = target;
-                    cx.notify();
-                });
+            .disabled(busy)
+            .on_click(move |_, _, cx| {
+                disconnect.update(cx, |s, cx| s.disconnect(NoticeOrigin::Stage, cx));
             })
-            .child(btn.with_animation(
-                gpui_kit::ElementId::NamedInteger("disconnect-hover".into(), hovered as u64),
-                Animation::new(Duration::from_millis(140)).with_easing(gpui_kit::ease_in_out),
-                move |this, delta| this.bg(base_bg.opacity(1.0 - 0.25 * delta)),
-            ))
     }
 
     fn render_add_actions(&self, store: &AppStore) -> impl IntoElement {
@@ -1024,6 +1022,9 @@ impl ProfilesView {
                         div().w(px(260.0)).child(
                             Input::new(&self.search_input)
                                 .h(px(32.0))
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
                                 .cleanable(true)
                                 .prefix(Icon::new(IconName::Search).small()),
                         ),

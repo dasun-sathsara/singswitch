@@ -141,93 +141,56 @@ impl WorkspaceShell {
             .when(cfg!(target_os = "macos"), |nav| nav.pl(px(12.0)))
             .pr(px(12.0))
             .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .p(px(2.0))
-                    .rounded(px(7.0))
-                    .bg(cx.theme().muted)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .children(tabs.into_iter().map(|(label, tab, icon)| {
-                        let store = self.store.clone();
-                        let is_active = selected == tab;
-                        let has_errors = tab == NavTab::Logs && errors > 0;
-                        let has_update = tab == NavTab::Settings && s.singbox_update.is_some();
+                segmented_track(cx).children(tabs.into_iter().map(|(label, tab, icon)| {
+                    let store = self.store.clone();
+                    let is_active = selected == tab;
+                    let has_errors = tab == NavTab::Logs && errors > 0;
+                    let has_update = tab == NavTab::Settings && s.singbox_update.is_some();
 
-                        h_flex()
-                            .id(SharedString::from(format!("nav-{tab:?}")))
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .h(px(28.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .bg(if is_active {
-                                crate::theme::surface(cx)
-                            } else {
-                                gpui_kit::Hsla::transparent_black()
-                            })
-                            .when(is_active, |el| {
-                                el.border_1().border_color(cx.theme().border)
-                            })
-                            .when(!is_active, |el| {
-                                el.hover(|style| style.bg(cx.theme().secondary.opacity(0.7)))
-                            })
-                            .text_size(px(13.0))
-                            .font_weight(if is_active {
-                                fonts::EMPHASIS
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(Icon::new(icon).small().text_color(if is_active {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted_foreground
-                            }))
-                            .child(div().child(label))
-                            .when(has_errors, |btn| {
-                                btn.child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded_full()
-                                        .bg(cx.theme().danger.opacity(0.18))
-                                        .text_size(px(11.0))
-                                        .font_weight(fonts::EMPHASIS)
-                                        .text_color(cx.theme().danger)
-                                        .child(errors.to_string()),
+                    segmented_item(
+                        SharedString::from(format!("nav-{tab:?}")),
+                        label,
+                        Some(icon),
+                        is_active,
+                        cx,
+                    )
+                    .when(has_errors, |btn| {
+                        btn.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(cx.theme().danger.opacity(0.16))
+                                .text_size(px(11.0))
+                                .font_weight(fonts::EMPHASIS)
+                                .text_color(cx.theme().danger)
+                                .child(errors.to_string()),
+                        )
+                    })
+                    .when(has_update, |btn| {
+                        btn.child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(cx.theme().accent)
+                                .text_size(px(11.0))
+                                .font_weight(fonts::EMPHASIS)
+                                .text_color(cx.theme().accent_foreground)
+                                .child(
+                                    Icon::new(IconName::CloudDownload)
+                                        .size(px(11.0))
+                                        .text_color(cx.theme().accent_foreground),
                                 )
-                            })
-                            .when(has_update, |btn| {
-                                btn.child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(3.0))
-                                        .px(px(6.0))
-                                        .py(px(1.0))
-                                        .rounded_full()
-                                        .bg(cx.theme().accent)
-                                        .text_size(px(11.0))
-                                        .font_weight(fonts::EMPHASIS)
-                                        .text_color(cx.theme().accent_foreground)
-                                        .child(
-                                            Icon::new(IconName::CloudDownload)
-                                                .size(px(11.0))
-                                                .text_color(cx.theme().accent_foreground),
-                                        )
-                                        .child("Update"),
-                                )
-                            })
-                            .on_click(move |_, _, cx| {
-                                store.update(cx, |s, cx| s.set_tab(tab, cx));
-                            })
-                    })),
+                                .child("Update"),
+                        )
+                    })
+                    .on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.set_tab(tab, cx));
+                    })
+                })),
             )
             .child(div().flex_1())
             .when(selected != NavTab::Profiles || s.editing, |nav| {
@@ -344,6 +307,73 @@ fn connection_indicator(store: &AppStore, cx: &gpui_kit::App) -> impl IntoElemen
                 )
             },
         )
+}
+
+/// Container track shared by segmented switchers across navigation and views.
+pub fn segmented_track(cx: &gpui_kit::App) -> gpui_kit::Div {
+    h_flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .bg(cx.theme().muted)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+/// Option pill inside `segmented_track`, lifted onto `surface` when active.
+pub fn segmented_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    active: bool,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    h_flex()
+        .id(id.into())
+        .items_center()
+        .gap(px(6.0))
+        .px(px(10.0))
+        .h(px(28.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .border_1()
+        .border_color(if active {
+            cx.theme().border
+        } else {
+            gpui_kit::Hsla::transparent_black()
+        })
+        .bg(if active {
+            crate::theme::surface(cx)
+        } else {
+            gpui_kit::Hsla::transparent_black()
+        })
+        .when(!active, |el| {
+            el.hover(|style| {
+                style
+                    .bg(cx.theme().secondary_hover.opacity(0.65))
+                    .text_color(cx.theme().foreground)
+            })
+        })
+        .text_size(px(13.0))
+        .font_weight(if active {
+            fonts::EMPHASIS
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        })
+        .when_some(icon, |row, icon| {
+            row.child(Icon::new(icon).small().text_color(if active {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            }))
+        })
+        .child(div().child(label.into()))
 }
 
 /// Inline feedback for the screen or control that initiated an operation.
