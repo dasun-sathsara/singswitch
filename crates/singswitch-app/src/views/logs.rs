@@ -344,35 +344,34 @@ impl Render for LogsView {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .p(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(cx.theme().muted.opacity(0.6))
-                            .border_1()
-                            .border_color(cx.theme().border.opacity(0.5))
+                        super::segmented_track(cx)
                             .child(
-                                Button::new("tab-service")
-                                    .h(px(28.0))
-                                    .when(stream == LogStreamKind::Error, Button::secondary)
-                                    .when(stream != LogStreamKind::Error, Button::ghost)
-                                    .label("Service")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_id = None;
-                                        this.store.update(cx, |s, cx| s.set_log_stream(LogStreamKind::Error, cx));
-                                    })),
+                                super::segmented_item(
+                                    "tab-service",
+                                    "Service",
+                                    None,
+                                    stream == LogStreamKind::Error,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.selected_id = None;
+                                    this.store
+                                        .update(cx, |s, cx| s.set_log_stream(LogStreamKind::Error, cx));
+                                })),
                             )
                             .child(
-                                Button::new("tab-access")
-                                    .h(px(28.0))
-                                    .when(stream == LogStreamKind::Access, Button::secondary)
-                                    .when(stream != LogStreamKind::Access, Button::ghost)
-                                    .label("Access")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_id = None;
-                                        this.store.update(cx, |s, cx| s.set_log_stream(LogStreamKind::Access, cx));
-                                    })),
+                                super::segmented_item(
+                                    "tab-access",
+                                    "Access",
+                                    None,
+                                    stream == LogStreamKind::Access,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.selected_id = None;
+                                    this.store
+                                        .update(cx, |s, cx| s.set_log_stream(LogStreamKind::Access, cx));
+                                })),
                             ),
                     ),
             )
@@ -383,14 +382,15 @@ impl Render for LogsView {
                     .gap(px(8.0))
                     .mt(px(8.0))
                     .child(
-                        div()
-                            .w(px(220.0))
-                            .child(
-                                Input::new(&self.search_input)
-                                    .h(px(32.0))
-                                    .cleanable(true)
-                                    .prefix(Icon::new(IconName::Search).small()),
-                            ),
+                        div().w(px(220.0)).child(
+                            Input::new(&self.search_input)
+                                .h(px(32.0))
+                                .when(!cx.theme().is_dark(), |input| {
+                                    input.bg(crate::theme::surface(cx))
+                                })
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small()),
+                        ),
                     )
                     .child(self.render_severity_dropdown(cx))
                     .child(div().flex_1())

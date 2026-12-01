@@ -5,7 +5,6 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -1041,7 +1040,7 @@ impl ProfileEditorPanel {
                             .ghost()
                             .h(px(28.0))
                             .icon(IconName::ChevronLeft)
-                            .label("Profiles")
+                            .label("Connections")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.stash_draft(cx);
                                 this.store.update(cx, |s, cx| s.end_edit(cx));
@@ -1056,45 +1055,62 @@ impl ProfileEditorPanel {
                     ),
             )
             .child(
-                h_flex().gap(px(8.0)).items_center().child(
-                    TabBar::new("editor-mode-tabs")
-                        .segmented()
-                        .selected_index(match self.active_tab {
-                            EditorTab::Guided => 0,
-                            EditorTab::Json => 1,
-                        })
-                        .child(Tab::new().label("Form"))
-                        .child(Tab::new().label("JSON"))
-                        .on_click(cx.listener(|this, idx, window, cx| {
-                            let next = if *idx == 0 {
-                                EditorTab::Guided
-                            } else {
-                                EditorTab::Json
-                            };
-                            if next == this.active_tab {
+                super::segmented_track(cx)
+                    .child(
+                        super::segmented_item(
+                            "editor-tab-guided",
+                            "Form",
+                            None,
+                            self.active_tab == EditorTab::Guided,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.active_tab == EditorTab::Guided {
                                 return;
                             }
-                            let result = match next {
-                                EditorTab::Guided => {
-                                    let raw = this.json_editor.read(cx).value();
-                                    ProfileFormModel::from_json_str(&raw)
-                                        .map(|model| {
-                                            this.model = model;
-                                            this.push_model_to_inputs(window, cx);
-                                        })
-                                        .map_err(|err| {
+                            let raw = this.json_editor.read(cx).value();
+                            match ProfileFormModel::from_json_str(&raw) {
+                                Ok(model) => {
+                                    this.model = model;
+                                    this.push_model_to_inputs(window, cx);
+                                    this.active_tab = EditorTab::Guided;
+                                    this.store.update(cx, |s, cx| {
+                                        if s.notice_for(NoticeOrigin::Editor).is_some() {
+                                            s.dismiss_notice(cx);
+                                        }
+                                    });
+                                }
+                                Err(err) => {
+                                    this.store.update(cx, |s, cx| {
+                                        s.set_notice(
+                                            NoticeOrigin::Editor,
+                                            BannerTone::Error,
                                             format!(
                                                 "Fix the JSON before switching to the form. {err}"
-                                            )
-                                        })
+                                            ),
+                                            cx,
+                                        );
+                                    });
                                 }
-                                EditorTab::Json => {
-                                    this.apply_guided_to_json(window, cx).map(|_| ())
-                                }
-                            };
-                            match result {
-                                Ok(()) => {
-                                    this.active_tab = next;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        super::segmented_item(
+                            "editor-tab-json",
+                            "JSON",
+                            None,
+                            self.active_tab == EditorTab::Json,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.active_tab == EditorTab::Json {
+                                return;
+                            }
+                            match this.apply_guided_to_json(window, cx) {
+                                Ok(_) => {
+                                    this.active_tab = EditorTab::Json;
                                     this.store.update(cx, |s, cx| {
                                         if s.notice_for(NoticeOrigin::Editor).is_some() {
                                             s.dismiss_notice(cx);
@@ -1114,7 +1130,7 @@ impl ProfileEditorPanel {
                             }
                             cx.notify();
                         })),
-                ),
+                    ),
             )
     }
 
@@ -1508,7 +1524,7 @@ impl ProfileEditorPanel {
                                     .child(
                                         Icon::new(IconName::CircleCheck)
                                             .xsmall()
-                                            .text_color(cx.theme().success),
+                                            .text_color(crate::theme::success_text(cx)),
                                     )
                                     .child(
                                         div()

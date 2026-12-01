@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use singswitch_core::layout::Layout;
 
@@ -158,14 +158,7 @@ fn render_appearance_card(
                         ),
                 )
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(2.0))
-                        .rounded(px(8.0))
-                        .bg(cx.theme().muted.opacity(0.6))
-                        .border_1()
-                        .border_color(cx.theme().border.opacity(0.5))
+                    super::segmented_track(cx)
                         .child(theme_button(
                             "theme-light",
                             "Light",
@@ -173,6 +166,7 @@ fn render_appearance_card(
                             ThemePreference::Light,
                             current,
                             store,
+                            cx,
                         ))
                         .child(theme_button(
                             "theme-dark",
@@ -181,6 +175,7 @@ fn render_appearance_card(
                             ThemePreference::Dark,
                             current,
                             store,
+                            cx,
                         ))
                         .child(theme_button(
                             "theme-system",
@@ -189,6 +184,7 @@ fn render_appearance_card(
                             ThemePreference::System,
                             current,
                             store,
+                            cx,
                         )),
                 ),
         )
@@ -214,30 +210,28 @@ fn render_appearance_card(
                         ),
                 )
                 .child(
-                    h_flex()
-                        .gap(px(2.0))
-                        .p(px(2.0))
-                        .rounded(px(8.0))
-                        .bg(cx.theme().muted.opacity(0.6))
-                        .border_1()
-                        .border_color(cx.theme().border.opacity(0.5))
-                        .child(palette_button(ThemePalette::Aster, palette, store))
-                        .child(palette_button(ThemePalette::Slate, palette, store))
-                        .child(palette_button(ThemePalette::Ember, palette, store)),
+                    super::segmented_track(cx)
+                        .child(palette_button(ThemePalette::Aster, palette, store, cx))
+                        .child(palette_button(ThemePalette::Slate, palette, store, cx))
+                        .child(palette_button(ThemePalette::Ember, palette, store, cx)),
                 ),
         )
 }
 
-fn palette_button(target: ThemePalette, current: ThemePalette, store: &Entity<AppStore>) -> Button {
+fn palette_button(
+    target: ThemePalette,
+    current: ThemePalette,
+    store: &Entity<AppStore>,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
     let store = store.clone();
-    Button::new(SharedString::from(format!(
-        "palette-{}",
-        target.label().to_lowercase()
-    )))
-    .h(px(28.0))
-    .when(current == target, Button::secondary)
-    .when(current != target, Button::ghost)
-    .label(target.label())
+    super::segmented_item(
+        SharedString::from(format!("palette-{}", target.label().to_lowercase())),
+        target.label(),
+        None,
+        current == target,
+        cx,
+    )
     .on_click(move |_, _, cx| {
         store.update(cx, |s, cx| s.set_theme_palette(target, cx));
     })
@@ -250,17 +244,12 @@ fn theme_button(
     target: ThemePreference,
     current: ThemePreference,
     store: &Entity<AppStore>,
-) -> Button {
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
     let st = store.clone();
-    Button::new(id)
-        .h(px(28.0))
-        .when_some(icon, Button::icon)
-        .when(current == target, Button::secondary)
-        .when(current != target, Button::ghost)
-        .label(label)
-        .on_click(move |_, _, cx| {
-            st.update(cx, |s, cx| s.set_theme_preference(target, cx));
-        })
+    super::segmented_item(id, label, icon, current == target, cx).on_click(move |_, _, cx| {
+        st.update(cx, |s, cx| s.set_theme_preference(target, cx));
+    })
 }
 
 fn render_behavior_card(
@@ -403,7 +392,13 @@ fn render_speed_size_row(bytes: u64, store: &Entity<AppStore>, cx: &gpui_kit::Ap
             v_flex()
                 .flex_1()
                 .pr(px(12.0))
-                .child(div().text_sm().child("Download sample size"))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child("Download sample size"),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -446,7 +441,13 @@ fn network_test_url_row(
         .w_full()
         .gap(px(4.0))
         .pt(px(8.0))
-        .child(div().text_sm().child(title))
+        .child(
+            div()
+                .text_sm()
+                .font_medium()
+                .text_color(cx.theme().foreground)
+                .child(title),
+        )
         .child(
             div()
                 .text_xs()
@@ -559,6 +560,8 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                             .px(px(7.0))
                             .py(px(2.0))
                             .rounded_full()
+                            .border_1()
+                            .border_color(cx.theme().border)
                             .bg(bg)
                             .text_size(px(11.0))
                             .font_weight(fonts::EMPHASIS)
@@ -577,7 +580,13 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                     v_flex()
                         .flex_1()
                         .gap(px(2.0))
-                        .child(div().text_sm().child(headline))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(cx.theme().foreground)
+                                .child(headline),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -663,7 +672,13 @@ fn render_auto_sync_row(
             v_flex()
                 .flex_1()
                 .pr(px(12.0))
-                .child(div().text_sm().child("Sync remote profiles"))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child("Sync remote profiles"),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -741,9 +756,15 @@ fn setting_switch_row(
         .child(
             v_flex()
                 .id(SharedString::from(format!("switch-label-{}", spec.id)))
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .py(px(4.0))
+                .ml(px(-6.0))
+                .mr(px(12.0))
                 .gap(px(2.0))
                 .cursor_pointer()
-                .hover(|style| style.bg(cx.theme().muted.opacity(0.4)))
+                .hover(|style| style.bg(cx.theme().muted.opacity(0.45)))
                 .rounded(px(6.0))
                 .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
                     let next = !checked_now;
