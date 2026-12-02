@@ -1,6 +1,6 @@
-use std::io::Write;
+use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::error::{Result, SingSwitchError};
@@ -82,72 +82,58 @@ impl ExecChecker {
         self.run_singbox_with_timeout(args, self.timeout)
     }
 
-    /// Run a command while discarding its stdout. Speed probes intentionally
-    /// download several megabytes; retaining that body in the diagnostic
-    /// capture buffer would cap the transfer at the pipe limit and corrupt the
-    /// measurement.
-    fn run_singbox_discard_stdout(
-        &self,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Result<(bool, String)> {
+    fn spawn_singbox(&self, args: &[&str]) -> Result<Child> {
         let bin = self.resolve()?;
         let mut cmd = Command::new(&bin);
-        cmd.args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
+        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = cmd.spawn().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
+        cmd.spawn().map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
                 SingSwitchError::sing_box_missing()
             } else {
                 SingSwitchError::general(format!("could not run {}: {err}", bin.display()))
             }
-        })?;
-        crate::runner::wait_with_output(child, timeout, || {
-            SingSwitchError::general(format!("sing-box timed out after {}s", timeout.as_secs()))
-                .with_hint("check that the profile's server is reachable")
         })
-        .map(|(status, output)| (status.success(), output))
     }
 
-    /// Run the managed binary with a caller-chosen deadline.
-    ///
-    /// The probe cannot use `self.timeout`: 20s of waiting on a dead server is
-    /// indistinguishable from a hung app.
+    /// Run the managed binary with a caller-chosen deadline. A probe needs
+    /// a shorter deadline than a config check to answer promptly.
     fn run_singbox_with_timeout(&self, args: &[&str], timeout: Duration) -> Result<(bool, String)> {
-        let bin = self.resolve()?;
-        let mut cmd = Command::new(&bin);
-        cmd.args(args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let child = self.spawn_singbox(args)?;
+        wait_for_singbox(child, timeout)
+    }
 
-        let child = cmd
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
+    fn run_singbox_download(
+        &self,
+        args: &[&str],
+        sample_bytes: u64,
+    ) -> Result<(bool, String, u64)> {
+        let mut child = self.spawn_singbox(args)?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SingSwitchError::general(
+                "could not read the sing-box download",
+            ));
+        };
+        // The fetch command copies the response body to stdout. Count one
+        // extra byte to detect an oversized response, then close the pipe.
+        let limit = sample_bytes + 1;
+        let counter =
+            std::thread::spawn(move || io::copy(&mut stdout.take(limit), &mut io::sink()));
+        let (ok, output) = wait_for_singbox(child, SPEED_TIMEOUT)?;
+        let received = counter
+            .join()
+            .map_err(|_| SingSwitchError::general("could not count the sing-box download"))?
             .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    SingSwitchError::sing_box_missing()
-                } else {
-                    SingSwitchError::general(format!("could not run {}: {err}", bin.display()))
-                }
+                SingSwitchError::general(format!("could not read the sing-box download: {err}"))
             })?;
-
-        let (status, combined) = crate::runner::wait_with_output(child, timeout, || {
-            SingSwitchError::general(format!("sing-box timed out after {}s", timeout.as_secs()))
-                .with_hint("check that the profile's server is reachable")
-        })?;
-        Ok((status.success(), combined))
+        Ok((ok, output, received))
     }
 
     /// Measure one round trip through `outbound_tag` without activating the
@@ -257,17 +243,26 @@ impl ExecChecker {
         let temp = temp_profile_copy("singswitch-speed-", &inert)?;
         let path = temp.path().to_string_lossy().into_owned();
         let started = Instant::now();
-        let (ok, output) = self
-            .run_singbox_discard_stdout(
-                &["tools", "fetch", "-c", &path, "-o", tag, url],
-                SPEED_TIMEOUT,
-            )
+        let (ok, output, received) = self
+            .run_singbox_download(&["tools", "fetch", "-c", &path, "-o", tag, url], bytes)
             .map_err(|err| {
                 err.with_hint("the speed test needs sing-box 1.14 or newer and a reachable server")
             })?;
+        if received > bytes {
+            return Err(SingSwitchError::general(format!(
+                "the speed endpoint returned more than the requested {bytes} bytes"
+            ))
+            .with_hint("use an endpoint that honors the requested sample size"));
+        }
         if ok {
+            if received < bytes {
+                return Err(SingSwitchError::general(format!(
+                    "the speed endpoint returned {received} of {bytes} requested bytes"
+                ))
+                .with_hint("check the endpoint and its sample size parameter"));
+            }
             return Ok(SpeedMeasurement {
-                bytes,
+                bytes: received,
                 elapsed: started.elapsed().max(Duration::from_micros(1)),
             });
         }
@@ -288,6 +283,14 @@ impl ExecChecker {
                 ),
         )
     }
+}
+
+fn wait_for_singbox(child: Child, timeout: Duration) -> Result<(bool, String)> {
+    crate::runner::wait_with_output(child, timeout, || {
+        SingSwitchError::general(format!("sing-box timed out after {}s", timeout.as_secs()))
+            .with_hint("check that the profile's server is reachable")
+    })
+    .map(|(status, output)| (status.success(), output))
 }
 
 /// Force every writing config key inert, so a probe writes nowhere.
