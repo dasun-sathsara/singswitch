@@ -200,15 +200,18 @@ pub fn last_lines_offset(file: &mut File, lines: usize) -> std::io::Result<u64> 
         return Ok(0);
     }
     let size = file.metadata()?.len();
-    if size == 0 {
+    last_lines_offset_at(file, lines, size)
+}
+
+fn last_lines_offset_at(file: &mut File, lines: usize, size: u64) -> std::io::Result<u64> {
+    if lines == 0 || size == 0 {
         return Ok(0);
     }
-
     let mut count = 0usize;
     let mut buf = [0u8; 4096];
     let mut pos = size;
     while pos > 0 {
-        let chunk = (pos as usize).min(buf.len());
+        let chunk = pos.min(buf.len() as u64) as usize;
         pos -= chunk as u64;
         file.seek(SeekFrom::Start(pos))?;
         file.read_exact(&mut buf[..chunk])?;
@@ -228,8 +231,7 @@ pub fn last_lines_offset(file: &mut File, lines: usize) -> std::io::Result<u64> 
 /// The tail read shares the append chunk's allocation ceiling: `last_lines_offset`
 /// can land at byte 0 for a file with fewer newlines than `max_lines`, and a single
 /// enormous line would otherwise pre-allocate the whole file just to return a
-/// few lines. `read_to_end` grows the buffer geometrically if the estimate was
-/// low, so the cap never truncates a read.
+/// few lines. The read is bounded separately by the sampled file length.
 fn capped_alloc_len(bytes_to_read: u64) -> usize {
     (bytes_to_read as usize).min(MAX_APPEND_CHUNK_BYTES as usize)
 }
@@ -244,11 +246,13 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> std::io::Result<(Vec<St
         Err(err) => return Err(err),
     };
     let len = file.metadata()?.len();
-    let start = last_lines_offset(&mut file, max_lines)?;
+    let start = last_lines_offset_at(&mut file, max_lines, len)?;
     file.seek(SeekFrom::Start(start))?;
 
+    // The backwards scan and the read need the same end. Concurrent writes
+    // belong to the next poll, or a tail can return more than max_lines.
     let mut raw = Vec::with_capacity(capped_alloc_len(len - start));
-    file.read_to_end(&mut raw)?;
+    file.take(len - start).read_to_end(&mut raw)?;
     // Drop any unterminated trailing fragment and report the offset of the last
     // complete newline. Reporting `len` would consume that fragment here and
     // re-read its remainder on the next append, merging two writes into one line.
@@ -352,14 +356,19 @@ pub fn read_appended_lines(path: &Path, offset: u64) -> std::io::Result<(Vec<Str
     // Stat first and open only when there is something to read: a poll usually
     // finds an unchanged file, and opening it just to compare lengths doubled
     // the syscalls for an idle log pane.
-    let len = match std::fs::metadata(path) {
+    let observed_len = match std::fs::metadata(path) {
         Ok(meta) => meta.len(),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok((Vec::new(), 0, false));
         }
         Err(err) => return Err(err),
     };
-    let (mut start, mut truncated) = if len < offset {
+    if observed_len == offset {
+        return Ok((Vec::new(), offset, false));
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let (mut start, mut truncated) = if observed_len.min(len) < offset {
         (0, true)
     } else {
         (offset, false)
@@ -367,15 +376,14 @@ pub fn read_appended_lines(path: &Path, offset: u64) -> std::io::Result<(Vec<Str
     if len == start {
         return Ok((Vec::new(), len, truncated));
     }
-    let mut file = File::open(path)?;
     if len - start > MAX_APPEND_CHUNK_BYTES {
-        start = last_lines_offset(&mut file, 2_000)?;
+        start = last_lines_offset_at(&mut file, 2_000, len)?;
         truncated = true;
     }
 
     file.seek(SeekFrom::Start(start))?;
     let mut raw = Vec::with_capacity(capped_alloc_len(len - start));
-    file.read_to_end(&mut raw)?;
+    file.take(len - start).read_to_end(&mut raw)?;
 
     let (consume_len, next_offset) = match raw.iter().rposition(|&b| b == b'\n') {
         Some(pos) => (pos + 1, start + pos as u64 + 1),
@@ -384,7 +392,7 @@ pub fn read_appended_lines(path: &Path, offset: u64) -> std::io::Result<(Vec<Str
             if raw.len() < PARTIAL_LINE_HOLD_LIMIT {
                 return Ok((Vec::new(), start, truncated));
             }
-            (raw.len(), len)
+            (raw.len(), start + raw.len() as u64)
         }
     };
 
