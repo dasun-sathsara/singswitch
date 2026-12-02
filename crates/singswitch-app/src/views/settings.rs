@@ -458,10 +458,12 @@ fn network_test_url_row(
 }
 
 fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElement {
+    let notice = super::notice_strip(store, NoticeOrigin::Update, cx);
     let snapshot = store.read(cx);
     let current_version = snapshot.singbox_version.clone();
     let update = snapshot.singbox_update.clone();
     let checking = snapshot.update_check_in_flight;
+    let up_to_date = snapshot.singbox_up_to_date;
     let installing_version = snapshot.update_install_version.clone();
     let installed_version = snapshot.update_installed_version.clone();
     let installing = installing_version.is_some();
@@ -500,14 +502,18 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
 
     let headline = if let Some(ver) = &installing_version {
         format!("Installing sing-box {ver}…")
+    } else if checking {
+        "Checking for sing-box updates…".to_string()
     } else if let Some(update) = &update {
         format!("sing-box {} is available", update.version)
     } else if let Some(ver) = &installed_version {
         format!("Updated to sing-box {ver}")
     } else if let Some(ver) = &current_version {
-        format!("sing-box {ver} is up to date")
-    } else if checking {
-        "Checking sing-box version…".to_string()
+        if up_to_date {
+            format!("sing-box {ver} is up to date")
+        } else {
+            format!("Installed sing-box {ver}")
+        }
     } else {
         "sing-box updates".to_string()
     };
@@ -530,8 +536,10 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
         }
     } else if installed_version.is_some() {
         "The new binary is verified and active.".to_string()
-    } else {
+    } else if up_to_date {
         "Verified against official stable GitHub releases.".to_string()
+    } else {
+        "Check for the latest stable release from GitHub.".to_string()
     };
 
     v_flex()
@@ -570,6 +578,7 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                     )
                 }),
         )
+        .when_some(notice, |card, notice| card.child(notice))
         .child(
             h_flex()
                 .w_full()
@@ -605,7 +614,8 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                                 .loading(checking)
                                 .disabled(busy || checking || installing)
                                 .on_click(move |_, _, cx| {
-                                    store_check.update(cx, |s, cx| s.check_singbox_update(cx));
+                                    store_check
+                                        .update(cx, |s, cx| s.check_singbox_update(true, cx));
                                 }),
                         )
                         .when(update.is_some() || installing, |row| {
@@ -621,7 +631,7 @@ fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElemen
                                         "Manual only"
                                     })
                                     .loading(installing)
-                                    .disabled(busy || !can_install || installing)
+                                    .disabled(busy || checking || !can_install || installing)
                                     .on_click(move |_, _, cx| {
                                         store_install
                                             .update(cx, |s, cx| s.install_singbox_update(cx));
