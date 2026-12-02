@@ -156,17 +156,13 @@ impl UiSettings {
     }
 
     fn normalise_network_tests(&mut self) {
-        if !self.latency_probe_url.starts_with("https://")
-            && !self.latency_probe_url.starts_with("http://")
-        {
-            self.latency_probe_url =
-                singswitch_core::checker::DEFAULT_LATENCY_PROBE_URL.to_string();
-        }
-        if !self.speed_test_url.starts_with("https://")
-            && !self.speed_test_url.starts_with("http://")
-        {
-            self.speed_test_url = singswitch_core::checker::DEFAULT_SPEED_TEST_URL.to_string();
-        }
+        use singswitch_core::checker::{DEFAULT_LATENCY_PROBE_URL, DEFAULT_SPEED_TEST_URL};
+        use singswitch_core::remote::normalise_profile_url;
+
+        self.latency_probe_url = normalise_profile_url(&self.latency_probe_url)
+            .unwrap_or_else(|_| DEFAULT_LATENCY_PROBE_URL.to_string());
+        self.speed_test_url = normalise_profile_url(&self.speed_test_url)
+            .unwrap_or_else(|_| DEFAULT_SPEED_TEST_URL.to_string());
         self.speed_test_bytes = self
             .speed_test_bytes
             .clamp(MIN_SPEED_TEST_BYTES, MAX_SPEED_TEST_BYTES);
