@@ -75,11 +75,9 @@ impl Runner for ExecRunner {
     }
 }
 
-/// Cap on captured pipe output, shared with the checker's own `read_pipe`.
-/// None of the commands run through either capture path legitimately emit
-/// megabytes — this guards a wedged child (e.g. a `launchctl print` over a
-/// huge domain) from holding its whole output in resident memory.
-pub(crate) const MAX_CAPTURE_BYTES: u64 = 64 * 1024;
+/// Maximum bytes retained per pipe. The rest is drained so verbose commands
+/// can finish without expanding the buffer.
+const MAX_CAPTURE_BYTES: u64 = 64 * 1024;
 
 /// Run `child` to completion under a deadline, capturing stdout and stderr
 /// (bounded by `MAX_CAPTURE_BYTES`) into one combined string.
@@ -144,14 +142,18 @@ fn combine_output(out: String, err: String) -> String {
 }
 
 fn read_pipe(pipe: Option<impl std::io::Read>) -> String {
-    let Some(reader) = pipe else {
+    let Some(mut reader) = pipe else {
         return String::new();
     };
-    // Lossy decode, never `read_to_string`: that fails on any invalid UTF-8
-    // and leaves the buffer empty, so one stray byte in a child's diagnostic
-    // turned the whole message into nothing.
     let mut bytes = Vec::new();
-    let _ = reader.take(MAX_CAPTURE_BYTES).read_to_end(&mut bytes);
+    let _ = reader
+        .by_ref()
+        .take(MAX_CAPTURE_BYTES)
+        .read_to_end(&mut bytes);
+    // Closing the pipe at the capture limit can give the child a broken pipe
+    // and change its exit status. Continue draining with constant memory.
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    // Lossy decoding preserves the diagnostic around invalid UTF-8.
     match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
