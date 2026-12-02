@@ -125,7 +125,7 @@ mod desktop {
             };
             let has_tray = tray.is_some();
             store.update(cx, |s, _| s.tray_available = has_tray);
-            if !has_tray {
+            if !has_tray && preview_scene.is_none() {
                 store.update(cx, |s, cx| {
                     s.set_notice(
                         crate::state::NoticeOrigin::Stage,
