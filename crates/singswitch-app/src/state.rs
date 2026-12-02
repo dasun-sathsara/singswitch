@@ -1081,12 +1081,16 @@ impl AppStore {
     }
 
     pub fn set_speed_test_bytes(&mut self, bytes: u64, cx: &mut Context<Self>) {
-        self.settings.speed_test_bytes = bytes.clamp(
+        let bytes = bytes.clamp(
             crate::theme::MIN_SPEED_TEST_BYTES,
             crate::theme::MAX_SPEED_TEST_BYTES,
         );
-        self.persist_settings(cx);
-        cx.notify();
+        if self.settings.speed_test_bytes != bytes {
+            self.settings.speed_test_bytes = bytes;
+            self.speed_results.clear();
+            self.persist_settings(cx);
+            cx.notify();
+        }
     }
 
     /// Set the automatic sync interval, clamped to the supported range.
@@ -2190,41 +2194,36 @@ impl AppStore {
             return;
         };
         let probe_url = self.settings.latency_probe_url.clone();
+        let disk_revision = self.disk_revision;
         self.latency_in_flight.insert(name.clone());
         cx.notify();
 
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let probe_name = name.clone();
+            let url = probe_url.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    // The outbound tag lives in the document, and the store's
-                    // snapshot does not carry it.
-                    let tag = std::fs::read_to_string(&path)
-                        .map_err(|err| format!("could not read {probe_name}: {err}"))
-                        .and_then(|raw| {
-                            ProfileFormModel::from_json_str(&raw)
-                                .map_err(|err| format!("{probe_name} is not a valid config: {err}"))
-                        })
-                        .and_then(|model| match model.has_managed_outbound {
-                            true => Ok(model.outbound_tag),
-                            false => Err(format!("{probe_name} has no outbound to test")),
-                        })?;
+                    let (content, tag) = read_probe_profile(&path, &probe_name)?;
                     singswitch_core::checker::ExecChecker::default()
-                        .probe_latency(&path, &tag, &probe_url)
-                        .map_err(|err| crate::state::error_text(&err))
+                        .probe_latency_bytes(content.as_bytes(), &tag, &url)
+                        .map_err(|err| error_text(&err))
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
                 store.latency_in_flight.remove(&name);
-                store.latency_results.insert(
-                    name.clone(),
-                    LatencyReading {
-                        since_disk_revision: store.disk_revision,
-                        result,
-                    },
-                );
+                if store.disk_revision == disk_revision
+                    && store.settings.latency_probe_url == probe_url
+                {
+                    store.latency_results.insert(
+                        name,
+                        LatencyReading {
+                            since_disk_revision: disk_revision,
+                            result,
+                        },
+                    );
+                }
                 cx.notify();
             });
         })
@@ -2247,48 +2246,39 @@ impl AppStore {
         else {
             return;
         };
-        let url = self
-            .settings
-            .speed_test_url
-            .replace("{bytes}", &self.settings.speed_test_bytes.to_string());
+        let probe_url = self.settings.speed_test_url.clone();
         let bytes = self.settings.speed_test_bytes;
+        let disk_revision = self.disk_revision;
         self.speed_in_flight.insert(name.clone());
         cx.notify();
 
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let probe_name = name.clone();
+            let url = probe_url.replace("{bytes}", &bytes.to_string());
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let tag = std::fs::read_to_string(&path)
-                        .map_err(|err| format!("could not read {probe_name}: {err}"))
-                        .and_then(|raw| {
-                            ProfileFormModel::from_json_str(&raw)
-                                .map_err(|err| format!("{probe_name} is not a valid config: {err}"))
-                        })
-                        .and_then(|model| {
-                            model
-                                .has_managed_outbound
-                                .then_some(model.outbound_tag)
-                                .ok_or_else(|| format!("{probe_name} has no outbound to test"))
-                        })?;
-                    let content = std::fs::read(&path)
-                        .map_err(|err| format!("could not read {probe_name}: {err}"))?;
+                    let (content, tag) = read_probe_profile(&path, &probe_name)?;
                     singswitch_core::checker::ExecChecker::default()
-                        .probe_download_speed_bytes(&content, &tag, &url, bytes)
-                        .map_err(|err| crate::state::error_text(&err))
+                        .probe_download_speed_bytes(content.as_bytes(), &tag, &url, bytes)
+                        .map_err(|err| error_text(&err))
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
                 store.speed_in_flight.remove(&name);
-                store.speed_results.insert(
-                    name,
-                    SpeedReading {
-                        since_disk_revision: store.disk_revision,
-                        result,
-                    },
-                );
+                if store.disk_revision == disk_revision
+                    && store.settings.speed_test_url == probe_url
+                    && store.settings.speed_test_bytes == bytes
+                {
+                    store.speed_results.insert(
+                        name,
+                        SpeedReading {
+                            since_disk_revision: disk_revision,
+                            result,
+                        },
+                    );
+                }
                 cx.notify();
             });
         })
@@ -2921,6 +2911,18 @@ fn classify_watch_event(
 
 fn merge_watch_kinds(a: WatchEventKind, b: WatchEventKind) -> WatchEventKind {
     if a == b { a } else { WatchEventKind::Both }
+}
+
+/// Capture the outbound tag and the bytes it describes from the same read.
+fn read_probe_profile(path: &Path, name: &str) -> Result<(String, String), String> {
+    let content =
+        std::fs::read_to_string(path).map_err(|err| format!("could not read {name}: {err}"))?;
+    let model = ProfileFormModel::from_json_str(&content)
+        .map_err(|err| format!("{name} is not a valid config: {err}"))?;
+    if !model.has_managed_outbound {
+        return Err(format!("{name} has no outbound to test"));
+    }
+    Ok((content, model.outbound_tag))
 }
 
 fn format_log_err(path: &Path, err: &std::io::Error) -> Option<String> {
