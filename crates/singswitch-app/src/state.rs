@@ -14,7 +14,9 @@ use singswitch_core::error::{ExitCode, Result as CoreResult, SingSwitchError};
 use singswitch_core::form_model::ProfileFormModel;
 use singswitch_core::ip::{IpInfo, fetch_ip_info};
 use singswitch_core::layout::Layout;
-use singswitch_core::logs::{LogLevel, read_appended_lines, read_tail_lines};
+use singswitch_core::logs::{
+    LogFileId, LogLevel, log_file_id, read_appended_lines, read_tail_lines,
+};
 use singswitch_core::service::{Health, RunState};
 
 use crate::actions::NavTab;
@@ -246,11 +248,10 @@ pub struct AppStore {
     pub access_log_err: Option<String>,
     error_log_offset: u64,
     access_log_offset: u64,
-    error_log_id: Option<singswitch_core::logs::LogFileId>,
-    /// Bumped by `reload_logs` so an in-flight poll cannot append a delta
-    /// computed against the offsets that reload just cleared.
-    log_generation: u64,
-    access_log_id: Option<singswitch_core::logs::LogFileId>,
+    error_log_id: Option<LogFileId>,
+    access_log_id: Option<LogFileId>,
+    pub log_reloading: bool,
+    log_reload_pending: bool,
     was_running_expected: bool,
     /// A stop this app asked for is in progress or awaiting confirmation.
     ///
@@ -419,9 +420,10 @@ impl AppStore {
             access_log_err: None,
             error_log_offset: 0,
             access_log_offset: 0,
-            log_generation: 0,
             error_log_id: None,
             access_log_id: None,
+            log_reloading: false,
+            log_reload_pending: false,
             was_running_expected: false,
             stop_requested: false,
             log_poll_in_flight: false,
@@ -444,7 +446,6 @@ impl AppStore {
             validation_task: None,
         };
 
-        store.reload_logs();
         store.restart_file_watcher(cx);
         store.start_background_pollers(cx);
         // The poller's first tick waits a full interval, so ask now. This runs
@@ -2397,7 +2398,7 @@ impl AppStore {
                 match res {
                     Ok(out) if out.success => {
                         if reload_logs_after {
-                            store.reload_logs();
+                            store.reload_logs(cx);
                         }
                         // No success banner; the fix is visible in the logs.
                     }
@@ -2419,43 +2420,17 @@ impl AppStore {
         })
         .detach();
     }
-    pub fn reload_logs(&mut self) {
-        // The borrowed layout cannot be held across the buffer mutation below,
-        // so clone the two paths rather than the whole layout.
-        let error_log_path = self.layout().error_log_path.clone();
-        let access_log_path = self.layout().access_log_path.clone();
-        self.error_logs.clear();
-        self.access_logs.clear();
-        self.error_log_offset = 0;
-        self.access_log_offset = 0;
-        self.log_generation = self.log_generation.wrapping_add(1);
-        // Refresh identity so the next poll compares against the file we just
-        // read rather than the one that existed before a rotation.
-        self.error_log_id = singswitch_core::logs::log_file_id(&error_log_path);
-        self.access_log_id = singswitch_core::logs::log_file_id(&access_log_path);
-
-        load_tail_stream(
-            &error_log_path,
-            &mut self.error_logs,
-            &mut self.error_log_offset,
-            &mut self.error_log_err,
-        );
-        load_tail_stream(
-            &access_log_path,
-            &mut self.access_logs,
-            &mut self.access_log_offset,
-            &mut self.access_log_err,
-        );
-        // After the tails are loaded, or the badge counts the emptied buffer.
-        self.sync_log_counts();
-        self.log_revision = self.log_revision.wrapping_add(1);
+    pub fn reload_logs(&mut self, cx: &mut Context<Self>) {
+        if self.log_reloading {
+            return;
+        }
+        self.log_reloading = true;
+        self.log_reload_pending = true;
+        self.poll_logs_async(cx);
+        cx.notify();
     }
 
-    /// Whether the logs on screen are worth polling.
-    ///
-    /// Reading the files for a pane nobody is looking at wasted IO: the watcher
-    /// used `window_open || tab == Logs`, which is true for a hidden window with
-    /// Logs still selected.
+    /// Read appended lines only while the visible Logs tab is following them.
     fn should_poll_logs(&self) -> bool {
         self.window_open && self.selected_tab == NavTab::Logs && self.log_follow
     }
@@ -2465,90 +2440,54 @@ impl AppStore {
             return;
         }
         self.log_poll_in_flight = true;
-
+        let reload = std::mem::take(&mut self.log_reload_pending);
         let err_path = self.layout().error_log_path.clone();
         let acc_path = self.layout().access_log_path.clone();
         let err_off = self.error_log_offset;
         let acc_off = self.access_log_offset;
         let err_id = self.error_log_id;
         let acc_id = self.access_log_id;
-        let log_generation = self.log_generation;
 
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let (err_res, acc_res, err_id_now, acc_id_now) = cx
+            let (error, access) = cx
                 .background_executor()
-                .spawn({
-                    let err_path = err_path.clone();
-                    let acc_path = acc_path.clone();
-                    async move {
-                        let err_id_now = singswitch_core::logs::log_file_id(&err_path);
-                        let acc_id_now = singswitch_core::logs::log_file_id(&acc_path);
-                        // A replaced file must be read from the start even when
-                        // it is longer than the previous offset, otherwise the
-                        // first bytes of the new file are skipped.
-                        let err_from = match (err_id, err_id_now) {
-                            (Some(prev), Some(now)) if prev.is_different_file(&now) => 0,
-                            _ => err_off,
-                        };
-                        let acc_from = match (acc_id, acc_id_now) {
-                            (Some(prev), Some(now)) if prev.is_different_file(&now) => 0,
-                            _ => acc_off,
-                        };
-                        (
-                            read_appended_lines(&err_path, err_from),
-                            read_appended_lines(&acc_path, acc_from),
-                            err_id_now,
-                            acc_id_now,
-                        )
-                    }
+                .spawn(async move {
+                    (
+                        read_log_update(err_path, err_off, err_id, reload),
+                        read_log_update(acc_path, acc_off, acc_id, reload),
+                    )
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
                 store.log_poll_in_flight = false;
-                if store.log_generation != log_generation {
-                    // `reload_logs` already re-read the tails; this delta was
-                    // computed against the offsets it replaced.
+                if store.log_reload_pending {
+                    // A reload supersedes the in-flight append poll.
+                    store.poll_logs_async(cx);
                     return;
                 }
-                let err_rotated = matches!(
-                    (store.error_log_id, err_id_now),
-                    (Some(prev), Some(now)) if prev.is_different_file(&now)
-                );
-                let acc_rotated = matches!(
-                    (store.access_log_id, acc_id_now),
-                    (Some(prev), Some(now)) if prev.is_different_file(&now)
-                );
-                if err_rotated {
-                    store.error_logs.clear();
-                    store.error_log_offset = 0;
-                }
-                if acc_rotated {
-                    store.access_logs.clear();
-                    store.access_log_offset = 0;
-                }
-                store.error_log_id = err_id_now;
-                store.access_log_id = acc_id_now;
-                let mut changed = err_rotated || acc_rotated;
-                changed |= apply_log_delta(
+                store.log_reloading = false;
+                let error_changed = apply_log_delta(
                     &mut store.error_logs,
                     &mut store.error_log_offset,
                     &mut store.error_log_err,
-                    &err_path,
-                    err_res,
+                    &mut store.error_log_id,
+                    error,
                 );
-                if changed || err_rotated {
+                if error_changed {
                     store.sync_log_counts();
                 }
-                changed |= apply_log_delta(
+                let access_changed = apply_log_delta(
                     &mut store.access_logs,
                     &mut store.access_log_offset,
                     &mut store.access_log_err,
-                    &acc_path,
-                    acc_res,
+                    &mut store.access_log_id,
+                    access,
                 );
-                if changed {
+                if error_changed || access_changed {
                     store.log_revision = store.log_revision.wrapping_add(1);
+                }
+                if reload || error_changed || access_changed {
                     cx.notify();
                 }
             });
@@ -2933,21 +2872,32 @@ fn format_log_err(path: &Path, err: &std::io::Error) -> Option<String> {
     }
 }
 
-fn load_tail_stream(
-    path: &Path,
-    buf: &mut Vec<LogRecord>,
-    offset: &mut u64,
-    err_slot: &mut Option<String>,
-) {
-    match read_tail_lines(path, INITIAL_LOG_TAIL) {
-        Ok((lines, off)) => {
-            *offset = off;
-            *buf = lines.into_iter().map(into_log_record).collect();
-            *err_slot = None;
-        }
-        Err(err) => {
-            *err_slot = format_log_err(path, &err);
-        }
+struct LogRead {
+    path: PathBuf,
+    file_id: Option<LogFileId>,
+    result: std::io::Result<(Vec<String>, u64, bool)>,
+}
+
+fn read_log_update(
+    path: PathBuf,
+    offset: u64,
+    previous_id: Option<LogFileId>,
+    reload: bool,
+) -> LogRead {
+    let file_id = log_file_id(&path);
+    let rotated =
+        matches!((previous_id, file_id), (Some(prev), Some(now)) if prev.is_different_file(&now));
+    let result = if reload {
+        read_tail_lines(&path, INITIAL_LOG_TAIL).map(|(lines, offset)| (lines, offset, true))
+    } else {
+        let from = if rotated { 0 } else { offset };
+        read_appended_lines(&path, from)
+            .map(|(lines, offset, truncated)| (lines, offset, truncated || rotated))
+    };
+    LogRead {
+        path,
+        file_id,
+        result,
     }
 }
 
@@ -2955,13 +2905,13 @@ fn apply_log_delta(
     buf: &mut Vec<LogRecord>,
     offset: &mut u64,
     err_slot: &mut Option<String>,
-    path: &Path,
-    res: std::io::Result<(Vec<String>, u64, bool)>,
+    file_id: &mut Option<LogFileId>,
+    read: LogRead,
 ) -> bool {
-    let (lines, new_off, truncated) = match res {
+    let (lines, new_off, truncated) = match read.result {
         Ok(tuple) => tuple,
         Err(err) => {
-            let next_err = format_log_err(path, &err);
+            let next_err = format_log_err(&read.path, &err);
             if *err_slot != next_err {
                 *err_slot = next_err;
                 return true;
@@ -2969,6 +2919,7 @@ fn apply_log_delta(
             return false;
         }
     };
+    *file_id = read.file_id;
     let mut changed = err_slot.take().is_some();
     if truncated || new_off < *offset {
         buf.clear();
