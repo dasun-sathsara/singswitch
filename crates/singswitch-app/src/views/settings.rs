@@ -18,40 +18,73 @@ use crate::fonts;
 use crate::state::{AppStore, NoticeOrigin};
 use crate::theme::{ThemePalette, ThemePreference, surface};
 
+#[derive(Clone, Copy)]
+enum ProbeEndpoint {
+    Latency,
+    Speed,
+}
+
+impl ProbeEndpoint {
+    fn default_url(self) -> &'static str {
+        match self {
+            Self::Latency => singswitch_core::checker::DEFAULT_LATENCY_PROBE_URL,
+            Self::Speed => singswitch_core::checker::DEFAULT_SPEED_TEST_URL,
+        }
+    }
+}
+
+struct EndpointField {
+    input: Entity<InputState>,
+    dirty: bool,
+    invalid: bool,
+}
+
+impl EndpointField {
+    fn new(
+        current: String,
+        endpoint: ProbeEndpoint,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
+        Self {
+            input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(current)
+                    .placeholder(endpoint.default_url())
+            }),
+            dirty: false,
+            invalid: false,
+        }
+    }
+}
+
 pub struct SettingsView {
     store: Entity<AppStore>,
-    latency_url: Entity<InputState>,
-    speed_url: Entity<InputState>,
+    latency_url: EndpointField,
+    speed_url: EndpointField,
     _subs: [gpui_kit::Subscription; 3],
 }
 
 impl SettingsView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let latency_url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(store.read(cx).settings.latency_probe_url.clone())
-                .placeholder("https://example.com/204")
-        });
-        let speed_url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(store.read(cx).settings.speed_test_url.clone())
-                .placeholder("https://speed.cloudflare.com/__down?bytes={bytes}")
-        });
-        let latency_store = store.clone();
-        let latency_sub = cx.subscribe(&latency_url, move |_, state, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                latency_store.update(cx, |s, cx| {
-                    s.set_latency_probe_url(state.read(cx).value().to_string(), cx)
-                });
-            }
-        });
-        let speed_store = store.clone();
-        let speed_sub = cx.subscribe(&speed_url, move |_, state, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                speed_store.update(cx, |s, cx| {
-                    s.set_speed_test_url(state.read(cx).value().to_string(), cx)
-                });
-            }
+        let latency_url = EndpointField::new(
+            store.read(cx).settings.latency_probe_url.clone(),
+            ProbeEndpoint::Latency,
+            window,
+            cx,
+        );
+        let speed_url = EndpointField::new(
+            store.read(cx).settings.speed_test_url.clone(),
+            ProbeEndpoint::Speed,
+            window,
+            cx,
+        );
+        let latency_sub =
+            cx.subscribe_in(&latency_url.input, window, |this, _, event, window, cx| {
+                this.handle_endpoint(ProbeEndpoint::Latency, event, window, cx);
+            });
+        let speed_sub = cx.subscribe_in(&speed_url.input, window, |this, _, event, window, cx| {
+            this.handle_endpoint(ProbeEndpoint::Speed, event, window, cx);
         });
         let store_observer = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
@@ -60,6 +93,69 @@ impl SettingsView {
             speed_url,
             _subs: [latency_sub, speed_sub, store_observer],
         }
+    }
+
+    fn handle_endpoint(
+        &mut self,
+        endpoint: ProbeEndpoint,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let settings = &self.store.read(cx).settings;
+                let (field, saved) = match endpoint {
+                    ProbeEndpoint::Latency => (&mut self.latency_url, &settings.latency_probe_url),
+                    ProbeEndpoint::Speed => (&mut self.speed_url, &settings.speed_test_url),
+                };
+                field.dirty = field.input.read(cx).value().as_ref() != saved;
+                field.invalid = false;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                self.save_endpoint(endpoint, window, cx);
+            }
+            InputEvent::Focus => {}
+        }
+    }
+
+    fn save_endpoint(
+        &mut self,
+        endpoint: ProbeEndpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = match endpoint {
+            ProbeEndpoint::Latency => &mut self.latency_url,
+            ProbeEndpoint::Speed => &mut self.speed_url,
+        };
+        if !field.dirty {
+            return;
+        }
+        let value = field.input.read(cx).value();
+        let candidate = if value.trim().is_empty() {
+            endpoint.default_url()
+        } else {
+            value.as_ref()
+        };
+        let Ok(url) = singswitch_core::remote::normalise_profile_url(candidate) else {
+            field.invalid = true;
+            cx.notify();
+            return;
+        };
+        field.dirty = false;
+        field.invalid = false;
+        if value.as_ref() != url {
+            field
+                .input
+                .update(cx, |input, cx| input.set_value(url.clone(), window, cx));
+        }
+        self.store.update(cx, |store, cx| match endpoint {
+            ProbeEndpoint::Latency => store.set_latency_probe_url(url, cx),
+            ProbeEndpoint::Speed => store.set_speed_test_url(url, cx),
+        });
+        cx.notify();
     }
 }
 
@@ -255,9 +351,9 @@ fn theme_button(
 fn render_behavior_card(
     settings: &crate::theme::UiSettings,
     store: &Entity<AppStore>,
-    latency_url: &Entity<InputState>,
-    speed_url: &Entity<InputState>,
-    cx: &gpui_kit::App,
+    latency_url: &EndpointField,
+    speed_url: &EndpointField,
+    cx: &Context<SettingsView>,
 ) -> impl IntoElement {
     let store_login = store.clone();
     let store_ip = store.clone();
@@ -339,6 +435,7 @@ fn render_behavior_card(
             "Latency endpoint",
             "A small 204/empty response used for round-trip timing.",
             latency_url,
+            ProbeEndpoint::Latency,
             cx,
         ))
         .child(setting_switch_row(
@@ -359,8 +456,9 @@ fn render_behavior_card(
         ))
         .child(network_test_url_row(
             "Speed endpoint",
-            "Use a {bytes} placeholder so the transfer size stays bounded.",
+            "Use {bytes} to request the selected sample size.",
             speed_url,
+            ProbeEndpoint::Speed,
             cx,
         ))
         .child(render_speed_size_row(settings.speed_test_bytes, store, cx))
@@ -434,8 +532,9 @@ fn render_speed_size_row(bytes: u64, store: &Entity<AppStore>, cx: &gpui_kit::Ap
 fn network_test_url_row(
     title: &'static str,
     description: &'static str,
-    input: &Entity<InputState>,
-    cx: &gpui_kit::App,
+    field: &EndpointField,
+    endpoint: ProbeEndpoint,
+    cx: &Context<SettingsView>,
 ) -> impl IntoElement {
     v_flex()
         .w_full()
@@ -451,10 +550,43 @@ fn network_test_url_row(
         .child(
             div()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(description),
+                .when(!field.invalid, |label| {
+                    label
+                        .text_color(cx.theme().muted_foreground)
+                        .child(description)
+                })
+                .when(field.invalid, |label| {
+                    label
+                        .text_color(cx.theme().danger)
+                        .child("Enter a complete HTTP or HTTPS URL.")
+                }),
         )
-        .child(Input::new(input).cleanable(true))
+        .child(
+            h_flex()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(Input::new(&field.input).cleanable(true)),
+                )
+                .when(field.dirty, |row| {
+                    row.child(
+                        Button::new(match endpoint {
+                            ProbeEndpoint::Latency => "save-latency-endpoint",
+                            ProbeEndpoint::Speed => "save-speed-endpoint",
+                        })
+                        .secondary()
+                        .small()
+                        .label("Save")
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.save_endpoint(endpoint, window, cx);
+                            },
+                        )),
+                    )
+                }),
+        )
 }
 
 fn render_update_card(store: &Entity<AppStore>, cx: &gpui_kit::App) -> AnyElement {

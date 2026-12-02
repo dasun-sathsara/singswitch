@@ -1063,16 +1063,18 @@ impl AppStore {
     }
 
     pub fn set_latency_probe_url(&mut self, url: String, cx: &mut Context<Self>) {
-        if let Ok(url) = singswitch_core::remote::normalise_profile_url(&url) {
+        if self.settings.latency_probe_url != url {
             self.settings.latency_probe_url = url;
+            self.latency_results.clear();
             self.persist_settings(cx);
             cx.notify();
         }
     }
 
     pub fn set_speed_test_url(&mut self, url: String, cx: &mut Context<Self>) {
-        if let Ok(url) = singswitch_core::remote::normalise_profile_url(&url) {
+        if self.settings.speed_test_url != url {
             self.settings.speed_test_url = url;
+            self.speed_results.clear();
             self.persist_settings(cx);
             cx.notify();
         }
