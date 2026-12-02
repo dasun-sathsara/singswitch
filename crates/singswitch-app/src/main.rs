@@ -89,15 +89,16 @@ mod desktop {
                 .with_grace_period(std::time::Duration::from_millis(400))
                 .install(cx);
 
-            let store = cx.new(AppStore::new);
+            let preview_scene = crate::preview::preview_scene();
+            let store = cx.new(|cx| AppStore::new(preview_scene.is_some(), cx));
             if let Some(theme) = crate::preview::preview_theme() {
                 store.update(cx, |s, _| s.settings.theme = theme);
             }
             if let Some(palette) = crate::preview::preview_palette() {
                 store.update(cx, |s, _| s.settings.palette = palette);
             }
-            if let Some(scene) = crate::preview::preview_scene() {
-                crate::preview::apply_preview_state(&scene, &store, cx);
+            if let Some(scene) = &preview_scene {
+                crate::preview::apply_preview_state(scene, &store, cx);
             } else {
                 store.update(cx, AppStore::reload_logs);
             }
@@ -520,7 +521,7 @@ mod desktop {
                     .update(cx, |_, window, cx| {
                         let b = window.bounds().size;
                         store.update(cx, |s, cx| {
-                            s.update_window_size(b.width.as_f32(), b.height.as_f32(), true);
+                            s.update_window_size(b.width.as_f32(), b.height.as_f32(), true, cx);
                             s.set_window_open(false, cx);
                         });
                         window.remove_window();

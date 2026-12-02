@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AsyncApp, Context, SharedString, Task, WeakEntity};
+use gpui_kit::{AsyncApp, Context, SharedString, Subscription, Task, WeakEntity};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use singswitch_core::clash_groups::{
     ClashEndpoint, GroupInfo, fetch_groups, find_groups, merge_live, read_config,
@@ -279,6 +279,7 @@ pub struct AppStore {
     /// single channel keeps a strict order: two quick toggles persist in the
     /// order they were clicked, never interleaved.
     settings_save_tx: Option<smol::channel::Sender<SettingsSaveJob>>,
+    _settings_quit: Subscription,
     /// Serialized writer for the launch-at-login registration.
     ///
     /// The plist/registry entry and the settings file hold the same fact, and
@@ -324,7 +325,7 @@ fn empty_snapshot() -> Snapshot {
 }
 
 impl AppStore {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(preview: bool, cx: &mut Context<Self>) -> Self {
         let mut settings = UiSettings::load();
         settings.launch_at_login = is_launch_at_login_enabled();
 
@@ -352,6 +353,15 @@ impl AppStore {
             .active
             .clone()
             .or_else(|| snapshot.profiles.first().map(|p| p.name.clone()));
+
+        let settings_quit = cx.on_app_quit(move |store, cx| {
+            let pending = store.finish_settings(!preview, cx);
+            async move {
+                if let Some(pending) = pending {
+                    let _ = pending.recv().await;
+                }
+            }
+        });
 
         let mut store = Self {
             ctrl,
@@ -433,6 +443,7 @@ impl AppStore {
             _watcher: None,
             watcher_task: None,
             settings_save_tx: None,
+            _settings_quit: settings_quit,
             launch_login_tx: None,
             clash_groups: Vec::new(),
             clash_endpoint: None,
@@ -785,7 +796,13 @@ impl AppStore {
     /// Record the window size. `persist` is false while a resize is in flight:
     /// AppKit emits continuous bounds events, and a synchronous write per step
     /// put up to ~100 blocking disk writes per second on the UI thread.
-    pub fn update_window_size(&mut self, width: f32, height: f32, persist: bool) {
+    pub fn update_window_size(
+        &mut self,
+        width: f32,
+        height: f32,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
         let w = width.max(MIN_WINDOW_WIDTH);
         let h = height.max(MIN_WINDOW_HEIGHT);
         let moved = (w - self.settings.window_width).abs() >= WINDOW_SIZE_EPSILON
@@ -797,18 +814,15 @@ impl AppStore {
         // Compare against what was last written, not against the live value: the
         // bounds observer mirrors every resize into `settings`, so a close that
         // checks `moved` would find the size already equal and never write it.
-        let unwritten = (self.settings.window_width - self.persisted_window_width).abs()
-            >= WINDOW_SIZE_EPSILON
-            || (self.settings.window_height - self.persisted_window_height).abs()
-                >= WINDOW_SIZE_EPSILON;
-        if persist && unwritten {
-            // Window geometry is not a user action; a failure here should
-            // not raise a notice mid-interaction.
-            if self.settings.save().is_ok() {
-                self.persisted_window_width = self.settings.window_width;
-                self.persisted_window_height = self.settings.window_height;
-            }
+        if persist && self.window_size_unwritten() {
+            self.persist_settings(cx);
         }
+    }
+
+    fn window_size_unwritten(&self) -> bool {
+        (self.settings.window_width - self.persisted_window_width).abs() >= WINDOW_SIZE_EPSILON
+            || (self.settings.window_height - self.persisted_window_height).abs()
+                >= WINDOW_SIZE_EPSILON
     }
 
     fn require_ctrl(&mut self, cx: &mut Context<Self>) -> Option<Arc<Controller>> {
@@ -973,27 +987,37 @@ impl AppStore {
         self.notice.as_ref().filter(|n| n.origin == origin)
     }
 
-    /// Persist the current settings and report a write failure.
-    ///
-    /// A read-only config directory used to swallow every toggle silently: the
-    /// switch stayed flipped while nothing was written, and the next launch
-    /// reverted it. The in-memory value is kept so the session behaves as the
-    /// user asked, but the failure is stated next to the setting.
-    /// Queue the current settings for a background save.
-    ///
-    /// The save fsyncs (`write_file_atomic`); running it on the UI thread
-    /// stalled the click that flipped a setting. The worker applies jobs in
-    /// order, so the last state always wins.
     fn persist_settings(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings.clone();
-        let Ok(()) = self.settings_save_sender(cx).try_send(settings) else {
-            // The worker is gone only if the store is being dropped; a lost
-            // settings write then no longer matters to the session.
-            return;
-        };
+        self.queue_settings_save(None, cx);
     }
 
-    /// Lazily spawn the one settings-save worker for this store.
+    fn finish_settings(
+        &mut self,
+        save_geometry: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<smol::channel::Receiver<()>> {
+        if self.settings_save_tx.is_none() && !(save_geometry && self.window_size_unwritten()) {
+            return None;
+        }
+        let (completed, pending) = smol::channel::bounded(1);
+        self.queue_settings_save(Some(completed), cx);
+        Some(pending)
+    }
+
+    fn queue_settings_save(
+        &mut self,
+        completed: Option<smol::channel::Sender<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = SettingsSaveJob {
+            settings: self.settings.clone(),
+            completed,
+        };
+        let _ = self.settings_save_sender(cx).try_send(job);
+    }
+
+    /// Serialize writes on the background executor. The quit hook can wait for
+    /// its final queued write even after the desktop stops handling events.
     fn settings_save_sender(
         &mut self,
         cx: &mut Context<Self>,
@@ -1002,19 +1026,33 @@ impl AppStore {
             return tx.clone();
         }
         let (tx, rx) = smol::channel::unbounded::<SettingsSaveJob>();
+        let (report, reports) = smol::channel::unbounded();
         self.settings_save_tx = Some(tx.clone());
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            while let Ok(settings) = rx.recv().await {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { settings.save() })
-                    .await;
-                if let Err(err) = result {
-                    let text = format!("Could not save settings: {err}");
-                    let _ = this.update(cx, |store, cx| {
-                        store.set_notice(NoticeOrigin::Settings, BannerTone::Error, text, cx);
-                    });
+        cx.background_executor()
+            .spawn(async move {
+                while let Ok(job) = rx.recv().await {
+                    let width = job.settings.window_width;
+                    let height = job.settings.window_height;
+                    let result = job.settings.save();
+                    let _ = report.try_send((width, height, result));
+                    if let Some(completed) = job.completed {
+                        let _ = completed.try_send(());
+                    }
                 }
+            })
+            .detach();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            while let Ok((width, height, result)) = reports.recv().await {
+                let _ = this.update(cx, |store, cx| match result {
+                    Ok(()) => {
+                        store.persisted_window_width = width;
+                        store.persisted_window_height = height;
+                    }
+                    Err(err) => {
+                        let text = format!("Could not save settings: {err}");
+                        store.set_notice(NoticeOrigin::Settings, BannerTone::Error, text, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -2933,8 +2971,10 @@ fn apply_log_delta(
     changed
 }
 
-/// One queued UI-settings save, produced by `persist_settings`.
-type SettingsSaveJob = UiSettings;
+struct SettingsSaveJob {
+    settings: UiSettings,
+    completed: Option<smol::channel::Sender<()>>,
+}
 
 /// An error message for the window, including the hints the CLI also prints.
 ///
