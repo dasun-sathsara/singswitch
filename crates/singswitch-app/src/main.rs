@@ -142,7 +142,7 @@ mod desktop {
 
             register_global_actions(cx);
 
-            if start_background {
+            if start_background && has_tray {
                 set_dock_visible(false);
             } else {
                 open_or_focus_main_window(cx);
