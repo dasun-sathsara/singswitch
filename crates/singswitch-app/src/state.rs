@@ -53,6 +53,8 @@ pub enum NoticeOrigin {
     Logs,
     /// The settings rows.
     Settings,
+    /// The sing-box update card in Settings.
+    Update,
 }
 
 /// Inline feedback attached to one origin.
@@ -219,6 +221,7 @@ pub struct AppStore {
     pub singbox_version: Option<String>,
     pub singbox_update: Option<singswitch_core::updater::BinaryUpdate>,
     pub update_check_in_flight: bool,
+    pub singbox_up_to_date: bool,
     pub update_install_version: Option<String>,
     pub update_installed_version: Option<String>,
     last_update_check: Instant,
@@ -396,6 +399,7 @@ impl AppStore {
             singbox_version: None,
             singbox_update: None,
             update_check_in_flight: false,
+            singbox_up_to_date: false,
             update_install_version: None,
             update_installed_version: None,
             last_update_check: Instant::now(),
@@ -447,7 +451,7 @@ impl AppStore {
         // on the background executor and cannot delay the first frame.
         store.refresh_snapshot(false, cx);
         if store.settings.update_checks_enabled {
-            store.check_singbox_update(cx);
+            store.check_singbox_update(false, cx);
         } else {
             store.refresh_singbox_version(cx);
         }
@@ -490,46 +494,67 @@ impl AppStore {
     }
 
     /// Check the official stable sing-box release feed without blocking the UI.
-    pub fn check_singbox_update(&mut self, cx: &mut Context<Self>) {
+    pub fn check_singbox_update(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.update_check_in_flight || self.update_install_version.is_some() {
             return;
         }
         let Some(ctrl) = self.ctrl.clone() else {
+            if manual {
+                let message = self.init_error.clone().unwrap_or_else(|| {
+                    "sing-box update checks are unavailable on this platform".to_string()
+                });
+                self.set_notice(NoticeOrigin::Update, BannerTone::Error, message, cx);
+            }
             return;
         };
+        if manual {
+            self.clear_notice_for(NoticeOrigin::Update);
+        }
         self.update_check_in_flight = true;
+        self.singbox_up_to_date = false;
+        self.last_update_check = Instant::now();
         cx.notify();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let current = ctrl.checker.version()?;
-                    let update = singswitch_core::updater::check_latest(&current)?;
-                    Ok::<_, SingSwitchError>((current, update))
+                    ctrl.checker.version().map(|current| {
+                        let update = singswitch_core::updater::check_latest(&current);
+                        (current, update)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 store.update_check_in_flight = false;
-                match result {
-                    Ok((current, Some(update))) => {
-                        store.singbox_version = Some(current);
+                let update = result.and_then(|(current, update)| {
+                    store.singbox_version = Some(current);
+                    update
+                });
+                match update {
+                    Ok(Some(update)) => {
                         store.update_installed_version = None;
                         let changed = store
                             .singbox_update
                             .as_ref()
                             .is_none_or(|old| old.version != update.version);
-                        store.singbox_update = Some(update.clone());
                         if changed && let Some(ctrl) = &store.ctrl {
                             ctrl.notify_info(
                                 "sing-box update available",
                                 &format!("Version {} is ready in Settings.", update.version),
                             );
                         }
+                        store.singbox_update = Some(update);
                     }
-                    Ok((current, None)) => {
-                        store.singbox_version = Some(current);
+                    Ok(None) => {
+                        store.singbox_up_to_date = true;
                         store.singbox_update = None;
                     }
+                    Err(err) if manual => store.set_notice(
+                        NoticeOrigin::Update,
+                        BannerTone::Error,
+                        error_text(&err),
+                        cx,
+                    ),
                     Err(err) => crate::diag::log(&format!("sing-box update check failed: {err}")),
                 }
                 cx.notify();
@@ -540,7 +565,10 @@ impl AppStore {
 
     /// Download, verify, elevate, and atomically install the available binary.
     pub fn install_singbox_update(&mut self, cx: &mut Context<Self>) {
-        if self.busy_phase.is_some() || self.update_install_version.is_some() {
+        if self.busy_phase.is_some()
+            || self.update_check_in_flight
+            || self.update_install_version.is_some()
+        {
             return;
         }
         let Some(update) = self.singbox_update.clone() else {
@@ -549,6 +577,7 @@ impl AppStore {
         let Some(ctrl) = self.ctrl.clone() else {
             return;
         };
+        self.clear_notice_for(NoticeOrigin::Update);
         self.update_install_version = Some(update.version.clone());
         self.update_installed_version = None;
         self.busy_phase = Some(format!("Updating sing-box to {}...", update.version));
@@ -580,11 +609,10 @@ impl AppStore {
                         store.singbox_update = None;
                         // Success is visible in the update card and the service
                         // state; routine success banners are deliberately absent.
-                        store.dismiss_notice(cx);
                         store.refresh_snapshot(true, cx);
                     }
                     Err(err) => store.set_notice(
-                        NoticeOrigin::Settings,
+                        NoticeOrigin::Update,
                         BannerTone::Error,
                         error_text(&err),
                         cx,
@@ -2712,8 +2740,7 @@ impl AppStore {
                         if store.settings.update_checks_enabled
                             && store.last_update_check.elapsed() >= UPDATE_CHECK_INTERVAL
                         {
-                            store.last_update_check = Instant::now();
-                            store.check_singbox_update(cx);
+                            store.check_singbox_update(false, cx);
                         }
                     })
                     .is_ok();
