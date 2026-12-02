@@ -98,6 +98,8 @@ mod desktop {
             }
             if let Some(scene) = crate::preview::preview_scene() {
                 crate::preview::apply_preview_state(&scene, &store, cx);
+            } else {
+                store.update(cx, AppStore::reload_logs);
             }
             let settings = store.read(cx).settings.clone();
             apply_theme(settings.theme, settings.palette, None, cx);

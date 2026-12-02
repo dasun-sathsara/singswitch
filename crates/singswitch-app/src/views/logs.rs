@@ -259,7 +259,7 @@ impl LogsView {
 
 impl Render for LogsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (stream, follow, log_path, log_error, is_busy, total_count) = {
+        let (stream, follow, log_reloading, log_path, log_error, is_busy, total_count) = {
             let s = self.store.read(cx);
             self.ensure_filter_cache(s);
             let layout = s.layout();
@@ -270,6 +270,7 @@ impl Render for LogsView {
             (
                 s.log_stream,
                 s.log_follow,
+                s.log_reloading,
                 path,
                 s.active_log_error().map(str::to_owned),
                 s.busy_phase.is_some(),
@@ -441,7 +442,7 @@ impl Render for LogsView {
                             .h(px(32.0))
                             .label("Clear")
                             .accessibility_label("Clear view")
-                            .disabled(total_count == 0)
+                            .disabled(total_count == 0 || log_reloading)
                             .on_click({
                                 let store_clear = self.store.clone();
                                 cx.listener(move |this, _, _, cx| {
@@ -456,14 +457,13 @@ impl Render for LogsView {
                             .h(px(32.0))
                             .icon(IconName::RefreshCw)
                             .accessibility_label("Reload from disk")
+                            .loading(log_reloading)
+                            .disabled(log_reloading)
                             .on_click({
                                 let store_reload = self.store.clone();
                                 cx.listener(move |this, _, _, cx| {
                                     this.selected_id = None;
-                                    store_reload.update(cx, |s, cx| {
-                                        s.reload_logs();
-                                        cx.notify();
-                                    });
+                                    store_reload.update(cx, AppStore::reload_logs);
                                 })
                             }),
                     )
@@ -537,13 +537,14 @@ impl Render for LogsView {
                     .when(count == 0, |this| {
                         // Three distinct states, never collapsed into one line
                         // of copy: nothing written, nothing matching, unreadable.
-                        let (title, detail) = match (&log_error, total_count) {
-                            (Some(err), _) => ("Cannot read the log file", err.clone()),
-                            (None, 0) => (
+                        let (title, detail) = match (log_reloading, &log_error, total_count) {
+                            (true, _, _) => ("Reading recent logs…", log_path.display().to_string()),
+                            (false, Some(err), _) => ("Cannot read the log file", err.clone()),
+                            (false, None, 0) => (
                                 "Nothing logged yet.",
                                 format!("{}", log_path.display()),
                             ),
-                            (None, _) => (
+                            (false, None, _) => (
                                 "No lines match this filter.",
                                 format!("{} line(s) hidden by the current search or level.", total_count),
                             ),
