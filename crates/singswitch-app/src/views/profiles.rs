@@ -1277,10 +1277,7 @@ impl ProfilesView {
             })
     }
 
-    /// The LATENCY column cell: a small ghost button that runs the probe, and
-    /// the reading beside it. A probe never touches the running daemon, so it
-    /// is not disabled by `busy`; it is only disabled while that profile's own
-    /// probe is already in flight.
+    /// Run the latency probe and show the last reading for the profile.
     fn render_latency_cell(
         &self,
         profile: &Profile,
@@ -1296,6 +1293,7 @@ impl ProfilesView {
         let probing = store.latency_probing(&name);
         let enabled = store.settings.latency_testing_enabled;
 
+        let failed = enabled && !probing && !stale && reading.is_some_and(|r| r.result.is_err());
         let (text, color) = if !enabled {
             ("Off".to_string(), cx.theme().muted_foreground.opacity(0.6))
         } else if probing {
@@ -1305,7 +1303,7 @@ impl ProfilesView {
         } else {
             match reading.map(|r| &r.result) {
                 Some(Ok(elapsed)) => (format_latency(*elapsed), crate::theme::success_text(cx)),
-                Some(Err(message)) => (truncate_label(message, 18), cx.theme().danger),
+                Some(Err(_)) => (String::new(), cx.theme().danger),
                 None => ("—".to_string(), cx.theme().muted_foreground.opacity(0.6)),
             }
         };
@@ -1332,14 +1330,17 @@ impl ProfilesView {
                     test.update(cx, |s, cx| s.test_profile_latency(test_name.clone(), cx));
                 }),
             )
-            .child(
+            .child(if failed {
+                Self::probe_failure_button("latency test", name, row, cx).into_any_element()
+            } else {
                 div()
                     .font_family(fonts::mono_family())
                     .text_xs()
                     .truncate()
                     .text_color(color)
-                    .child(text),
-            )
+                    .child(text)
+                    .into_any_element()
+            })
     }
 
     fn render_speed_cell(
@@ -1356,6 +1357,7 @@ impl ProfilesView {
         let stale = reading.is_some_and(|r| r.since_disk_revision != store.disk_revision);
         let probing = store.speed_probing(&name);
         let enabled = store.settings.speed_testing_enabled;
+        let failed = enabled && !probing && !stale && reading.is_some_and(|r| r.result.is_err());
         let (text, color) = if !enabled {
             ("Off".to_string(), cx.theme().muted_foreground.opacity(0.6))
         } else if probing {
@@ -1368,7 +1370,7 @@ impl ProfilesView {
                     format!("{:.1} Mbps", measurement.megabits_per_second()),
                     crate::theme::success_text(cx),
                 ),
-                Some(Err(message)) => (truncate_label(message, 18), cx.theme().danger),
+                Some(Err(_)) => (String::new(), cx.theme().danger),
                 None => ("—".to_string(), cx.theme().muted_foreground.opacity(0.6)),
             }
         };
@@ -1394,14 +1396,37 @@ impl ProfilesView {
                     test.update(cx, |s, cx| s.test_profile_speed(test_name.clone(), cx));
                 }),
             )
-            .child(
+            .child(if failed {
+                Self::probe_failure_button("speed test", name, row, cx).into_any_element()
+            } else {
                 div()
                     .font_family(fonts::mono_family())
                     .text_xs()
                     .truncate()
                     .text_color(color)
-                    .child(text),
-            )
+                    .child(text)
+                    .into_any_element()
+            })
+    }
+
+    fn probe_failure_button(
+        probe: &'static str,
+        name: String,
+        row: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        Button::new(gpui_kit::ElementId::NamedInteger(probe.into(), row as u64))
+            .ghost()
+            .xsmall()
+            .label("Failed")
+            .text_color(cx.theme().danger)
+            .accessibility_label(format!("View {probe} failure for {name}"))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.expanded_profile = Some(name.clone());
+                view.store
+                    .update(cx, |s, cx| s.select_profile(Some(name.clone()), cx));
+                cx.notify();
+            }))
     }
 
     fn render_profile_details(
@@ -1425,6 +1450,25 @@ impl ProfilesView {
                 singswitch_core::profile::TunState::Absent => "No TUN inbound".into(),
             }
         };
+
+        let latency_error = store
+            .latency_results
+            .get(&profile.name)
+            .filter(|reading| {
+                reading.since_disk_revision == store.disk_revision
+                    && store.settings.latency_testing_enabled
+                    && !store.latency_probing(&profile.name)
+            })
+            .and_then(|reading| reading.result.as_ref().err());
+        let speed_error = store
+            .speed_results
+            .get(&profile.name)
+            .filter(|reading| {
+                reading.since_disk_revision == store.disk_revision
+                    && store.settings.speed_testing_enabled
+                    && !store.speed_probing(&profile.name)
+            })
+            .and_then(|reading| reading.result.as_ref().err());
 
         v_flex()
             .w_full()
@@ -1464,6 +1508,22 @@ impl ProfilesView {
             ))
             .when_some(profile.source_url.as_ref(), |panel, url| {
                 panel.child(detail_row("Source URL", url.clone(), cx))
+            })
+            .when_some(latency_error, |panel, error| {
+                panel.child(probe_error_detail(
+                    "latency-probe-detail",
+                    "Latency test",
+                    error,
+                    cx,
+                ))
+            })
+            .when_some(speed_error, |panel, error| {
+                panel.child(probe_error_detail(
+                    "speed-probe-detail",
+                    "Speed test",
+                    error,
+                    cx,
+                ))
             })
             .when(live, |panel| {
                 let health = &store.snapshot.health;
@@ -1634,15 +1694,25 @@ fn detail_row_inner(
         )
 }
 
-/// Cap an error string for the narrow LATENCY cell, with an ellipsis when cut.
-fn truncate_label(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
+fn probe_error_detail(
+    id: &'static str,
+    label: &'static str,
+    reason: &str,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .py(px(4.0))
+        .gap(px(4.0))
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+        .child(connection_error(id, reason, cx))
 }
 
 fn format_duration(secs: u64) -> String {
