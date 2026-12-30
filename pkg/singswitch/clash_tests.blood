@@ -1,0 +1,66 @@
+namespace singswitch.clash
+
+priv const CONFIG: str = r#"{
+  "experimental": {"clash_api": {"external_controller": " 127.0.0.1:9090 ", "secret": ""}},
+  "outbounds": [
+    {"type": "selector", "tag": "Proxy", "outbounds": ["HK 01", "", "SG", 5]},
+    {"type": "urltest", "tag": "Auto", "outbounds": ["HK 01"]},
+    {"type": "selector", "tag": ""},
+    {"type": "vless", "tag": "HK 01"},
+    "junk"
+  ]
+}"#
+
+test "groups and the endpoint come from the config" {
+    let v = std.json.Value.parse(CONFIG)?
+    let groups = find_groups(v)
+    assert groups.len() == 2
+    assert groups[0] == GroupInfo { tag: "Proxy", kind: .Selector, members: ["HK 01", "SG"] }
+    assert groups[1].kind == .Urltest
+    assert Endpoint.from_config(v) == .Some(Endpoint { controller: "127.0.0.1:9090" })
+    assert Endpoint.from_config(std.json.Value.parse("{\"outbounds\":[]}")?) == .None
+    assert find_groups(std.json.Value.parse("{}")?).is_empty()
+}
+
+test "the live view is sorted by tag and merged into declaration order" {
+    let live = parse_proxies(std.json.Value.parse(r#"{"proxies": {
+        "Proxy": {"type": "Selector", "now": "SG", "all": ["SG", "HK 01"]},
+        "Auto": {"type": "URLTest", "now": "", "all": []},
+        "direct": {"type": "Direct"}
+    }}"#)?)
+    assert live.len() == 2
+    assert live[0].tag == "Auto" && live[0].selected == .None
+    assert live[1].selected == .Some("SG")
+    let merged = merge_live(find_groups(std.json.Value.parse(CONFIG)?), live.view_of())
+    assert merged[0].tag == "Proxy"
+    assert merged[0].selected == .Some("SG")
+    assert merged[0].members == ["SG", "HK 01"]
+    assert merged[1].members == ["HK 01"]
+    assert GroupKind.from_api_type("url-test") == .Some(.Urltest)
+}
+
+test "only loopback controllers become request URLs" {
+    assert api_url("127.0.0.1:9090", "/proxies")? == "http://127.0.0.1:9090/proxies"
+    assert api_url(" https://localhost:9090/ ", "/proxies")? == "http://localhost:9090/proxies"
+    assert api_url("http://[::1]:9090", "/x")? == "http://[::1]:9090/x"
+    for bad in ["example.com:9090", "127.0.0.1:9090/evil#", "127.0.0.1:9090?", "user@127.0.0.1:9090", "127.0.0.1", "127.0.0.1:", ":9090", "127.0.0.1:99999", "127.0.0.1:12ab", "127.0.0.1:9090/..", "10.0.0.1:9090", "127.0.0.1 :9090"] {
+        let r = try api_url(bad, "/proxies")
+        if r is .Err(e) { assert e.hints[0] == "set experimental.clash_api.external_controller to 127.0.0.1:9090" } else { assert false }
+    }
+    let r = try api_url("evil.com:80", "/p")
+    if r is .Err(e) { assert e.message == "\"evil.com:80\" is not a usable Clash API address" } else { assert false }
+}
+
+test "group tags are percent-encoded as one segment" {
+    assert encode_path_segment("Proxy HK / 01") == "Proxy%20HK%20%2F%2001"
+    assert encode_path_segment("a-b.c_d~e") == "a-b.c_d~e"
+    assert encode_path_segment("é#?") == "%C3%A9%23%3F"
+}
+
+test "reading a missing active config yields no groups" {
+    provide { std.sys.MemFs } {
+        assert active_groups_from_disk("/nope/config.json").is_empty()
+        let r = try read_config("/nope/config.json")
+        if r is .Err(e) { assert e.message.starts_with("could not read the active config at /nope/config.json: ") } else { assert false }
+    }
+}

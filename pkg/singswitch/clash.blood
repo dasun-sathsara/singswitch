@@ -1,0 +1,293 @@
+/// Live switching for Clash-style `selector` and `urltest` outbound groups.
+///
+/// sing-box has no CLI for changing which member a selector points at; only the experimental
+/// Clash API does, at `/proxies`. Everything here is opt-in for configs that already declare
+/// `experimental.clash_api`. SingSwitch never injects that block: a rewritten profile is what
+/// the sync path uploads back.
+namespace singswitch.clash
+
+/// Local daemon calls: long enough for a busy machine, short enough that the window never
+/// waits on a wedged API.
+pub const CLASH_API_TIMEOUT_S: u64 = 5u64
+
+/// A `/proxies` body is a few KiB; a controller answering with something else cannot exhaust
+/// memory.
+pub const MAX_CLASH_BODY_BYTES: u64 = 4_194_304u64
+
+/// Which group type a member list came from.
+@derive(Copy, Eq, Show)
+pub enum GroupKind {
+    /// Members the user picks between; the API can switch it.
+    Selector
+    /// The daemon picks by its own latency probes; read-only.
+    Urltest
+}
+
+/// The config spelling (`selector`, `urltest`).
+pub fn GroupKind.from_config_type(raw: str) -> Option<GroupKind> {
+    if raw == "selector" { .Some(.Selector) } else if raw == "urltest" { .Some(.Urltest) } else { .None }
+}
+
+/// The Clash API spelling (`Selector`, `URLTest`), which differs in case and hyphenation.
+pub fn GroupKind.from_api_type(raw: str) -> Option<GroupKind> {
+    let lower = std.text.ascii_lower_str(raw)
+    if lower == "selector" { return .Some(.Selector) }
+    if lower == "urltest" || lower == "url-test" || lower == "url_test" { return .Some(.Urltest) }
+    .None
+}
+
+/// One switchable group.
+@derive(Eq, Show)
+pub struct GroupInfo {
+    pub tag: str
+    pub kind: GroupKind
+    /// Members in the order the config (or the daemon) declared them.
+    pub members: Vec<str>
+    /// The live selection, `.None` until one has been fetched.
+    pub selected: Option<str> = .None
+}
+
+/// Where the Clash API lives, as the active config declares it.
+@derive(Eq, Show)
+pub struct Endpoint {
+    /// `host:port`, or a full URL when the user wrote one.
+    pub controller: str
+    pub secret: Option<str> = .None
+}
+
+/// The endpoint a config declares, or `.None` when it does not opt in.
+pub fn Endpoint.from_config(config: std.json.Value) -> Option<Endpoint> {
+    let .Some(controller) = clash_api_str(config, "external_controller") else { return .None }
+    .Some(Endpoint { controller, secret: clash_api_str(config, "secret") })
+}
+
+/// `experimental.clash_api.<key>` trimmed, when it is a non-empty string.
+priv fn clash_api_str(config: std.json.Value, key: str) -> Option<str> {
+    let .Some(x) = config.get_view("experimental") else { return .None }
+    let .Some(api) = x.get_view("clash_api") else { return .None }
+    let .Some(raw) = singswitch.json.str_field(api, key) else { return .None }
+    let t = raw.trim()
+    if t.is_empty() { .None } else { .Some(t.clone()) }
+}
+
+/// Groups a config declares, in declaration order. Members that match no outbound are still
+/// listed: resolving them is the daemon's job, and hiding a group over one stale member would
+/// hide the switch the user is looking for.
+pub fn find_groups(config: std.json.Value) -> Vec<GroupInfo> {
+    let out: Vec<GroupInfo> = []
+    let .Some(outbounds) = config.get_view("outbounds") else { return out }
+    for ob in singswitch.json.items(outbounds) {
+        if !ob.is_object() { continue }
+        let .Some(ty) = singswitch.json.str_field(ob, "type") else { continue }
+        let .Some(kind) = GroupKind.from_config_type(ty) else { continue }
+        let .Some(tag) = singswitch.json.str_field(ob, "tag") else { continue }
+        if tag.is_empty() { continue }
+        out.push(GroupInfo { tag, kind, members: string_list(ob, "outbounds") })
+    }
+    out
+}
+
+/// The non-empty strings of the list member `key`.
+priv fn string_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    for item in singswitch.json.items(list) {
+        if item is .Str { value } { if !value.is_empty() { out.push(value.clone()) } }
+    }
+    out
+}
+
+/// Parses the config at `path`.
+pub fn read_config(path: str) -> std.json.Value needs { std.sys.Fs } fails { singswitch.Error } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail read_failed(path, kind.message())
+        std.Malformed { .. } => fail read_failed(path, "not valid UTF-8")
+    }
+    std.json.Value.parse(text) catch {
+        e => fail singswitch.Error.general("the active config at $path is not valid JSON: $e")
+            .with_hint("fix the profile, then run: singswitch check <name>")
+    }
+}
+
+priv fn read_failed(path: str, reason: str) -> singswitch.Error {
+    singswitch.Error.general("could not read the active config at $path: $reason")
+        .with_hint("activate a profile, then check the service is started")
+}
+
+/// Groups of the installed config. Best effort: an unreadable config has no groups, the same
+/// state as one that declares none.
+pub fn active_groups_from_disk(active_config: str) -> Vec<GroupInfo> needs { std.sys.Fs } {
+    let config = read_config(active_config) catch { singswitch.Error { .. } => return [] }
+    find_groups(config)
+}
+
+/// Folds the daemon's live view into the config's declaration order. The config decides which
+/// groups exist and their order (the order the user wrote); the daemon decides members (it
+/// drops tags that do not resolve) and the selection.
+pub fn merge_live(move declared: Vec<GroupInfo>, live: [GroupInfo]) -> Vec<GroupInfo> {
+    let out: Vec<GroupInfo> = []
+    for g in move declared {
+        let group = move g
+        for l in live {
+            if l.tag == group.tag {
+                group.selected = l.selected.clone()
+                if !l.members.is_empty() { group.members = l.members.clone() }
+                break
+            }
+        }
+        out.push(move group)
+    }
+    out
+}
+
+/// Asks the daemon which member each group points at.
+pub fn fetch_groups(controller: str, secret: Option<str>) -> Vec<GroupInfo> needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let url = api_url(controller, "/proxies")?
+    let headers = auth_headers(secret)
+    let options = singswitch.net.GetOptions { max_bytes: MAX_CLASH_BODY_BYTES, timeout_s: CLASH_API_TIMEOUT_S }
+    let r = singswitch.net.request("GET", url, [], headers.view_of(), options) catch {
+        e => {
+            if e.kind is .TooLarge { .. } {
+                fail singswitch.Error.general("could not read $url: ${e.message}")
+                    .with_hint("check experimental.clash_api.external_controller points at sing-box")
+            }
+            fail transport_error(e, url, "read the proxy groups")
+        }
+    }
+    check_status(r.status, url, "read the proxy groups")?
+    let value = std.json.Value.parse_bytes(r.body.view_of()) catch {
+        e => fail singswitch.Error.general("$url did not return JSON: $e")
+            .with_hint("check external_controller points at the sing-box Clash API, not another service")
+    }
+    parse_proxies(value)
+}
+
+/// Maps a `/proxies` payload onto groups, sorted by tag: the daemon's object order is not
+/// stable, and the UI's should be.
+pub fn parse_proxies(value: std.json.Value) -> Vec<GroupInfo> {
+    let groups: Vec<GroupInfo> = []
+    let .Some(proxies) = value.get_view("proxies") else { return groups }
+    if proxies is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let p = values[i]
+            if !p.is_object() { continue }
+            let .Some(ty) = singswitch.json.str_field(p, "type") else { continue }
+            let .Some(kind) = GroupKind.from_api_type(ty) else { continue }
+            let now = singswitch.json.str_field(p, "now") ?? ""
+            groups.push(GroupInfo {
+                tag: keys[i].clone()
+                kind
+                members: string_list(p, "all")
+                selected: if now.is_empty() { .None } else { .Some(now) }
+            })
+        }
+    }
+    groups.sort_by { (a: GroupInfo, b: GroupInfo) -> Ordering => a.tag.cmp(b.tag) }
+    groups
+}
+
+/// Points `group` at `member`.
+pub fn select_group_member(controller: str, secret: Option<str>, group: str, member: str) needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    if group.trim().is_empty() {
+        fail singswitch.Error.general("no group to switch").with_hint("reload the window and pick a group again")
+    }
+    let url = api_url(controller, "/proxies/${encode_path_segment(group)}")?
+    let doc = singswitch.json.empty_object()
+    let _ = singswitch.json.set(mut doc, "name", singswitch.json.str_value(member))
+    let headers = auth_headers(secret)
+    headers.push(singswitch.net.Header { name: "Content-Type", value: "application/json" })
+    headers.push(singswitch.net.Header { name: "Accept", value: "application/json" })
+    let action = "switch $group to $member"
+    let options = singswitch.net.GetOptions { max_bytes: MAX_CLASH_BODY_BYTES, timeout_s: CLASH_API_TIMEOUT_S }
+    let r = singswitch.net.request("PUT", url, std.bytes.of_str(singswitch.json.compact(doc)).view_of(), headers.view_of(), options) catch {
+        e => fail transport_error(e, url, action)
+    }
+    check_status(r.status, url, action)?
+}
+
+priv fn auth_headers(secret: Option<str>) -> Vec<singswitch.net.Header> {
+    let headers: Vec<singswitch.net.Header> = [singswitch.net.Header { name: "Accept", value: "application/json" }]
+    // Sent through curl's stdin config, never argv.
+    if secret is .Some(s) { headers.push(singswitch.net.Header { name: "Authorization", value: "Bearer $s" }) }
+    headers
+}
+
+/// Builds the request URL from `external_controller`.
+///
+/// The controller is untrusted profile input, so its shape is pinned: `host:port` or
+/// `scheme://host:port` on a loopback host, nothing else. A path of its own would let `#`
+/// swallow the appended `/proxies` and `..` rewrite it, both redirecting the selector PUT at an
+/// arbitrary endpoint, and a non-loopback host would receive the profile's bearer secret. The
+/// scheme is always `http`: the hop is loopback and TLS terminates nowhere on it.
+pub fn api_url(controller: str, path: str) -> str fails { singswitch.Error } {
+    let trimmed = controller.trim()
+    while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+    let rest = if trimmed.starts_with("http://") { trimmed[7..trimmed.len()].clone() } else if trimmed.starts_with("https://") { trimmed[8..trimmed.len()].clone() } else { trimmed.clone() }
+    while rest.starts_with("//") { rest = rest[2..rest.len()].clone() }
+    if !is_loopback_authority(rest) { fail unusable(controller) }
+    "http://$rest$path"
+}
+
+priv fn unusable(controller: str) -> singswitch.Error {
+    singswitch.Error.general("${singswitch.fmt.debug_str(controller)} is not a usable Clash API address")
+        .with_hint("set experimental.clash_api.external_controller to 127.0.0.1:9090")
+}
+
+/// `host:port` for a loopback host (IPv6 optionally bracketed) and an all-digit port that fits
+/// `u16`. Anything with `/`, `?`, `#`, `@`, whitespace, or `..` fails, which keeps the appended
+/// request path intact.
+pub fn is_loopback_authority(host_port: str) -> bool {
+    if host_port.is_empty() || host_port.starts_with(":") || host_port.contains("..") { return false }
+    for i in 0..host_port.len() {
+        let b = host_port.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '@' || b == ' ' || b == '\t' { return false }
+    }
+    let colon = std.text.rfind(host_port, ":") catch { std.NotFound { .. } => return false }
+    let host = host_port[0..colon]
+    let port = host_port[colon + 1..host_port.len()]
+    if host.is_empty() || port.is_empty() || port.len() > 5 { return false }
+    for i in 0..port.len() { if !std.text.is_ascii_digit(port.byte(i)) { return false } }
+    let n = std.num.parse_u64(port) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    if n > 65535u64 { return false }
+    let h = host
+    while h.starts_with("[") { h = h[1..h.len()] }
+    while h.ends_with("]") { h = h[0..h.len() - 1] }
+    h == "localhost" || h == "::1" || h.starts_with("127.")
+}
+
+/// HTTP statuses at or above 400, worded for the Clash API.
+priv fn check_status(status: u16, url: str, action: str) fails { singswitch.Error } {
+    if status < 400u16 { return }
+    if status == 401u16 || status == 403u16 {
+        fail singswitch.Error.general("the Clash API refused to let singswitch $action")
+            .with_hint("copy experimental.clash_api.secret from the profile, or remove it to allow local access")
+    }
+    if status == 404u16 {
+        fail singswitch.Error.general("the Clash API at $url has no such group")
+            .with_hint("reload the window: the profile may have changed since it was read")
+    }
+    fail singswitch.Error.general("could not $action: the Clash API replied HTTP $status")
+        .with_hint("a url-test group picks its own member and cannot be switched")
+}
+
+priv fn transport_error(e: singswitch.Error, url: str, action: str) -> singswitch.Error {
+    singswitch.Error.general("could not $action at $url: ${e.message}")
+        .with_hint("the Clash API only listens while sing-box runs; start the service and try again")
+        .with_cause(e.cause)
+}
+
+/// Percent-encodes one path segment. Group tags are user-chosen and routinely contain spaces
+/// and slashes (`Proxy HK / 01`), which would otherwise change the request path.
+pub fn encode_path_segment(raw: str) -> str {
+    let out = ""
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push("%")
+            out.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2u64))
+        }
+    }
+    out
+}
