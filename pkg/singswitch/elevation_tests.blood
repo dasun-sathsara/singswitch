@@ -1,0 +1,88 @@
+namespace singswitch.elevation
+
+priv const HOSTILE: [str; 8] = [
+    "plain",
+    "it's",
+    "'; rm -rf / #",
+    "$(touch /tmp/pwned) `id` $$HOME",
+    "back\\slash \\\" quote\"",
+    "\" with administrator privileges & do shell script \"id",
+    "''\\''",
+    "tab\there \\n literal",
+]
+
+test "shell_quote and applescript_literal escape exactly" {
+    assert shell_quote("a b") == "'a b'"
+    assert shell_quote("it's") == "'it'\\''s'"
+    assert shell_quote("") == "''"
+    assert applescript_literal("a\\b\"c\nd") == "a\\\\b\\\"c\\nd"
+    assert admin_applescript("echo \"hi\"") == "do shell script \"echo \\\"hi\\\"\" with administrator privileges"
+}
+
+test "an escaped literal never closes the AppleScript string early" {
+    for h in HOSTILE {
+        let lit = applescript_literal("printf %s ${shell_quote(h)}")
+        // Every quote in the literal is escaped by an odd run of backslashes.
+        let i: u64 = 0
+        while i < lit.len() {
+            if lit.byte(i) == '"' {
+                let run: u64 = 0
+                while run < i && lit.byte(i - run - 1) == '\\' { run += 1 }
+                assert run % 2 == 1
+            }
+            i += 1
+        }
+    }
+}
+
+@target(os: "macos")
+test "hostile strings survive osascript and the shell unchanged" {
+    provide { std.sys.Host } {
+        for h in HOSTILE {
+            // The same escaping without the privilege clause runs as this user, no prompt.
+            let script = "do shell script \"${applescript_literal("printf %s ${shell_quote(h)}")}\""
+            let o = singswitch.exec.run(OSASCRIPT_BIN, ["-e", script], 20_000_000_000u64)?
+            assert o.ok
+            assert o.stdout.trim_end() == h.trim_end()
+        }
+        let multi = "line one\nline 'two'"
+        let script = "do shell script \"${applescript_literal("printf %s ${shell_quote(multi)} | /usr/bin/wc -l")}\""
+        let o = singswitch.exec.run(OSASCRIPT_BIN, ["-e", script], 20_000_000_000u64)?
+        assert o.stdout.trim() == "1"
+    }
+}
+
+test "the install script quotes every path and rolls back on failure" {
+    let l = singswitch.Layout.rooted("/tmp/it's here")
+    let s = singbox_install_script(l, "/tmp/stage $(x)/sing-box", true)
+    let lines = s.lines()
+    assert lines[0] == "set -eu"
+    assert lines[1] == "/bin/launchctl bootout 'system/app.lexiflix.singswitch-daemon'"
+    assert lines[2] == "/bin/rm -f '/tmp/it'\\''s here/bin/sing-box.singswitch-old'"
+    assert lines[3] == "if [ -e '/tmp/it'\\''s here/bin/sing-box' ]; then /bin/mv '/tmp/it'\\''s here/bin/sing-box' '/tmp/it'\\''s here/bin/sing-box.singswitch-old'; fi"
+    assert lines[4].starts_with("rollback() { status=$?; if [ $$status -ne 0 ]; then /bin/rm -f '/tmp/it'\\''s here/bin/sing-box';")
+    assert lines[4].ends_with("/bin/launchctl bootstrap system '/tmp/it'\\''s here/app.lexiflix.singswitch-daemon.plist' || true; fi; exit $$status; }")
+    assert lines[5] == "trap rollback EXIT"
+    assert lines[6] == "/usr/bin/install -m 755 -o root -g wheel '/tmp/stage $(x)/sing-box' '/tmp/it'\\''s here/bin/sing-box'"
+    assert lines[7] == "/bin/launchctl bootstrap system '/tmp/it'\\''s here/app.lexiflix.singswitch-daemon.plist'"
+    assert lines[8] == "trap - EXIT"
+    let idle = singbox_install_script(l, "/s", false)
+    assert !idle.contains("launchctl")
+    assert idle.contains("; :; fi; exit $$status; }")
+}
+
+@target(os: "macos")
+test "the install script is valid sh" {
+    provide { std.sys.Host } {
+        let s = singbox_install_script(singswitch.Layout.rooted("/tmp/a'b"), "/x y", true)
+        let o = singswitch.exec.run("/bin/sh", ["-n", "-c", s], 5_000_000_000u64)?
+        assert o.ok
+    }
+}
+
+test "a dismissed prompt is told apart from a failure" {
+    let cancelled = singswitch.exec.Outcome { ok: false, code: .Some(1u8), stdout: "", stderr: "0:83: execution error: User canceled. (-128)\n" }
+    assert is_cancelled(cancelled)
+    let failed = singswitch.exec.Outcome { ok: false, code: .Some(1u8), stdout: "", stderr: "install: /x: No such file" }
+    assert !is_cancelled(failed)
+}

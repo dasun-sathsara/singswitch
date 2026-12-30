@@ -1,0 +1,90 @@
+/// One-off administrator actions through the macOS authorization prompt.
+///
+/// Day-to-day service control uses the scoped sudo rules. The few actions those rules do not
+/// cover (replacing the root-owned sing-box, repairing log permissions) run a shell script as
+/// root through `osascript`'s `do shell script ... with administrator privileges`, which shows
+/// the system password prompt.
+///
+/// This is a security boundary. Every value that reaches the root shell is single-quoted with
+/// `shell_quote`, and the finished script is escaped once more for the AppleScript string
+/// literal with `applescript_literal`. Nothing else may build these strings.
+namespace singswitch.elevation
+
+/// `osascript`, named by absolute path.
+pub const OSASCRIPT_BIN: str = "/usr/bin/osascript"
+
+/// How long a prompt may wait for a person to type a password. The usual 30 s command budget
+/// is far too short, and killing the prompt mid-entry is worse than waiting.
+pub const ADMIN_PROMPT_TIMEOUT_NS: u64 = 300_000_000_000u64
+
+/// `s` as one POSIX shell word: single quotes, with each `'` written `'\''`. Inside single
+/// quotes the shell expands nothing, so `$`, backticks, `\`, `"`, and newlines are literal.
+pub fn shell_quote(s: str) -> str {
+    let out = "'"
+    out.push(s.replace("'", "'\\''"))
+    out.push("'")
+    out
+}
+
+/// `script` as the body of an AppleScript string literal: `\` becomes `\\`, `"` becomes `\"`,
+/// and a newline becomes `\n`. Backslashes go first, so the escapes added for quotes and
+/// newlines are not escaped again.
+pub fn applescript_literal(script: str) -> str {
+    script.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+/// The AppleScript that runs `script` as root after the password prompt.
+pub fn admin_applescript(script: str) -> str {
+    "do shell script \"${applescript_literal(script)}\" with administrator privileges"
+}
+
+/// Runs `script` as root after the system password prompt. The outcome is the caller's to
+/// judge; `is_cancelled` tells a declined prompt from a failed script.
+pub fn run_admin(script: str, timeout_ns: u64) -> singswitch.exec.Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    let o = singswitch.exec.run(OSASCRIPT_BIN, ["-e", admin_applescript(script)], timeout_ns) catch {
+        e => fail singswitch.Error.permission("could not request macOS authorization: ${e.message}").with_cause(e.cause)
+    }
+    o
+}
+
+/// Whether the person dismissed the prompt (AppleScript error -128).
+pub fn is_cancelled(o: singswitch.exec.Outcome) -> bool {
+    !o.ok && o.combined().contains("(-128)")
+}
+
+/// The root script that swaps in a verified sing-box at `l.managed_singbox_bin`.
+///
+/// The old binary is moved aside first and an EXIT trap puts it back if any later step fails, so
+/// a failed install never leaves the daemon without an executable. When the daemon was running it
+/// is booted out before the swap and bootstrapped after (and again by the rollback).
+pub fn singbox_install_script(l: singswitch.Layout, staged_executable: str, was_running: bool) -> str {
+    let target = shell_quote(l.managed_singbox_bin)
+    let old = shell_quote(old_path(l.managed_singbox_bin))
+    let plist = shell_quote(l.plist_path)
+    let s = "set -eu\n"
+    if was_running { s.push("/bin/launchctl bootout ${shell_quote(l.launchd_target)}\n") }
+    s.push("/bin/rm -f $old\nif [ -e $target ]; then /bin/mv $target $old; fi\n")
+    let bootstrap = if was_running { "/bin/launchctl bootstrap system $plist || true" } else { ":" }
+    s.push("rollback() { status=$$?; if [ $$status -ne 0 ]; then /bin/rm -f $target; /bin/mv $old $target || true; $bootstrap; fi; exit $$status; }\ntrap rollback EXIT\n")
+    s.push("/usr/bin/install -m 755 -o root -g wheel ${shell_quote(staged_executable)} $target\n")
+    if was_running { s.push("/bin/launchctl bootstrap system $plist\n") }
+    s.push("trap - EXIT\n")
+    s.push("/bin/rm -f $old\n")
+    s
+}
+
+/// Runs `singbox_install_script` and words the outcome.
+pub fn install_singbox(l: singswitch.Layout, staged_executable: str, was_running: bool) needs { std.sys.Process } fails { singswitch.Error } {
+    let o = run_admin(singbox_install_script(l, staged_executable, was_running), ADMIN_PROMPT_TIMEOUT_NS)?
+    if o.timed_out { fail singswitch.Error.service("macOS authorization for the sing-box update timed out") }
+    if is_cancelled(o) { fail singswitch.Error.permission("the sing-box update was not authorized") }
+    if !o.ok { fail singswitch.Error.permission("macOS did not install the sing-box update: ${singswitch.first_line(o.combined().trim())}") }
+}
+
+/// `path` with its extension replaced by `singswitch-old` (or that appended when it has none).
+priv fn old_path(path: str) -> str {
+    let leaf_start = (std.text.rfind(path, "/") ?? 0u64)
+    let dot = std.text.rfind(path, ".") ?? 0u64
+    if dot > leaf_start + 1 { return "${path[0..dot]}.singswitch-old" }
+    "$path.singswitch-old"
+}
