@@ -1,0 +1,79 @@
+/// Public egress lookup: which IP, network, and place the traffic leaves from.
+namespace singswitch.ip
+
+/// The lookup service.
+pub const IP_INFO_URL: str = "https://ipinfo.io/json"
+pub const MAX_IP_INFO_BYTES: u64 = 1_048_576u64
+pub const IP_LOOKUP_TIMEOUT_S: u64 = 10u64
+
+/// What ipinfo reports. Missing fields are empty. The CLI JSON names `location` `loc` and
+/// `network` `org`, as ipinfo does.
+@derive(Eq, Show)
+pub struct IpInfo {
+    pub ip: str = ""
+    pub city: str = ""
+    pub r#region: str = ""
+    pub country: str = ""
+    pub location: str = ""
+    pub network: str = ""
+    pub postal: str = ""
+    pub timezone: str = ""
+}
+
+/// A readable place without repetition.
+///
+/// ipinfo often repeats city and region (Singapore, Singapore), and the country code repeats the
+/// name, so duplicates are dropped and a trailing two-letter code goes when a name precedes it.
+pub fn IpInfo.formatted_location(i: IpInfo) -> str {
+    let parts: Vec<str> = []
+    for value in [i.city.trim(), i.r#region.trim(), i.country.trim()] {
+        if value.is_empty() { continue }
+        let seen = for p in parts { if std.text.eq_ignore_ascii_case(p, value) { break true } } else { false }
+        if !seen { parts.push(value.clone()) }
+    }
+    if parts.len() > 1 && parts[parts.len() - 1].len() == 2 { parts.truncate(parts.len() - 1) }
+    std.text.join(parts, ", ")
+}
+
+/// Fetches the public IP details from `url`, or `IP_INFO_URL`.
+pub fn fetch_ip_info(url: Option<str>) -> IpInfo needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let target = url ?? IP_INFO_URL
+    let options = singswitch.net.GetOptions { max_bytes: MAX_IP_INFO_BYTES, timeout_s: IP_LOOKUP_TIMEOUT_S, accept: "application/json" }
+    let r = singswitch.net.get(target, options) catch { e => fail unreachable("${e.message}", e.cause) }
+    if !r.is_success() { fail unreachable("server replied HTTP ${r.status}", "") }
+    parse_ip_info(r.body.view_of())?
+}
+
+/// Parses an ipinfo body. A field present with a non-string value makes the body unreadable.
+pub fn parse_ip_info(body: [u8]) -> IpInfo fails { singswitch.Error } {
+    let v = std.json.Value.parse_bytes(body) catch { e => fail unreadable("$e") }
+    if !v.is_object() { fail unreadable("not a JSON object") }
+    IpInfo {
+        ip: text(v, "ip")?
+        city: text(v, "city")?
+        r#region: text(v, "region")?
+        country: text(v, "country")?
+        location: text(v, "loc")?
+        network: text(v, "org")?
+        postal: text(v, "postal")?
+        timezone: text(v, "timezone")?
+    }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { singswitch.Error } {
+    let .Some(f) = v.get_view(key) else { return "" }
+    if f is .Str { value } { return value.clone() }
+    if f.is_null() { return "" }
+    fail unreadable("$key is not a string")
+}
+
+priv fn unreachable(reason: str, cause: str) -> singswitch.Error {
+    singswitch.Error.general("could not reach the IP lookup service: $reason")
+        .with_hint("check that you have a working connection")
+        .with_hint("if sing-box is running, inspect its output with: singswitch logs")
+        .with_cause(cause)
+}
+
+priv fn unreadable(cause: str) -> singswitch.Error {
+    singswitch.Error.general("the IP lookup service returned something unreadable").with_cause(cause)
+}

@@ -1,0 +1,20 @@
+namespace singswitch.ip
+
+test "location drops repeats and a redundant country code" {
+    assert IpInfo { city: "Singapore", r#region: "Singapore", country: "SG" }.formatted_location() == "Singapore"
+    assert IpInfo { city: "Colombo", r#region: "Western Province", country: "LK" }.formatted_location() == "Colombo, Western Province"
+    assert IpInfo { country: "LK" }.formatted_location() == "LK"
+    assert IpInfo { city: " Tokyo ", r#region: "tokyo", country: "Japan" }.formatted_location() == "Tokyo, Japan"
+    assert IpInfo {}.formatted_location() == ""
+}
+
+test "ipinfo bodies parse with defaults and reject junk" {
+    let i = parse_ip_info(std.bytes.of_str("{\"ip\":\"1.2.3.4\",\"loc\":\"1,2\",\"org\":\"AS1 X\",\"extra\":5}"))?
+    assert i.ip == "1.2.3.4"
+    assert i.location == "1,2"
+    assert i.network == "AS1 X"
+    assert i.city == ""
+    let bad = try parse_ip_info(std.bytes.of_str("<html>"))
+    if bad is .Err(e) { assert e.message == "the IP lookup service returned something unreadable" } else { assert false }
+    assert (try parse_ip_info(std.bytes.of_str("{\"ip\":5}"))).is_err()
+}
