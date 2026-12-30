@@ -1,0 +1,103 @@
+namespace singswitch.net
+
+priv fn opts(curl: str) -> GetOptions { GetOptions { max_bytes: 100u64, timeout_s: 5u64, curl: curl.clone() } }
+
+priv fn outcome(ok: bool, code: u8, stdout: str, stderr: str) -> singswitch.exec.Outcome {
+    let bytes = std.bytes.of_str(stdout)
+    singswitch.exec.Outcome { ok, code: .Some(code), stdout: "", stderr: stderr.clone(), stdout_len: bytes.len(), stdout_bytes: bytes }
+}
+
+/// A fake curl that records its config and argv and answers `body` with `status`.
+priv fn fake_curl(dir: str, script_tail: str) -> str needs { std.sys.Fs, std.sys.Process } fails { singswitch.Error } {
+    let path = std.path.join(dir, "curl")
+    let script = "#!/bin/sh\ncat > '$dir/config'\nprintf '%s\\n' \"$$@\" > '$dir/argv'\n$script_tail\n"
+    std.sys.write_text(path, script) catch { e => fail singswitch.Error.from_io(e) }
+    let _ = singswitch.exec.run_bounded("/bin/chmod", ["755", path.clone()], 5_000_000_000u64)?
+    path
+}
+
+test "secrets go in the stdin config, escaped, never in argv" {
+    let headers = [Header { name: "Authorization", value: "Bearer s3cr\"et" }]
+    let cfg = config_text("PUT", "http://127.0.0.1:9090/proxies/a%20b", std.bytes.of_str("{\"name\":\"x\\y\"}\n@/etc/passwd"), headers, opts(CURL_BIN))?
+    assert cfg.contains("url = \"http://127.0.0.1:9090/proxies/a%20b\"\n")
+    assert cfg.contains("request = \"PUT\"\n")
+    assert cfg.contains("header = \"Authorization: Bearer s3cr\\\"et\"\n")
+    assert cfg.contains("data-raw = \"{\\\"name\\\":\\\"x\\\\y\\\"}\\n@/etc/passwd\"\n")
+    assert cfg.ends_with("write-out = \"%{http_code}\"\n")
+    let args = argv(opts(CURL_BIN))
+    assert args[0] == "-q"
+    assert args.contains("=http,https")
+    assert args[args.len() - 2] == "-K" && args[args.len() - 1] == "-"
+    for a in args { assert !a.contains("s3cr") && !a.contains("127.0.0.1") }
+}
+
+test "header injection and odd URLs are refused" {
+    let bad = [Header { name: "X-A", value: "1\r\nX-Evil: 2" }]
+    assert (try config_text("GET", "https://example.com", [], bad, opts(CURL_BIN))).is_err()
+    assert (try config_text("GET", "https://example.com", [], [Header { name: "Bad Name", value: "1" }], opts(CURL_BIN))).is_err()
+    assert (try config_text("GET", "file:///etc/passwd", [], [], opts(CURL_BIN))).is_err()
+    assert (try config_text("GET", "https://exa mple.com", [], [], opts(CURL_BIN))).is_err()
+    assert (try config_text("GET", "https://example.com\nurl = \"file:///x\"", [], [], opts(CURL_BIN))).is_err()
+    assert escape_config("a\\b\"c\nd\re\tf") == "a\\\\b\\\"c\\nd\\re\\tf"
+}
+
+test "the status rides at the end of stdout" {
+    let r = parse_output(outcome(true, 0u8, "hello404", ""), opts(CURL_BIN))?
+    assert r.status == 404u16
+    assert r.body == std.bytes.of_str("hello")
+    assert !r.is_success()
+    assert parse_output(outcome(true, 0u8, "204", ""), opts(CURL_BIN))?.body.is_empty()
+    assert (try parse_output(outcome(true, 0u8, "x", ""), opts(CURL_BIN))).is_err()
+    assert (try parse_output(outcome(true, 0u8, "000", ""), opts(CURL_BIN))).is_err()
+}
+
+test "bodies over the limit fail even when curl let them through" {
+    let big = ""
+    for _ in 0..101 { big.push("a") }
+    big.push("200")
+    let r = try parse_output(outcome(true, 0u8, big, ""), opts(CURL_BIN))
+    if r is .Err(e) { assert e.kind == .TooLarge { limit: 100u64 } } else { assert false }
+    let capped = try parse_output(outcome(false, 63u8, "", "curl: (63) Maximum file size exceeded"), opts(CURL_BIN))
+    if capped is .Err(e) { assert e.kind == .TooLarge { limit: 100u64 } } else { assert false }
+}
+
+test "curl exit codes become plain messages" {
+    let dns = try parse_output(outcome(false, 6u8, "000", "curl: (6) Could not resolve host: nowhere.invalid\n"), opts(CURL_BIN))
+    if dns is .Err(e) {
+        assert e.message == "could not resolve the server's host name"
+        assert e.cause == "curl: (6) Could not resolve host: nowhere.invalid"
+        assert e.kind == .Network
+    } else { assert false }
+    assert curl_error(7u8, "", 5u64).message == "could not connect to the server"
+    assert curl_error(28u8, "", 5u64).message == "the request timed out after 5s"
+    assert curl_error(60u8, "", 5u64).message == "the server's certificate is not trusted"
+    assert curl_error(35u8, "", 5u64).message == "the TLS handshake with the server failed"
+    assert curl_error(99u8, "curl: (99) odd", 5u64).message == "curl failed with exit code 99: curl: (99) odd"
+    assert wrap(curl_error(7u8, "", 5u64), "could not download x").message == "could not download x: could not connect to the server"
+}
+
+test "a request runs curl with the config on stdin" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("singswitch-net-")?
+        defer dir.close()?
+        let curl = fake_curl(dir.path(), "printf '{\"ok\":true}201'")?
+        let headers = [Header { name: "Authorization", value: "Bearer tok" }]
+        let r = request("PUT", "http://127.0.0.1:9090/x", std.bytes.of_str("{}"), headers, opts(curl))?
+        assert r.status == 201u16
+        assert r.text()? == "{\"ok\":true}"
+        let cfg = std.sys.Fs.read_text(std.path.join(dir.path(), "config"))?
+        assert cfg.contains("header = \"Authorization: Bearer tok\"")
+        let args = std.sys.Fs.read_text(std.path.join(dir.path(), "argv"))?
+        assert !args.contains("tok") && args.contains("--max-filesize\n100\n")
+    }
+}
+
+test "a failing curl surfaces its exit code" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("singswitch-net-")?
+        defer dir.close()?
+        let curl = fake_curl(dir.path(), "echo 'curl: (7) Failed to connect' >&2; printf 000; exit 7")?
+        let r = try get("https://example.com", opts(curl))
+        if r is .Err(e) { assert e.message == "could not connect to the server" } else { assert false }
+    }
+}

@@ -1,0 +1,244 @@
+/// HTTP through `/usr/bin/curl`.
+///
+/// Blood's TLS is pre-alpha and unaudited, so every request goes through the system curl: the
+/// system trust store (which also honours corporate CAs, as the Rust build's platform verifier
+/// did) and a TLS stack that gets security updates with the OS.
+///
+/// The URL, headers, and body travel to curl as a config on stdin (`curl -K -`), never in argv,
+/// so a Clash bearer token or a private profile URL cannot be read from `ps`. `-q` comes first so
+/// a user's `~/.curlrc` cannot change what a request does. HTTP errors are not curl failures:
+/// the status comes back in `Response` and the caller decides.
+namespace singswitch.net
+
+/// curl, named by absolute path so `PATH` cannot choose it.
+pub const CURL_BIN: str = "/usr/bin/curl"
+
+/// Redirects followed, matching the Rust client's default.
+pub const MAX_REDIRECTS: u64 = 10
+
+/// One request header.
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// Limits and identity for a request.
+@derive(Eq, Show)
+pub struct GetOptions {
+    /// Bodies longer than this fail with `Kind.TooLarge`.
+    pub max_bytes: u64
+    /// Whole-request budget: connect, TLS, and transfer.
+    pub timeout_s: u64
+    pub user_agent: str = "singswitch"
+    /// `Accept` header for `get`; empty sends none.
+    pub accept: str = ""
+    /// Write the body to this file instead of memory (large downloads). `Response.body` is then
+    /// empty and the size is checked from the file.
+    pub output: str = ""
+    /// The curl binary. Tests point this at a fake.
+    pub curl: str = CURL_BIN
+}
+
+/// An HTTP response. Any status is a response; only a transport failure is an `Error`.
+@derive(Eq, Show)
+pub struct Response {
+    pub status: u16
+    pub body: Vec<u8>
+}
+
+/// Whether the status is 2xx.
+pub fn Response.is_success(r: Response) -> bool { r.status >= 200u16 && r.status < 300u16 }
+
+/// The body as UTF-8.
+pub fn Response.text(r: Response) -> str fails { singswitch.Error } {
+    std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => fail singswitch.Error.general("the response is not valid UTF-8 text") }
+}
+
+/// `GET url`.
+pub fn get(url: str, options: GetOptions) -> Response needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let headers: Vec<Header> = []
+    if !options.accept.is_empty() { headers.push(Header { name: "Accept", value: options.accept.clone() }) }
+    request("GET", url, [], headers.view_of(), options)?
+}
+
+/// Sends `method url` with `headers` and `body` (empty sends none).
+pub fn request(method: str, url: str, body: [u8], headers: [Header], options: GetOptions) -> Response needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let config = config_text(method, url, body, headers, options)?
+    let o = singswitch.exec.run_with(options.curl, argv(options).view_of(), singswitch.exec.Options {
+        stdin: std.bytes.of_str(config)
+        // A backstop: curl's own --max-time normally ends the request first.
+        timeout_ns: (options.timeout_s + 5u64) * 1_000_000_000u64
+        // The body, the 3-digit status, and one byte to see an overflow.
+        max_capture_bytes: if options.output.is_empty() { options.max_bytes + 4u64 } else { 64u64 }
+        raw_stdout: true
+    })?
+    let resp = parse_output(o, options)?
+    if !options.output.is_empty() {
+        let st = std.sys.Fs.stat(options.output) catch { e => fail singswitch.Error.general("could not read the download: $e") }
+        if st.len > options.max_bytes { fail too_large(options.max_bytes) }
+    }
+    resp
+}
+
+/// The fixed argv. Nothing secret or caller-chosen goes here.
+pub fn argv(options: GetOptions) -> Vec<str> {
+    [
+        "-q", "-sS", "--compressed", "-L", "--max-redirs", "$MAX_REDIRECTS",
+        "--proto", "=http,https", "--proto-redir", "=http,https",
+        "--max-filesize", "${options.max_bytes}", "--max-time", "${options.timeout_s}",
+        "-K", "-",
+    ]
+}
+
+/// The curl config the request is sent as.
+pub fn config_text(method: str, url: str, body: [u8], headers: [Header], options: GetOptions) -> str fails { singswitch.Error } {
+    check_url(url)?
+    if method.is_empty() || !is_token(method) { fail singswitch.Error.general("invalid HTTP method ${singswitch.fmt.debug_str(method)}") }
+    let out = ""
+    push_option(mut out, "url", url)
+    push_option(mut out, "request", method)
+    push_option(mut out, "user-agent", options.user_agent)
+    for h in headers {
+        if h.name.is_empty() || !is_token(h.name) { fail singswitch.Error.general("invalid HTTP header name ${singswitch.fmt.debug_str(h.name)}") }
+        // A CR or LF would smuggle in a header of the sender's choosing.
+        if has_line_break(h.value) { fail singswitch.Error.general("the ${h.name} header contains a line break") }
+        push_option(mut out, "header", "${h.name}: ${h.value}")
+    }
+    if !body.is_empty() {
+        let text = std.text.from_utf8_slice(body) catch { std.Malformed { .. } => fail singswitch.Error.general("the request body is not valid UTF-8") }
+        // `data-raw`, not `data-binary`: a body starting with `@` must never name a file to read.
+        push_option(mut out, "data-raw", text)
+    }
+    if !options.output.is_empty() { push_option(mut out, "output", options.output) }
+    push_option(mut out, "write-out", "%{http_code}")
+    out
+}
+
+/// Turns a finished curl run into a response or a clear error.
+pub fn parse_output(o: singswitch.exec.Outcome, options: GetOptions) -> Response fails { singswitch.Error } {
+    if o.timed_out { fail timed_out(options.timeout_s) }
+    if !o.ok {
+        let code = o.code ?? 255u8
+        if code == 63u8 { fail too_large(options.max_bytes) }
+        fail curl_error(code, o.stderr, options.timeout_s)
+    }
+    let raw = o.stdout_bytes.view_of()
+    let n = raw.len()
+    if n < 3 { fail singswitch.Error.general("curl did not report an HTTP status").with_kind(.Network) }
+    let status: u64 = 0
+    for i in n - 3..n {
+        let b = raw[i]
+        if !std.text.is_ascii_digit(b) { fail singswitch.Error.general("curl did not report an HTTP status").with_kind(.Network) }
+        status = status * 10 + (b - '0').to_u64()
+    }
+    if status == 0 { fail singswitch.Error.general("the server sent no HTTP response").with_kind(.Network) }
+    // Counted from every byte curl wrote, so a body past the capture cap still counts.
+    if o.stdout_len - 3 > options.max_bytes { fail too_large(options.max_bytes) }
+    Response { status: status.to_u16(), body: raw[0..n - 3].to_vec() }
+}
+
+/// The error for a body over `limit` bytes. Callers re-word it by matching `Kind.TooLarge`.
+pub fn too_large(limit: u64) -> singswitch.Error {
+    singswitch.Error.general("the response is larger than the $limit byte limit").with_kind(.TooLarge { limit })
+}
+
+priv fn timed_out(timeout_s: u64) -> singswitch.Error {
+    singswitch.Error.general("the request timed out after ${timeout_s}s")
+        .with_hint("check that this machine is online and the server is reachable")
+        .with_kind(.Network)
+}
+
+/// A message (and a next step) for curl's exit codes.
+pub fn curl_error(code: u8, stderr: str, timeout_s: u64) -> singswitch.Error {
+    let detail = singswitch.first_line(stderr.trim())
+    let e = if code == 6u8 {
+        singswitch.Error.general("could not resolve the server's host name").with_hint("check the address and that this machine is online")
+    } else if code == 7u8 {
+        singswitch.Error.general("could not connect to the server").with_hint("check that the server is up and reachable from this machine")
+    } else if code == 28u8 {
+        return timed_out(timeout_s).with_cause(detail)
+    } else if code == 35u8 {
+        singswitch.Error.general("the TLS handshake with the server failed").with_hint("check the address uses https on a TLS port")
+    } else if code == 60u8 {
+        singswitch.Error.general("the server's certificate is not trusted").with_hint("trust your organisation's root CA in the System keychain, or check the address")
+    } else if code == 1u8 {
+        singswitch.Error.general("only http and https addresses are supported")
+    } else if code == 3u8 {
+        singswitch.Error.general("the address is not a valid URL")
+    } else if code == 47u8 {
+        singswitch.Error.general("the server redirected more than $MAX_REDIRECTS times")
+    } else if code == 22u8 {
+        singswitch.Error.general("the server returned an HTTP error")
+    } else if code == 52u8 {
+        singswitch.Error.general("the server closed the connection without a reply")
+    } else if code == 18u8 || code == 56u8 {
+        singswitch.Error.general("the connection broke during the transfer").with_hint("try again; check the network if it keeps happening")
+    } else {
+        let msg = if detail.is_empty() { "curl failed with exit code $code" } else { "curl failed with exit code $code: $detail" }
+        singswitch.Error.general(msg)
+    }
+    e.with_cause(detail).with_kind(.Network)
+}
+
+/// Prefixes `e`'s message with `context` (`could not download x: <reason>`), keeping its hints,
+/// cause, and kind.
+pub fn wrap(move e: singswitch.Error, context: str) -> singswitch.Error {
+    let msg = "$context: ${e.message}"
+    e.with_message(msg)
+}
+
+/// Whether `url` is an absolute http(s) URL with no whitespace or control characters.
+pub fn check_url(url: str) fails { singswitch.Error } {
+    let lower = std.text.ascii_lower_str(url)
+    let ok_scheme = lower.starts_with("http://") || lower.starts_with("https://")
+    let clean = for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 { break false }
+    } else { true }
+    if !ok_scheme || !clean { fail singswitch.Error.general("${singswitch.fmt.debug_str(url)} is not a valid http(s) URL") }
+}
+
+/// `name = "value"` with curl's config escapes, so no value can end its line or quote early.
+priv fn push_option(mut out: str, name: str, value: str) {
+    out.push(name)
+    out.push(" = \"")
+    out.push(escape_config(value))
+    out.push("\"\n")
+}
+
+/// Escapes for a double-quoted curl config value: backslash, quote, and the control characters
+/// curl decodes (`\n`, `\r`, `\t`, `\v`).
+pub fn escape_config(value: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let esc = if b == '\\' { "\\\\" } else if b == '"' { "\\\"" } else if b == '\n' { "\\n" } else if b == '\r' { "\\r" } else if b == '\t' { "\\t" } else if b == 0x0bu8 { "\\v" } else { "" }
+        if !esc.is_empty() {
+            out.push(value[start..i])
+            out.push(esc)
+            start = i + 1
+        }
+    }
+    out.push(value[start..value.len()])
+    out
+}
+
+/// An RFC 9110 token: what a method or header name may contain.
+priv fn is_token(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = b < 128u8 && (std.text.is_ascii_alnum(b) || "!#$$%&'*+-.^_`|~".contains(s[i..i + 1]))
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn has_line_break(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' || b == 0u8 { return true }
+    }
+    false
+}

@@ -37,6 +37,8 @@ pub struct Outcome {
     pub timed_out: bool = false
     /// Every stdout byte the child wrote, including those past the capture cap.
     pub stdout_len: u64 = 0
+    /// The captured stdout bytes, undecoded, when `Options.raw_stdout` asked for them.
+    pub stdout_bytes: Vec<u8> = []
 }
 
 /// Stdout and stderr as one string: both trimmed and joined by a newline when both have text,
@@ -68,6 +70,8 @@ pub struct Options {
     pub timeout_ns: u64 = DEFAULT_TIMEOUT_NS
     /// Bytes kept per stream.
     pub max_capture_bytes: u64 = MAX_CAPTURE_BYTES
+    /// Return stdout as bytes in `stdout_bytes` (and leave `stdout` empty) for binary output.
+    pub raw_stdout: bool = false
 }
 
 /// Runs `program` with `args` under `timeout_ns`, capturing both streams.
@@ -116,30 +120,25 @@ pub fn run_with(program: str, args: [str], options: Options) -> Outcome needs { 
         .Done => {
             let exit = io.close_exit() catch { e => fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e") }
             let code: Option<u8> = if exit is .Code { code } { .Some(code) } else { .None }
-            Outcome {
-                ok: code == .Some(0u8)
-                code
-                stdout: std.text.from_utf8_lossy(out.view_of())
-                stderr: std.text.from_utf8_lossy(err.view_of())
-                stdout_len: out_len
-            }
+            finish(code == .Some(0u8), code, false, move out, err, out_len, options.raw_stdout)
         }
         .TimedOut => {
             io.abort()
-            Outcome {
-                ok: false
-                code: .None
-                stdout: std.text.from_utf8_lossy(out.view_of())
-                stderr: std.text.from_utf8_lossy(err.view_of())
-                timed_out: true
-                stdout_len: out_len
-            }
+            finish(false, .None, true, move out, err, out_len, options.raw_stdout)
         }
         .Failed(e) => {
             io.abort()
             fail singswitch.Error.general("could not read the output of $program: $e").with_cause("$e")
         }
     }
+}
+
+priv fn finish(ok: bool, code: Option<u8>, timed_out: bool, move out: std.bytes.Bytes, err: std.bytes.Bytes, out_len: u64, raw: bool) -> Outcome {
+    let stderr = std.text.from_utf8_lossy(err.view_of())
+    if raw {
+        return Outcome { ok, code, stdout: "", stderr, timed_out, stdout_len: out_len, stdout_bytes: std.bytes.Bytes.into_vec(move out) }
+    }
+    Outcome { ok, code, stdout: std.text.from_utf8_lossy(out.view_of()), stderr, timed_out, stdout_len: out_len }
 }
 
 /// Runs `program` through `sudo -n`. `-n` makes sudo refuse instead of prompting, so a GUI or

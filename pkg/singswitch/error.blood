@@ -45,6 +45,10 @@ pub enum Kind {
     InvalidConfig { path: str, detail: str }
     ProfileNotFound { name: str }
     Busy
+    /// An HTTP body passed the caller's byte limit.
+    TooLarge { limit: u64 }
+    /// An HTTP request never got a response (DNS, connect, TLS, timeout).
+    Network
 }
 
 /// The core's failure value. Build one with the constructors below and grow it with `with_*`.
