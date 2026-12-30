@@ -1,0 +1,111 @@
+namespace singswitch.logs
+
+test "case-insensitive search" {
+    assert contains_ignore_ascii_case("Connection ERROR here", "error")
+    assert contains_ignore_ascii_case("abc", "")
+    assert !contains_ignore_ascii_case("ab", "abc")
+    assert !contains_ignore_ascii_case("warning", "error")
+    assert contains_ignore_ascii_case("xxAbC", "abc")
+}
+
+test "classify reads the level field, not the message" {
+    assert classify("-0700 2026-01-02 15:04:05 ERROR dial failed") == .Error
+    assert classify("+0530 2026-01-02 15:04:05 INFO connection error, retrying") == .Info
+    assert classify("2026-01-02T15:04:05.000000000+07:00 WARN slow") == .Warn
+    assert classify("DEBUG[0012] router") == .Debug
+    assert classify("\u{1b}[31mFATAL\u{1b}[0m[0000] start service") == .Error
+    assert classify("TRACE x") == .Debug
+    assert classify("info lowercase") == .Other
+    assert classify("panic: runtime error") == .Error
+    assert classify("  goroutine 1 [running]:") == .Error
+    assert classify("-0700 2026-01-02") == .Other
+    assert classify("") == .Other
+}
+
+test "tail reads complete lines and leaves a fragment for later" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/l")?
+        std.sys.write_text("/l/a.log", "one\ntwo\nthree\nfrag")?
+        let t = read_tail_lines("/l/a.log", 2)?
+        assert t.lines == ["two", "three"]
+        assert t.offset == 14
+        let all = read_tail_lines("/l/a.log", 10)?
+        assert all.lines == ["one", "two", "three"]
+        let missing = read_tail_lines("/l/none.log", 5)?
+        assert missing.lines.is_empty() && missing.offset == 0
+    }
+}
+
+test "the backwards scan crosses block boundaries" {
+    provide { std.sys.MemFs } {
+        let text = ""
+        for i in 0..2000 { text.push("line $i padded to cross the 4 KiB scan block\n") }
+        std.sys.write_text("/big.log", text)?
+        let t = read_tail_lines("/big.log", 150)?
+        assert t.lines.len() == 150
+        assert t.lines[0].starts_with("line 1850 ")
+        assert t.offset == text.len()
+    }
+}
+
+test "appended lines wait for their newline and survive truncation" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.log", "one\n")?
+        let start = read_tail_lines("/a.log", 10)?
+        assert start.offset == 4
+        assert read_appended_lines("/a.log", 4)? == Appended { lines: [], offset: 4, truncated: false }
+        std.sys.write_text("/a.log", "one\ntwo\nthr")?
+        let a = read_appended_lines("/a.log", 4)?
+        assert a.lines == ["two"]
+        assert a.offset == 8
+        assert !a.truncated
+        let held = read_appended_lines("/a.log", 8)?
+        assert held.lines.is_empty() && held.offset == 8
+        std.sys.write_text("/a.log", "new\n")?
+        let t = read_appended_lines("/a.log", 8)?
+        assert t.lines == ["new"]
+        assert t.truncated
+        assert read_appended_lines("/gone.log", 8)? == Appended { lines: [], offset: 0, truncated: false }
+    }
+}
+
+test "a follower notices a replaced file that grew past the old offset" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("singswitch-logs-")?
+        defer dir.close()?
+        let path = dir.join("error.log")?
+        let header = "0123456789012345678901234567890123456789012345678901234567890123456789\n"
+        std.sys.write_text(path, "${header}a\n")?
+        let f = Follower { path: path.clone(), offset: read_tail_lines(path, 10)?.offset, id: file_id(path) }
+        let old_offset = f.offset
+        std.sys.Fs.rename(path, dir.join("error.log.0")?)?
+        std.sys.write_text(path, "rotated header that is long enough to differ in the first sixty-four bytes\nfresh\nmore\n")?
+        assert std.sys.Fs.stat(path)?.len > old_offset
+        let r = f.poll()?
+        assert r.truncated
+        assert r.lines == ["rotated header that is long enough to differ in the first sixty-four bytes", "fresh", "more"]
+        let quiet = f.poll()?
+        assert quiet.lines.is_empty() && !quiet.truncated
+    }
+}
+
+test "append_bounded keeps the newest entries" {
+    let buf: Vec<u64> = [1, 2, 3]
+    append_bounded(mut buf, ["4", "5"], 4, { move s => std.num.parse_u64(s) ?? 0u64 })
+    assert buf == [2, 3, 4, 5]
+    append_bounded(mut buf, ["6", "7", "8", "9", "10"], 3, { move s => std.num.parse_u64(s) ?? 0u64 })
+    assert buf == [8, 9, 10]
+}
+
+test "log counts follow appends and recount after eviction" {
+    let c = LogCounts {}
+    let recs: Vec<(u64, LogLevel)> = [(1, .Error), (2, .Warn), (3, .Info)]
+    c.sync(recs.view_of(), { r => r.0 }, { r => r.1 })
+    assert c.errors == 1 && c.warnings == 1
+    recs.push((4, .Error))
+    c.sync(recs.view_of(), { r => r.0 }, { r => r.1 })
+    assert c.errors == 2
+    let evicted: Vec<(u64, LogLevel)> = [(2, .Warn), (3, .Info), (4, .Error), (5, .Warn)]
+    c.sync(evicted.view_of(), { r => r.0 }, { r => r.1 })
+    assert c.errors == 1 && c.warnings == 2
+}

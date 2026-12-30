@@ -1,0 +1,79 @@
+/// The store lock: one exclusive advisory lock that serialises switches, deletes, and updates.
+///
+/// It keeps a tray click, a CLI command, and a GUI action from racing on the active-config
+/// symlink. The lock is `flock` on `Layout.lock_path()` itself, the same file and the same
+/// lock the Rust SingSwitch takes, so the two can share one machine. (`std.sys.Fs.lock_path`
+/// would lock a sibling sentinel instead, which the Rust build would not see.)
+///
+/// ```blood
+/// let lock = singswitch.lock.acquire(layout, singswitch.lock.DEFAULT_TIMEOUT_NS)?
+/// defer lock.release()
+/// ```
+namespace singswitch.lock
+
+/// How long a caller waits for another operation by default.
+pub const DEFAULT_TIMEOUT_NS: u64 = 30_000_000_000u64
+
+priv const RETRY_MS: i64 = 25
+
+/// A held store lock. Linear: release it, usually with `defer lock.release()`. The process
+/// exiting releases it too, so a crash never leaves the store locked.
+pub linear struct StoreLock {
+    priv fd: std.os.Fd
+}
+
+/// Takes the lock, waiting up to `timeout_ns` while another operation holds it, and writes this
+/// process's pid into the file for anyone debugging a stuck lock.
+pub fn acquire(l: singswitch.Layout, timeout_ns: u64) -> StoreLock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    acquire_path(l.lock_path(), timeout_ns)?
+}
+
+/// `acquire` on an explicit path.
+pub fn acquire_path(path: str, timeout_ns: u64) -> StoreLock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch { e => fail singswitch.Error.from_io(e) }
+    }
+    // No-follow: a symlink planted at the lock path must not make us create or truncate the
+    // file it points at.
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { e => fail singswitch.Error.from_io(e) }
+    let deadline = std.sys.Clock.now() + timeout_ns
+    loop {
+        let r = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        match move r {
+            .Ok(_) => break
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail singswitch.Error.general("could not lock $path: $e").with_cause("$e")
+                }
+                if std.sys.Clock.now() >= deadline {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail busy()
+                }
+                std.sys.Clock.sleep(std.time.millis(RETRY_MS))
+            }
+        }
+    }
+    // Best effort, as in the Rust build: the pid is a debugging aid, not part of the lock.
+    let note = try {
+        std.sys.Fs.truncate(fd, 0u64)?
+        let _ = std.sys.Fs.write_at(fd, 0u64, std.bytes.of_str("${std.sys.Process.pid()}\n"))?
+    }
+    let _ = note.is_ok()
+    StoreLock { fd: move fd }
+}
+
+/// Releases the lock.
+pub fn StoreLock.release(move l: StoreLock) needs { std.sys.Fs } {
+    let StoreLock { fd } = move l
+    // Closing the descriptor drops the flock; an error here leaves nothing held.
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The error a caller sees when the wait runs out.
+pub fn busy() -> singswitch.Error {
+    singswitch.Error.service("another singswitch switch or update is already in progress")
+        .with_hint("wait for the active operation to finish and try again")
+        .with_kind(.Busy)
+}

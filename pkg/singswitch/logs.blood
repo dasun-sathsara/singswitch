@@ -1,0 +1,357 @@
+/// sing-box log reading: severity from the level field, bounded tail reads, and following a
+/// file across rotation and truncation.
+///
+/// The readers fail `std.sys.IoError` rather than `singswitch.Error`: a follower must tell a
+/// log that is briefly missing (rotation) from one it cannot read, and the caller words the
+/// message (it knows whether it is the CLI or the app).
+namespace singswitch.logs
+
+/// The most bytes one append read takes. A larger jump (a burst while the window was hidden)
+/// skips ahead to the last `CATCH_UP_LINES` lines instead of reading everything.
+pub const MAX_APPEND_CHUNK_BYTES: u64 = 2_097_152u64
+
+/// How long an unterminated trailing line is held back waiting for its newline. A single line
+/// longer than this is delivered as is.
+pub const PARTIAL_LINE_HOLD_LIMIT: u64 = 65_536u64
+
+/// Lines kept when an append read skips ahead.
+pub const CATCH_UP_LINES: u64 = 2_000u64
+
+priv const SCAN_BLOCK: u64 = 4_096u64
+priv const HEAD_BYTES: u64 = 64u64
+
+/// Case-insensitive ASCII substring search without allocating. The first byte is compared
+/// before the window: log lines are mostly ASCII and the needle's first byte rarely matches.
+pub fn contains_ignore_ascii_case(haystack: str, needle: str) -> bool {
+    let n = needle.len()
+    if n == 0 { return true }
+    let h = haystack.len()
+    if n > h { return false }
+    let first = std.text.ascii_lower(needle.byte(0))
+    let i: u64 = 0
+    while i + n <= h {
+        if std.text.ascii_lower(haystack.byte(i)) == first {
+            let j: u64 = 1
+            while j < n && std.text.ascii_lower(haystack.byte(i + j)) == std.text.ascii_lower(needle.byte(j)) { j += 1 }
+            if j == n { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Severity of a sing-box log line.
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Error
+    Warn
+    Info
+    Debug
+    Other
+}
+
+/// Classifies from the level field sing-box writes, never from the message: an INFO line
+/// reading "connection error, retrying" is not an error, and scanning the whole line for
+/// "ERR " matched proxy tags. A line with no level that starts like Go panic output counts as
+/// an error, so the last words before a crash carry a marker.
+///
+/// sing-box writes `-0700 2026-01-02 15:04:05 LEVEL msg`, `2026-01-02T15:04:05...+07:00 LEVEL
+/// msg`, or `LEVEL[0012] msg`, optionally coloured.
+pub fn classify(line: str) -> LogLevel {
+    // Only pay for a stripped copy when an escape byte is present.
+    if line.contains("\u{1b}") { return classify_stripped(singswitch.strip_ansi(line)) }
+    classify_stripped(line)
+}
+
+priv fn classify_stripped(line: str) -> LogLevel {
+    let .Some(token) = level_token(line) else {
+        let head = line.trim_start()
+        if head.starts_with("panic:") || head.starts_with("fatal error:") || head.starts_with("goroutine ") { return .Error }
+        return .Other
+    }
+    if token == "FATAL" || token == "PANIC" || token == "ERROR" || token == "ERR" { return .Error }
+    if token == "WARN" || token == "WARNING" { return .Warn }
+    if token == "INFO" { return .Info }
+    if token == "DEBUG" || token == "TRACE" { return .Debug }
+    .Other
+}
+
+/// The level word at the front of a log line, after an optional timestamp.
+priv fn level_token(raw: str) -> Option<str> {
+    let line = raw.trim_start()
+    let space = first_space(line)
+    if space is .Some(pos) {
+        if is_zone_offset(line[0..pos]) {
+            // Offset, date, and time words, then the level.
+            let rest = line[pos..line.len()].trim_start()
+            for _ in 0..2 {
+                let .Some(next) = first_space(rest) else { return .None }
+                rest = rest[next..rest.len()].trim_start()
+            }
+            return token_of(rest)
+        }
+    }
+    if line.len() > 10 && line.byte(4) == '-' && line.byte(7) == '-' && all_digits(line[0..4]) {
+        let .Some(pos) = space else { return .None }
+        return token_of(line[pos..line.len()].trim_start())
+    }
+    token_of(line)
+}
+
+priv fn token_of(rest: str) -> Option<str> {
+    let end: u64 = 0
+    while end < rest.len() && std.text.is_ascii_upper(rest.byte(end)) { end += 1 }
+    let word = rest[0..end]
+    for level in ["FATAL", "PANIC", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "TRACE", "ERR"] {
+        if word == level { return .Some(level.clone()) }
+    }
+    .None
+}
+
+priv fn first_space(s: str) -> Option<u64> {
+    for i in 0..s.len() { if s.byte(i) == ' ' { return .Some(i) } }
+    .None
+}
+
+/// `+0530` or `-0700`.
+priv fn is_zone_offset(head: str) -> bool {
+    head.len() == 5 && (head.byte(0) == '+' || head.byte(0) == '-') && all_digits(head[1..5])
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// The last lines of a file and the offset just past its last complete line.
+@derive(Eq, Show)
+pub struct Tail {
+    pub lines: Vec<str>
+    pub offset: u64
+}
+
+/// Lines appended since an offset.
+@derive(Eq, Show)
+pub struct Appended {
+    pub lines: Vec<str>
+    /// Where the next read starts.
+    pub offset: u64
+    /// Lines were skipped: the file shrank, was replaced, or jumped further than one chunk.
+    pub truncated: bool
+}
+
+/// The last `max_lines` complete lines of `path`. A missing file reads as empty at offset 0.
+///
+/// A trailing fragment without its newline is left for the next append read: reporting it now
+/// would consume half a write and merge it with its remainder later.
+pub fn read_tail_lines(path: str, max_lines: u64) -> Tail needs { std.sys.Fs } fails { std.sys.IoError } {
+    let opened = try std.sys.Fs.open(path, .Read)
+    let fd = match move opened {
+        .Ok(fd) => fd
+        .Err(e) => { if e.kind is .NotFound { return Tail { lines: [], offset: 0 } } else { fail e } }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    // The scan and the read share one end: concurrent writes belong to the next poll.
+    let len = std.sys.Fs.size(fd)?
+    let start = last_lines_offset(fd, max_lines, len)?
+    let raw = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, start, len - start, mut raw)?
+    let complete = after_last_newline(raw.view_of()) ?? 0u64
+    Tail { lines: decode_lines(raw.view_of()[0..complete]), offset: start + complete }
+}
+
+/// Lines appended to `path` since `offset`. A missing file reads as empty at offset 0; a file
+/// shorter than `offset` was truncated or replaced and is read from the start.
+pub fn read_appended_lines(path: str, offset: u64) -> Appended needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Stat first and open only when the length moved: an idle log is the common poll.
+    let stat = try std.sys.Fs.stat(path)
+    let observed = match move stat {
+        .Ok(st) => st.len
+        .Err(e) => { if e.kind is .NotFound { return Appended { lines: [], offset: 0, truncated: false } } else { fail e } }
+    }
+    if observed == offset { return Appended { lines: [], offset, truncated: false } }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let len = std.sys.Fs.size(fd)?
+    let truncated = std.num.min(observed, len) < offset
+    let start = if truncated { 0u64 } else { offset }
+    if len == start { return Appended { lines: [], offset: len, truncated } }
+    if len - start > MAX_APPEND_CHUNK_BYTES {
+        start = last_lines_offset(fd, CATCH_UP_LINES, len)?
+        truncated = true
+    }
+    let raw = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, start, len - start, mut raw)?
+    let consume = match after_last_newline(raw.view_of()) {
+        .Some(n) => n
+        .None => {
+            if raw.len() < PARTIAL_LINE_HOLD_LIMIT { return Appended { lines: [], offset: start, truncated } }
+            raw.len()
+        }
+    }
+    Appended { lines: decode_lines(raw.view_of()[0..consume]), offset: start + consume, truncated }
+}
+
+/// The byte offset where the last `lines` lines of the open file begin, scanning backwards in
+/// 4 KiB blocks so a large log is never read whole. `0` lines means the start of the file.
+pub fn last_lines_offset(fd: std.os.Fd, lines: u64, size: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if lines == 0 || size == 0 { return 0 }
+    let count: u64 = 0
+    let pos = size
+    let buf = std.bytes.Bytes.with_capacity(SCAN_BLOCK)
+    while pos > 0 {
+        let chunk = std.num.min(pos, SCAN_BLOCK)
+        pos -= chunk
+        buf.clear()
+        let got = std.sys.Fs.read_at(fd, pos, chunk, mut buf)?
+        let b = buf.view_of()
+        let i = got
+        while i > 0 {
+            i -= 1
+            if b[i] == '\n' {
+                count += 1
+                if count > lines { return pos + i + 1 }
+            }
+        }
+    }
+    0
+}
+
+priv fn after_last_newline(b: [u8]) -> Option<u64> {
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b[i] == '\n' { return .Some(i + 1) }
+    }
+    .None
+}
+
+/// Lossy decode keeps the diagnostic around invalid UTF-8.
+priv fn decode_lines(b: [u8]) -> Vec<str> { std.text.from_utf8_lossy(b).lines() }
+
+/// The identity of a log file, to catch a rotation a length check misses: a rename-and-recreate
+/// rotation can leave the new file longer than the old offset.
+@derive(Copy, Eq, Show)
+pub struct FileId {
+    /// `st_dev`, 0 when unknown.
+    pub dev: u64 = 0
+    /// `st_ino`, 0 when unknown.
+    pub inode: u64 = 0
+    /// FNV-1a of the first 64 bytes, 0 when the file is shorter. A rotation that reuses an
+    /// inode still shows different leading bytes; an append never touches them.
+    pub head: u64 = 0
+}
+
+/// Whether both samples are known and describe different files.
+pub fn FileId.is_different_file(a: FileId, b: FileId) -> bool {
+    if a.inode != 0 && b.inode != 0 && (a.inode != b.inode || a.dev != b.dev) { return true }
+    a.head != 0 && b.head != 0 && a.head != b.head
+}
+
+/// Samples the identity of `path`, or `.None` when it cannot be stat'ed.
+pub fn file_id(path: str) -> Option<FileId> needs { std.sys.Fs } {
+    let head = head_fingerprint(path)
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(FileId { dev: st.dev, inode: st.inode, head })
+}
+
+/// Only a full prefix is comparable: a shorter file would change its hash on every append,
+/// which would read as a rotation on every write.
+priv fn head_fingerprint(path: str) -> u64 needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return 0 }
+    let buf = std.bytes.Bytes.new()
+    let got = std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut buf) catch { std.sys.IoError { .. } => 0u64 }
+    std.sys.Fs.close_quiet(move fd)
+    if got < HEAD_BYTES { return 0 }
+    fnv1a(buf.view_of())
+}
+
+@overflow(wrap)
+priv fn fnv1a(b: [u8]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325u64
+    for x in b {
+        hash = hash ^ x.to_u64()
+        hash = hash * 0x100000001b3u64
+    }
+    hash
+}
+
+/// A follow position in one log file: the next offset and the identity of the file it belongs
+/// to.
+@derive(Eq, Show)
+pub struct Follower {
+    pub path: str
+    pub offset: u64 = 0
+    pub id: Option<FileId> = .None
+}
+
+/// Reads what was appended since the last poll. A file replaced since then (rotation) is read
+/// from its start and reported `truncated`, so the reader can mark the gap instead of splicing
+/// two eras of the log.
+pub fn Follower.poll(mut f: Follower) -> Appended needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now = file_id(f.path)
+    let rotated = match (f.id, now) {
+        (.Some(prev), .Some(cur)) => prev.is_different_file(cur)
+        _ => false
+    }
+    let from = if rotated { 0u64 } else { f.offset }
+    let r = read_appended_lines(f.path, from)?
+    f.offset = r.offset
+    f.id = now
+    Appended { truncated: r.truncated || rotated, ..r }
+}
+
+/// Appends `lines` to `buf` through `make`, keeping at most `max` entries. Lines that would fall
+/// off the front at once are never built.
+pub fn append_bounded<T>(mut buf: Vec<T>, move lines: Vec<str>, max: u64, make: (move str) -> T) {
+    let incoming = lines.len()
+    let keep_new = std.num.min(incoming, max)
+    let skip_new = incoming - keep_new
+    let total = buf.len() + keep_new
+    if total > max {
+        let drop = std.num.min(total - max, buf.len())
+        let seen: u64 = 0
+        buf.retain { _x =>
+            seen += 1
+            seen > drop
+        }
+    }
+    let i: u64 = 0
+    for line in move lines {
+        if i >= skip_new { buf.push(make(move line)) }
+        i += 1
+    }
+}
+
+/// Error and warning counts over a bounded record buffer, kept incrementally.
+///
+/// A live view recounts on every poll; this adds only the new tail, and recounts whenever the
+/// prefix it relied on changed: a shorter buffer (truncation) or a different first record
+/// (eviction at the cap, which keeps the length).
+@derive(Copy, Eq, Show)
+pub struct LogCounts {
+    pub errors: u64 = 0
+    pub warnings: u64 = 0
+    priv covered: u64 = 0
+    priv front: Option<u64> = .None
+}
+
+/// Brings the counts up to date with `records`; `id` names a record stably, `level` grades it.
+pub fn LogCounts.sync<T>(mut c: LogCounts, records: [T], id: T -> u64, level: T -> LogLevel) {
+    let front: Option<u64> = if records.len() > 0 { .Some(id(records[0])) } else { .None }
+    let comparable = records.len() >= c.covered && front == c.front
+    let from = if comparable && front.is_some() { c.covered } else {
+        c.errors = 0
+        c.warnings = 0
+        0u64
+    }
+    for i in from..records.len() {
+        match level(records[i]) {
+            .Error => c.errors += 1
+            .Warn => c.warnings += 1
+            _ => {}
+        }
+    }
+    c.covered = records.len()
+    c.front = front
+}

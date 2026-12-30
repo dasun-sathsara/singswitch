@@ -1,0 +1,30 @@
+namespace singswitch.lock
+
+priv fn second_attempt(l: singswitch.Layout) -> Option<singswitch.Error> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let second = try acquire(l, 60_000_000u64)
+    match move second {
+        .Ok(lock) => { lock.release(); .None }
+        .Err(e) => .Some(e)
+    }
+}
+
+test "the lock excludes a second holder until released" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("singswitch-lock-")?
+        defer dir.close()?
+        let l = singswitch.Layout.rooted(dir.path())
+        {
+            let first = acquire(l, 0u64)?
+            defer first.release()
+            assert std.sys.Fs.read_text(l.lock_path())?.trim() == "${std.sys.Process.pid()}"
+            let refused = second_attempt(l)
+            assert refused.is_some()
+            if refused is .Some(e) {
+                assert e.code == .Service
+                assert e.kind == .Busy
+                assert e.message == "another singswitch switch or update is already in progress"
+            }
+        }
+        assert second_attempt(l).is_none()
+    }
+}
