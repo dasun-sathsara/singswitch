@@ -1,0 +1,581 @@
+/// Imports a profile from a share link (`vless://`, `trojan://`, `hysteria2://`, `ss://`,
+/// `vmess://`).
+///
+/// Links are untrusted input pasted from a provider's page: every step fails with a validation
+/// error instead of trapping, and a link either yields a config `sing-box check` accepts or is
+/// refused. Errors never echo the link: its userinfo is a password or a UUID, and the message
+/// lands in a banner people screenshot.
+///
+/// Only two things are defaulted, as every client does with the same link: a TLS server name
+/// falls back to the server address, and a Trojan link without `security` means TLS.
+namespace singswitch.link
+
+/// Longest accepted link in bytes, so a hostile paste cannot make us allocate a megabyte to
+/// reject it.
+pub const MAX_LINK_BYTES: u64 = 16384
+
+/// Port used when a link omits one; every supported scheme is TLS on 443.
+pub const DEFAULT_PORT: u16 = 443u16
+
+/// Validates `link` into a config and stores it as the new profile `name`.
+///
+/// The bytes pass `sing-box check` (on a private temp copy) before anything is written, so a
+/// link whose transport this build mis-maps fails here, not on the next connect. The create is
+/// exclusive: an import never replaces a profile the user already has. Returns the new path.
+pub fn import(profiles_dir: str, name: str, link: str) -> str needs { singswitch.SingBox, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    singswitch.profile.validate_name(name)?
+    let text = profile_from_link(link)?
+    let bytes = std.bytes.of_str(text)
+    singswitch.check_temp_bytes("singswitch-link-", bytes) catch { e => fail e.with_hint("the link parsed, but the config sing-switch built from it was rejected") }
+    singswitch.profile.create(profiles_dir, name, bytes)?
+}
+
+/// The profile text a link imports as: the skeleton's log, DNS, TUN and route sections with the
+/// link's outbound as `proxy`, pretty-printed. Created and imported profiles must connect the
+/// same way, so both start from `singswitch.profile.skeleton()`.
+pub fn profile_from_link(link: str) -> str fails { singswitch.Error } {
+    let proxy = outbound_from_link(link)?
+    let root = singswitch.json.parse(singswitch.profile.skeleton())?
+    let direct = singswitch.json.empty_object()
+    let _ = singswitch.json.set(mut direct, "type", singswitch.json.str_value("direct"))
+    let _ = singswitch.json.set(mut direct, "tag", singswitch.json.str_value("direct"))
+    let _ = singswitch.json.set(mut root, "outbounds", singswitch.json.list_value([proxy, direct]))
+    singswitch.json.pretty(root)
+}
+
+/// The sing-box outbound object a link describes.
+pub fn outbound_from_link(link: str) -> std.json.Value fails { singswitch.Error } {
+    let trimmed = link.trim()
+    if trimmed.is_empty() { fail share_link_error("the share link is empty") }
+    // Bytes, not characters: the cap bounds the allocation, so the stricter measure is right.
+    if trimmed.len() > MAX_LINK_BYTES { fail share_link_error("the share link is far longer than any link") }
+    let parts = std.text.split_once(trimmed, "://") catch { std.NotFound { .. } => fail share_link_error("this does not look like a share link (no scheme:// prefix)") }
+    let rest = parts.after
+    match std.text.ascii_lower_str(parts.before) {
+        "vless" => vless_outbound(rest)?
+        "trojan" => trojan_outbound(rest)?
+        "hysteria2" | "hy2" => hysteria2_outbound(rest)?
+        "ss" => shadowsocks_outbound(rest)?
+        "vmess" => vmess_outbound(rest)?
+        // The scheme is the one part that is safe to repeat: it holds no credentials.
+        other => fail share_link_error("${scheme_for_message(other)}:// links are not supported")
+    }
+}
+
+/// The scheme as shown in an error, cut short and stripped of control bytes so a pasted blob
+/// with no `://` near its start cannot flood or forge lines in a banner.
+priv fn scheme_for_message(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 0x20u32 || u == 0x7fu32 { continue }
+        if out.len() >= 32 { out.push("..."); break }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// The error every unparseable link returns, with the supported schemes as the next step.
+priv fn share_link_error(message: str) -> singswitch.Error {
+    singswitch.Error.validation(message)
+        .with_hint("supported links: vless://, trojan://, hysteria2:// (hy2://), ss:// and vmess://")
+        .with_hint("copy the whole link from your provider, including the part after #")
+}
+
+/// How a link describes its TLS layer.
+@derive(Copy, Eq, Show)
+priv enum Security { None, Tls, Reality }
+
+priv fn parse_security(raw: str, default: Security) -> Security fails { singswitch.Error } {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "" => default
+        "none" | "false" => .None
+        "tls" | "true" => .Tls
+        "reality" => .Reality
+        other => fail share_link_error("unknown security ${singswitch.profile.quote(other)}")
+    }
+}
+
+priv struct QueryPair { key: str, value: str }
+
+/// A `scheme://userinfo@host:port/?query#fragment` link after the scheme. The fragment is a
+/// display name, not configuration (the user names the profile), so it is dropped.
+priv struct ShareLink {
+    /// `userinfo@host:port`.
+    authority: str
+    query: Vec<QueryPair>
+}
+
+priv fn ShareLink.parse(rest: str) -> ShareLink {
+    let body = (std.text.split_once(rest, "#") catch { std.NotFound { .. } => std.text.Pair { before: rest.clone(), after: "" } }).before
+    let split = std.text.split_once(body, "?") catch { std.NotFound { .. } => std.text.Pair { before: body.clone(), after: "" } }
+    // hysteria2 and ss links put a path before the query (`@host:443/?insecure=1`). It carries
+    // nothing, so everything from the first `/` is dropped: `host:443/` must not become a port
+    // `443/`.
+    let authority = (std.text.split_once(split.before, "/") catch { std.NotFound { .. } => std.text.Pair { before: split.before.clone(), after: "" } }).before
+    let query: Vec<QueryPair> = []
+    for pair in split.after.split("&") {
+        if pair.is_empty() { continue }
+        let kv = std.text.split_once(pair, "=") catch { std.NotFound { .. } => std.text.Pair { before: pair.clone(), after: "" } }
+        query.push(QueryPair { key: percent_decode(kv.before), value: percent_decode(kv.after) })
+    }
+    ShareLink { authority, query }
+}
+
+/// First value for `key`, matched case-insensitively, or `""`.
+priv fn ShareLink.get(l: ShareLink, key: str) -> str {
+    for p in l.query {
+        if std.text.eq_ignore_ascii_case(p.key, key) { return p.value.clone() }
+    }
+    ""
+}
+
+/// Whether a flag parameter is on (`insecure=1`, `=true`).
+priv fn ShareLink.flag(l: ShareLink, key: str) -> bool {
+    match std.text.ascii_lower_str(l.get(key).trim()) {
+        "1" | "true" | "yes" | "on" => true
+        _ => false
+    }
+}
+
+/// Whether the link waives certificate checks. `allowInsecure` is the spelling some providers
+/// export; a parameter that decides whether a link connects cannot be dropped.
+priv fn ShareLink.insecure(l: ShareLink) -> bool { l.flag("insecure") || l.flag("allowInsecure") }
+
+priv struct Credentials { userinfo: str, host: str, port: u16 }
+
+/// Splits `userinfo@host:port`.
+priv fn ShareLink.credentials(l: ShareLink) -> Credentials fails { singswitch.Error } {
+    let at = std.text.rsplit_once(l.authority, "@") catch { std.NotFound { .. } => fail share_link_error("the share link has no user@host part") }
+    let hp = split_host_port(at.after)?
+    Credentials { userinfo: at.before, host: hp.host, port: hp.port }
+}
+
+priv struct HostPort { host: str, port: u16 }
+
+priv fn ipv6_hint(move e: singswitch.Error) -> singswitch.Error { e.with_hint("write an IPv6 address as [2001:db8::1]:443") }
+
+priv fn split_host_port(hostport: str) -> HostPort fails { singswitch.Error } {
+    let host = ""
+    let port = ""
+    if hostport.starts_with("[") {
+        let rest = hostport[1..hostport.len()]
+        let close = std.text.split_once(rest, "]") catch { std.NotFound { .. } => fail ipv6_hint(share_link_error("the share link has an unterminated IPv6 address")) }
+        // `]` may be followed only by `:port`; swallowing `]junk:8443` would connect somewhere
+        // other than what the link says.
+        if close.after.starts_with(":") {
+            port = close.after[1..close.after.len()].clone()
+        } else if !close.after.is_empty() {
+            fail ipv6_hint(share_link_error("the share link has extra text after the IPv6 address"))
+        }
+        host = close.before
+    } else {
+        // A bare IPv6 address has no unambiguous port boundary: refuse instead of reading its
+        // last group as a port.
+        if hostport.split(":").len() > 2 {
+            fail ipv6_hint(share_link_error("the share link has an unbracketed IPv6 address"))
+        }
+        if (try std.text.rsplit_once(hostport, ":")) is .Ok(hp) {
+            host = hp.before
+            port = hp.after
+        } else {
+            host = hostport.clone()
+        }
+    }
+    if host.is_empty() || has_space_or_control(host) { fail share_link_error("the share link has no server address") }
+    // Hosts are not percent-encoded in the wild, but the query half decodes, so decode here
+    // too or `ex%61mple.com` would reach DNS encoded.
+    if host.contains("%") { host = percent_decode(host) }
+    HostPort { host, port: parse_link_port(port, "the share link has an invalid port")? }
+}
+
+priv fn parse_link_port(raw: str, message: str) -> u16 fails { singswitch.Error } {
+    if raw.is_empty() { return DEFAULT_PORT }
+    let bad = share_link_error("$message ${singswitch.profile.quote(raw)}")
+    let n = std.num.parse_u64(raw) catch { std.Malformed { .. } | std.Overflow { .. } => fail bad }
+    if n == 0 || n > 65535 { fail bad }
+    n.to_u16()
+}
+
+priv fn has_space_or_control(s: str) -> bool {
+    for c in s.chars() {
+        let u: u32 = c
+        if std.text.is_whitespace(c) || u < 0x20u32 || (u >= 0x7fu32 && u <= 0x9fu32) { return true }
+    }
+    false
+}
+
+priv fn has_ascii_control(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+priv fn base_outbound(kind: str, server: str, port: u16) -> std.json.Value {
+    let out = singswitch.json.empty_object()
+    let _ = singswitch.json.set(mut out, "type", singswitch.json.str_value(kind))
+    let _ = singswitch.json.set(mut out, "tag", singswitch.json.str_value("proxy"))
+    let _ = singswitch.json.set(mut out, "server", singswitch.json.str_value(server))
+    let _ = singswitch.json.set(mut out, "server_port", singswitch.json.u64_value(port.to_u64()))
+    out
+}
+
+priv fn put_str(mut obj: std.json.Value, key: str, value: str) {
+    let _ = singswitch.json.set(mut obj, key, singswitch.json.str_value(value))
+}
+
+priv struct TlsOptions {
+    security: Security
+    server: str
+    sni: str
+    fingerprint: str
+    public_key: str
+    short_id: str
+    insecure: bool
+}
+
+priv fn apply_tls(mut out: std.json.Value, o: TlsOptions) fails { singswitch.Error } {
+    if o.security == .None { return }
+    let tls = singswitch.json.empty_object()
+    let _ = singswitch.json.set(mut tls, "enabled", singswitch.json.bool_value(true))
+    // Certificate verification stays on unless the link explicitly waives it.
+    if o.insecure { let _ = singswitch.json.set(mut tls, "insecure", singswitch.json.bool_value(true)) }
+    let server_name = if o.sni.trim().is_empty() { o.server.clone() } else { o.sni.trim().clone() }
+    // server_name goes into the TLS handshake; a CR/LF there is injection, not a hostname.
+    if has_ascii_control(server_name) {
+        fail share_link_error("the link's server name contains control characters")
+            .with_hint("copy the sni= value unchanged from your provider's link")
+    }
+    put_str(mut tls, "server_name", server_name)
+    // sing-box refuses a Reality outbound without a uTLS fingerprint, so a link carrying none
+    // gets the usual client one instead of failing check.
+    let fp = o.fingerprint.trim().clone()
+    if fp.is_empty() && o.security == .Reality { fp = "chrome" }
+    if !fp.is_empty() {
+        let utls = singswitch.json.empty_object()
+        let _ = singswitch.json.set(mut utls, "enabled", singswitch.json.bool_value(true))
+        put_str(mut utls, "fingerprint", fp)
+        let _ = singswitch.json.set(mut tls, "utls", move utls)
+    }
+    if o.security == .Reality {
+        if o.public_key.trim().is_empty() {
+            fail share_link_error("the Reality link has no public key")
+                .with_hint("a Reality link carries pbk=...; ask your provider for a complete link")
+        }
+        // A short ID is up to 8 bytes of hex. A longer one panics inside sing-box with a Go
+        // stack trace; refuse it readably. Empty is legal.
+        let sid = o.short_id.trim()
+        if !sid.is_empty() && !is_short_id(sid) {
+            fail share_link_error("the Reality short ID (sid=) must be up to 16 hex characters")
+                .with_hint("copy the sid value unchanged from your provider's link")
+        }
+        let reality = singswitch.json.empty_object()
+        let _ = singswitch.json.set(mut reality, "enabled", singswitch.json.bool_value(true))
+        put_str(mut reality, "public_key", o.public_key.trim())
+        put_str(mut reality, "short_id", sid)
+        let _ = singswitch.json.set(mut tls, "reality", move reality)
+    }
+    let _ = singswitch.json.set(mut out, "tls", move tls)
+}
+
+priv fn is_short_id(s: str) -> bool {
+    if s.len() > 16 || s.len() % 2 != 0 { return false }
+    for i in 0..s.len() {
+        if std.enc.hex_nibble(s.byte(i)).is_none() { return false }
+    }
+    true
+}
+
+priv struct Transport { kind: str, host: str, path: str, service: str }
+
+priv fn apply_transport(mut out: std.json.Value, o: Transport) fails { singswitch.Error } {
+    let kind = std.text.ascii_lower_str(o.kind.trim())
+    let host = o.host.trim()
+    let path = o.path.trim()
+    let service = o.service.trim()
+    // These ride in handshake headers (Host, path, gRPC service). A CR/LF is an injected header
+    // line the link's author controls verbatim.
+    if has_ascii_control(host) || has_ascii_control(path) || has_ascii_control(service) {
+        fail share_link_error("the link's transport parameters contain control characters")
+            .with_hint("copy the type/path/host values unchanged from your provider's link")
+    }
+    let t = singswitch.json.empty_object()
+    match kind {
+        "" | "tcp" | "raw" | "none" => return
+        "ws" | "websocket" => {
+            put_str(mut t, "type", "ws")
+            if !path.is_empty() { put_str(mut t, "path", path) }
+            if !host.is_empty() {
+                let headers = singswitch.json.empty_object()
+                put_str(mut headers, "Host", host)
+                let _ = singswitch.json.set(mut t, "headers", move headers)
+            }
+        }
+        "grpc" | "gun" => {
+            put_str(mut t, "type", "grpc")
+            if !service.is_empty() { put_str(mut t, "service_name", service) }
+        }
+        "httpupgrade" => {
+            put_str(mut t, "type", "httpupgrade")
+            if !path.is_empty() { put_str(mut t, "path", path) }
+            if !host.is_empty() { put_str(mut t, "host", host) }
+        }
+        "http" | "h2" => {
+            put_str(mut t, "type", "http")
+            if !path.is_empty() { put_str(mut t, "path", path) }
+            if !host.is_empty() { let _ = singswitch.json.set(mut t, "host", singswitch.json.list_value([singswitch.json.str_value(host)])) }
+        }
+        other => fail share_link_error("the share link uses the ${singswitch.profile.quote(other)} transport, which singswitch cannot import")
+            .with_hint("re-export the link with the tcp, ws, grpc or httpupgrade transport")
+    }
+    let _ = singswitch.json.set(mut out, "transport", move t)
+}
+
+/// Transport parameters in the URL query form.
+priv fn apply_query_transport(mut out: std.json.Value, l: ShareLink) fails { singswitch.Error } {
+    let service = l.get("servicename")
+    if service.is_empty() { service = l.get("service") }
+    apply_transport(mut out, Transport { kind: l.get("type"), host: l.get("host"), path: l.get("path"), service })?
+}
+
+priv fn link_tls(l: ShareLink, security: Security, server: str) -> TlsOptions {
+    TlsOptions { security, server: server.clone(), sni: l.get("sni"), fingerprint: l.get("fp"), public_key: l.get("pbk"), short_id: l.get("sid"), insecure: l.insecure() }
+}
+
+priv fn vless_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
+    let l = ShareLink.parse(rest)
+    let c = l.credentials()?
+    let uuid = percent_decode(c.userinfo)
+    if uuid.is_empty() {
+        fail share_link_error("the vless link has no UUID")
+            .with_hint("a vless link reads vless://uuid@host:port?type=...&security=...#name")
+    }
+    let out = base_outbound("vless", c.host, c.port)
+    put_str(mut out, "uuid", uuid)
+    let flow = l.get("flow")
+    let security = parse_security(l.get("security"), .None)?
+    // Vision flow rides only inside raw TLS; on ws/grpc/http sing-box passes check and then
+    // fails at connect. Providers do ship flow= on such links, so refuse with a reason.
+    let transport = l.get("type")
+    if !flow.is_empty() {
+        let plain_tcp = transport.is_empty() || std.text.eq_ignore_ascii_case(transport, "tcp")
+        if plain_tcp && (security == .Tls || security == .Reality) {
+            put_str(mut out, "flow", flow)
+        } else {
+            fail share_link_error("flow=${singswitch.profile.quote(flow)} needs raw TCP with TLS or REALITY; this link's transport (${singswitch.profile.quote(transport)}/security) cannot carry it")
+                .with_hint("remove flow, or change type= to tcp with security=tls")
+        }
+    }
+    apply_tls(mut out, link_tls(l, security, c.host))?
+    apply_query_transport(mut out, l)?
+    out
+}
+
+priv fn trojan_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
+    let l = ShareLink.parse(rest)
+    let c = l.credentials()?
+    let password = percent_decode(c.userinfo)
+    if password.is_empty() {
+        fail share_link_error("the trojan link has no password")
+            .with_hint("a trojan link reads trojan://password@host:port?sni=...#name")
+    }
+    let out = base_outbound("trojan", c.host, c.port)
+    put_str(mut out, "password", password)
+    // Nobody deploys plaintext Trojan, so no `security` means TLS; only security=none is off.
+    apply_tls(mut out, link_tls(l, parse_security(l.get("security"), .Tls)?, c.host))?
+    apply_query_transport(mut out, l)?
+    out
+}
+
+priv fn hysteria2_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
+    let l = ShareLink.parse(rest)
+    let c = l.credentials()?
+    let password = percent_decode(c.userinfo)
+    if password.is_empty() {
+        fail share_link_error("the hysteria2 link has no password")
+            .with_hint("a hysteria2 link reads hysteria2://password@host:port?sni=...#name")
+    }
+    let out = base_outbound("hysteria2", c.host, c.port)
+    put_str(mut out, "password", password)
+    // QUIC is always TLS here. REALITY does not exist over hysteria2, so say that rather than
+    // "the Reality link has no public key" on a complete link.
+    let security = parse_security(l.get("security"), .Tls)?
+    if security == .Reality {
+        fail share_link_error("REALITY is not supported on hysteria2 links")
+            .with_hint("remove security=reality, or use the vless:// link instead")
+    }
+    let o = link_tls(l, security, c.host)
+    apply_tls(mut out, TlsOptions { public_key: "", short_id: "", ..o })?
+    let obfs = l.get("obfs")
+    if !obfs.is_empty() {
+        let ob = singswitch.json.empty_object()
+        put_str(mut ob, "type", obfs)
+        put_str(mut ob, "password", l.get("obfs-password"))
+        let _ = singswitch.json.set(mut out, "obfs", move ob)
+    }
+    out
+}
+
+priv fn plugin_error() -> singswitch.Error {
+    share_link_error("this ss link needs a SIP003 plugin, which singswitch cannot import")
+        .with_hint("ask your provider for a link without a plugin")
+}
+
+priv fn shadowsocks_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
+    let l = ShareLink.parse(rest)
+    if !l.authority.contains("@") { return legacy_shadowsocks_outbound(l)? }
+    if !l.get("plugin").is_empty() { fail plugin_error() }
+    let c = l.credentials()?
+    let raw = percent_decode(c.userinfo)
+    // SIP002 puts base64(method:password) in the userinfo; a colon is not in the base64
+    // alphabet, so one means the plain `method:password` form.
+    let creds = if raw.contains(":") { raw } else {
+        let .Some(text) = decode_base64_text(raw) else { fail share_link_error("the ss link credentials are not valid base64") }
+        text
+    }
+    let mp = std.text.split_once(creds, ":") catch { std.NotFound { .. } => fail share_link_error("the ss link credentials are not method:password") }
+    shadowsocks_outbound_for(mp.before, mp.after, c.host, c.port) catch { e => fail e.with_hint("a SIP002 link reads ss://base64(method:password)@host:port#name") }
+}
+
+/// The pre-SIP002 form: one base64 blob holding `method:password@host:port`. Its query is still
+/// real (SIP003 plugins ride it), and dropping a plugin silently imports an outbound that cannot
+/// reach a server requiring obfs.
+priv fn legacy_shadowsocks_outbound(l: ShareLink) -> std.json.Value fails { singswitch.Error } {
+    if !l.get("plugin").is_empty() { fail plugin_error() }
+    let .Some(decoded) = decode_base64_text(l.authority.trim()) else {
+        fail share_link_error("the ss link is not valid base64")
+            .with_hint("a legacy ss link reads ss://base64(method:password@host:port)#name")
+    }
+    let at = std.text.rsplit_once(decoded, "@") catch { std.NotFound { .. } => fail share_link_error("the ss link decodes to no method:password@host:port") }
+    let mp = std.text.split_once(at.before, ":") catch { std.NotFound { .. } => fail share_link_error("the ss link decodes to no method:password pair") }
+    let hp = split_host_port(at.after)?
+    shadowsocks_outbound_for(mp.before, mp.after, hp.host, hp.port)?
+}
+
+priv fn shadowsocks_outbound_for(method: str, password: str, server: str, port: u16) -> std.json.Value fails { singswitch.Error } {
+    if method.trim().is_empty() || password.is_empty() { fail share_link_error("the ss link has no method or password") }
+    let out = base_outbound("shadowsocks", server, port)
+    put_str(mut out, "method", method.trim())
+    put_str(mut out, "password", password)
+    out
+}
+
+/// One vmess JSON field as text. Generators disagree on types (a port as a number or a
+/// string), so only types that carry the same value are coerced; `null` is not the string
+/// "null", and an array host connects nowhere while passing check.
+priv fn vmess_field(tree: std.json.Value, key: str) -> str fails { singswitch.Error } {
+    let .Some(v) = singswitch.json.field(tree, key) else { return "" }
+    match v {
+        .Str { value } => value.clone()
+        .Number { .. } => v.encode()
+        .Bool { value } => if value { "true" } else { "false" }
+        .Null => ""
+        _ => fail share_link_error("the vmess link's ${singswitch.profile.quote(key)} field is not a string or number")
+            .with_hint("re-export the subscription from your provider")
+    }
+}
+
+priv fn vmess_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
+    let l = ShareLink.parse(rest)
+    let bad = share_link_error("the vmess link is not valid base64").with_hint("a vmess link reads vmess://base64(json)")
+    let .Some(decoded) = decode_base64(l.authority.trim()) else { fail bad }
+    if decoded.is_empty() { fail bad }
+    let tree = std.json.Value.parse_bytes(decoded.view_of()) catch { e => fail share_link_error("the vmess link decodes to no JSON: $e") }
+    if !(tree.is_object() || tree.is_null()) {
+        fail share_link_error("the vmess link decodes to no JSON object").with_hint("a vmess link reads vmess://base64(json)")
+    }
+    let server = vmess_field(tree, "add")?.trim().clone()
+    if server.is_empty() { fail share_link_error("the vmess link has no server address") }
+    let port = parse_link_port(vmess_field(tree, "port")?.trim(), "the link has an invalid port")?
+    let uuid = vmess_field(tree, "id")?.trim().clone()
+    if uuid.is_empty() { fail share_link_error("the vmess link has no UUID") }
+
+    let out = base_outbound("vmess", server, port)
+    put_str(mut out, "uuid", uuid)
+    // `scy` is optional in the wild; sing-box's `auto` keeps AES and ChaCha20 both working.
+    let scy = vmess_field(tree, "scy")?.trim().clone()
+    put_str(mut out, "security", if scy.is_empty() { "auto" } else { scy })
+    let aid = std.num.parse_u64(vmess_field(tree, "aid")?.trim()) ?? 0
+    let alter_id: u64 = if aid > std.u32.MAX.to_u64() { 0 } else { aid }
+    let _ = singswitch.json.set(mut out, "alter_id", singswitch.json.u64_value(alter_id))
+
+    // vmess carries no certificate waiver and no Reality in the v2rayN schema. The sni falls back
+    // to the transport host, where generators put the certificate name.
+    let host = first_host(vmess_field(tree, "host")?)
+    let sni = vmess_field(tree, "sni")?
+    if sni.trim().is_empty() { sni = host.clone() }
+    let security = parse_security(vmess_field(tree, "tls")?, .None)?
+    let fp = vmess_field(tree, "fp")?
+    apply_tls(mut out, TlsOptions { security, server: server.clone(), sni, fingerprint: fp, public_key: "", short_id: "", insecure: false })?
+    let path = vmess_field(tree, "path")?
+    let service = vmess_field(tree, "serviceName")?
+    if service.is_empty() { service = path.clone() }
+    let net = vmess_field(tree, "net")?
+    apply_transport(mut out, Transport { kind: net, host, path, service })?
+    out
+}
+
+/// The first entry of a vmess `host`, which may be a comma-separated list.
+priv fn first_host(host: str) -> str { host.split(",")[0].trim().clone() }
+
+priv fn decode_base64_text(input: str) -> Option<str> {
+    let .Some(bytes) = decode_base64(input) else { return .None }
+    try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Decodes standard or URL-safe base64, padded or not. Hand-rolled rather than
+/// `std.enc.base64_decode_vec`, which takes one alphabet and refuses the wrapped whitespace chat
+/// clients add; links in the wild mix both.
+pub fn decode_base64(input: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let bits: u32 = 0
+    let count: u32 = 0
+    let padded = false
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        let v: u32 = if b >= 'A' && b <= 'Z' { (b - 'A').to_u32() }
+            else if b >= 'a' && b <= 'z' { (b - 'a').to_u32() + 26u32 }
+            else if b >= '0' && b <= '9' { (b - '0').to_u32() + 52u32 }
+            else if b == '+' || b == '-' { 62u32 }
+            else if b == '/' || b == '_' { 63u32 }
+            else if b == '=' { padded = true; continue }
+            // Whitespace arrives when a chat client wraps a link; anything else is not base64.
+            else if b == ' ' || b == '\t' || b == '\r' || b == '\n' { continue }
+            else { return .None }
+        // Data after padding is a truncated or concatenated blob, not a link.
+        if padded { return .None }
+        bits = (bits << 6u32) | v
+        count += 6u32
+        if count >= 8u32 {
+            count -= 8u32
+            out.push(((bits >> count) & 0xffu32).to_u8())
+            bits = bits & ((1u32 << count) - 1u32)
+        }
+    }
+    .Some(out)
+}
+
+/// Decodes `%XX` escapes, leaving malformed ones as written; invalid UTF-8 becomes U+FFFD.
+pub fn percent_decode(raw: str) -> str {
+    if !raw.contains("%") { return raw.clone() }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == '%' && i + 2 < n {
+            if std.enc.hex_nibble(raw.byte(i + 1)) is .Some(hi) {
+                if std.enc.hex_nibble(raw.byte(i + 2)) is .Some(lo) {
+                    out.push_byte(hi * 16u8 + lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

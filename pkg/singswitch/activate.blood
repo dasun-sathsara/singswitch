@@ -1,0 +1,168 @@
+/// Which profile sing-box loads: the `config.json` symlink, swapped atomically.
+///
+/// Activating is an unprivileged rename inside the config directory, which the installer hands
+/// to the console user. It used to run `sudo ln -sfn <profiles>/*.json <config>`, whose NOPASSWD
+/// rule accepted `../` traversal; now no root is involved and the target is checked here.
+/// Restarting the daemon and judging its health is the controller's job.
+///
+/// The Rust app also had a copy-based activator for Windows; it is not ported.
+namespace singswitch.activate
+
+/// What `activate` replaced, so a failed switch can put it back.
+@derive(Eq, Show)
+pub struct Rollback {
+    pub active_config_path: str
+    /// The previous link target, or `.None` when nothing was active.
+    pub previous: Option<str>
+}
+
+/// Whether there is a previous profile to restore.
+pub fn Rollback.known(r: Rollback) -> bool { r.previous.is_some() }
+
+/// The previous profile's name for messages.
+pub fn Rollback.description(r: Rollback) -> str {
+    if r.previous is .Some(p) {
+        let name = singswitch.profile.name_for(p)
+        if !name.is_empty() { return name }
+    }
+    "the previous configuration"
+}
+
+/// Points the config back at the previous target. The previous target is restored as it was,
+/// even if it lies outside the profile store: undoing a switch must not refuse the state the
+/// user had before it.
+pub fn Rollback.rollback(r: Rollback) needs { std.sys.Fs } fails { singswitch.Error } {
+    let .Some(prev) = r.previous else {
+        fail singswitch.Error.service("there was no previous active profile to restore")
+    }
+    swap_link(r.active_config_path, prev)?
+}
+
+/// Makes `target` the active config and returns how to undo it.
+///
+/// `target` must be `<profiles_dir>/<valid name>.json`, a regular file or a symlink that
+/// resolves inside the store. Anything else is refused before the link is touched.
+pub fn activate(l: singswitch.Layout, target: str) -> Rollback needs { std.sys.Fs } fails { singswitch.Error } {
+    check_target(l.profiles_dir, target)?
+    let previous = singswitch.profile.active_path(l)?
+    swap_link(l.active_config_path, std.path.normalize(target))?
+    Rollback { active_config_path: l.active_config_path.clone(), previous }
+}
+
+/// Refuses a target outside the store, with a bad name, or that resolves elsewhere.
+pub fn check_target(profiles_dir: str, target: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    if !std.path.is_abs(target) || !singswitch.profile.is_profile_path(profiles_dir, target) {
+        fail singswitch.Error.general("refusing to activate ${singswitch.profile.quote(target)}: it is not a profile in $profiles_dir")
+    }
+    let st = std.sys.Fs.stat(target) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound {
+            fail singswitch.Error.profile_not_found(singswitch.profile.name_for(target), [])
+        }
+        fail singswitch.Error.store(std.sys.IoError { kind, path }, profiles_dir, "read")
+    } }
+    if st.kind is .File { return }
+    if !(st.kind is .Symlink) {
+        fail singswitch.Error.general("refusing to activate $target: it is not a regular file")
+    }
+    // A profile that is itself a symlink must land inside the store, or `config.json` would
+    // follow it to a file the store never vetted.
+    let store = std.sys.Fs.resolve(profiles_dir) catch { e => fail singswitch.Error.store(e, profiles_dir, "read") }
+    let real = std.sys.Fs.resolve(target) catch { e => fail singswitch.Error.store(e, profiles_dir, "read") }
+    let parent = std.path.parent(real) ?? ""
+    if parent != store {
+        fail singswitch.Error.general("refusing to activate $target: it links outside $profiles_dir")
+    }
+    let rst = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(real)) catch { e => fail singswitch.Error.store(e, profiles_dir, "read") }
+    if !(rst.kind is .File) {
+        fail singswitch.Error.general("refusing to activate $target: it is not a regular file")
+    }
+}
+
+/// Forgets the active profile (its file was deleted), so the link never names a missing file.
+pub fn clear(l: singswitch.Layout) needs { std.sys.Fs } fails { singswitch.Error } {
+    std.sys.Fs.remove(l.active_config_path) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound { return }
+        fail activation_error(std.sys.IoError { kind, path }, l.active_config_path)
+    } }
+}
+
+/// Atomically repoints `link` at `target`: a symlink at a fixed staging name, renamed over the
+/// link, so sing-box sees the old config or the new one and never a missing file.
+pub fn swap_link(link: str, target: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    let parent = std.path.parent(link) ?? "."
+    std.sys.Fs.make_dir_all(parent) catch { e => fail activation_error(e, link) }
+    let staging = "$link.singswitch-staging"
+    // A leftover from a killed switch is normally a stale symlink. `remove` unlinks the link
+    // itself and never follows it, so it cannot delete the profile it points at.
+    let _ = remove_quiet(staging)
+    std.sys.Fs.symlink(target, staging) catch { e => fail activation_error(e, link) }
+    std.sys.Fs.rename(staging, link) catch { e => {
+        let _ = remove_quiet(staging)
+        fail activation_error(e, link)
+    } }
+}
+
+/// Maps a failure to something the user can act on: a bare "permission denied" gives no clue
+/// that the config directory has to be handed to the console user.
+priv fn activation_error(e: std.sys.IoError, path: str) -> singswitch.Error {
+    if e.kind is .Denied | .NotPermitted {
+        return singswitch.Error.permission("not allowed to update $path")
+            .with_hint("re-run scripts/install-macos.sh so the installer can take ownership of the config directory")
+            .with_cause("$e")
+    }
+    singswitch.Error.service("could not update $path: $e").with_cause("$e")
+}
+
+/// Best-effort unlink of a scratch path, reporting whether it worked. Callers ignore the answer:
+/// a leftover is harmless and replaced on the next attempt.
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Replaces `path` with `bytes`: a sibling temp file created with `mode` (masked by the umask),
+/// fsynced, then renamed over `path`. A reader sees the old file or the new one, never half.
+pub fn write_file_atomic(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { singswitch.Error } {
+    let dir = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(dir) catch { e => fail singswitch.Error.from_io(e) }
+    let (pid, nonce) = std.sys.Fs.temp_seed(".singswitch-")
+    let attempt: u64 = 0
+    loop {
+        let tmp = std.path.join(dir, ".singswitch-$pid-${nonce + attempt}")
+        let r = try write_new_file_exclusive(tmp, bytes, mode)
+        match r {
+            .Ok(_) => {
+                std.sys.Fs.rename(tmp, path) catch { e => {
+                    let _ = remove_quiet(tmp)
+                    fail singswitch.Error.from_io(e)
+                } }
+                return
+            }
+            .Err(e) => {
+                if e.kind is .Exists && attempt < 16 { attempt += 1; continue }
+                fail singswitch.Error.from_io(e)
+            }
+        }
+    }
+}
+
+/// Creates `path` with `O_CREAT | O_EXCL` and `mode`, so concurrent creates never clobber and a
+/// symlink planted at `path` is refused rather than followed. A failed write removes the file.
+/// Fails with the raw `IoError` so a caller can tell `Exists` apart.
+pub fn write_new_file_exclusive(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    let written = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    let failed: Option<std.sys.IoError> = match (written, closed) {
+        (.Err(e), _) => .Some(e)
+        (_, .Err(e)) => .Some(e)
+        _ => .None
+    }
+    if failed is .Some(e) {
+        let _ = remove_quiet(path)
+        fail e
+    }
+}

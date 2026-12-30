@@ -1,0 +1,73 @@
+/// `.url` sidecars: the URL a remote profile was pulled from.
+///
+/// A separate extension keeps sidecars out of the `*.json` profile listing.
+namespace singswitch.source
+
+pub const EXTENSION: str = ".url"
+
+/// The sidecar for a validated profile name.
+pub fn path_for(profiles_dir: str, name: str) -> str { std.path.join(profiles_dir, "$name$EXTENSION") }
+
+/// The recorded URL for `name`, or `.None` when there is no sidecar or it is blank.
+pub fn read(profiles_dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { singswitch.Error } {
+    let path = path_for(profiles_dir, name)
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: p } => {
+            if kind is .NotFound { return .None }
+            fail singswitch.Error.store(std.sys.IoError { kind, path: p }, profiles_dir, "read")
+        }
+        std.Malformed { .. } => fail singswitch.Error.general("the source URL for $name is not UTF-8 text")
+    }
+    let trimmed = text.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+}
+
+/// Records the URL `name` was downloaded from.
+pub fn write(profiles_dir: str, name: str, url: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    let text = url.trim().clone()
+    text.push("\n")
+    singswitch.activate.write_file_atomic(path_for(profiles_dir, name), std.bytes.of_str(text), 0o644u32)?
+}
+
+/// Removes the sidecar when its profile is deleted. A missing sidecar is fine.
+pub fn remove(profiles_dir: str, name: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    std.sys.Fs.remove(path_for(profiles_dir, name)) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound { return }
+        fail singswitch.Error.store(std.sys.IoError { kind, path }, profiles_dir, "delete")
+    } }
+}
+
+/// Profiles with a non-empty sidecar, and those whose sidecar exists but cannot be read.
+@derive(Eq, Show)
+pub struct Sourced {
+    /// Sorted names with a usable URL.
+    pub names: Vec<str>
+    /// Sorted names whose sidecar could not be read. Reported, not dropped: a profile that
+    /// vanished from `sync --all` for an unreadable sidecar made a sync that never ran look like
+    /// a success.
+    pub unreadable: Vec<str>
+}
+
+/// Every profile in `profiles_dir` with a remote source. A missing directory has none.
+pub fn sourced(profiles_dir: str) -> Sourced needs { std.sys.Fs } fails { singswitch.Error } {
+    let entries = std.sys.Fs.list(profiles_dir) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound { return Sourced { names: [], unreadable: [] } }
+        fail singswitch.Error.store(std.sys.IoError { kind, path }, profiles_dir, "read")
+    } }
+    let names: Vec<str> = []
+    let unreadable: Vec<str> = []
+    for e in entries {
+        if e.kind is .Dir || !e.name.ends_with(EXTENSION) { continue }
+        let stem = e.name[0..e.name.len() - EXTENSION.len()].clone()
+        if !singswitch.profile.is_valid_name(stem) { continue }
+        let got = try read(profiles_dir, stem)
+        match got {
+            .Ok(.Some(_)) => names.push(stem)
+            .Ok(.None) => {}
+            .Err(_) => unreadable.push(stem)
+        }
+    }
+    names.sort()
+    unreadable.sort()
+    Sourced { names, unreadable }
+}

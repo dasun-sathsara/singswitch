@@ -1,0 +1,136 @@
+namespace singswitch.link
+
+priv fn out(link: str) -> str fails { singswitch.Error } { singswitch.json.compact(outbound_from_link(link)?) }
+
+priv fn err(link: str) -> str {
+    try { let _ = outbound_from_link(link)?; "" } catch { e => e.message }
+}
+
+test "vless reality links map to a complete outbound" {
+    let got = out("vless://uuid-1@example.com:8443?security=reality&sni=www.apple.com&pbk=PK&sid=ab12&flow=xtls-rprx-vision&type=tcp#My%20Server")?
+    assert got == "{\"type\":\"vless\",\"tag\":\"proxy\",\"server\":\"example.com\",\"server_port\":8443,\"uuid\":\"uuid-1\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"www.apple.com\",\"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"},\"reality\":{\"enabled\":true,\"public_key\":\"PK\",\"short_id\":\"ab12\"}}}"
+}
+
+test "vless ws with tls and a percent-encoded path" {
+    let got = out("VLESS://u@[2001:db8::1]:443?security=tls&type=ws&path=%2Fray%3Fed%3D2048&host=cdn.example.com&allowInsecure=1&fp=firefox")?
+    assert got == "{\"type\":\"vless\",\"tag\":\"proxy\",\"server\":\"2001:db8::1\",\"server_port\":443,\"uuid\":\"u\",\"tls\":{\"enabled\":true,\"insecure\":true,\"server_name\":\"2001:db8::1\",\"utls\":{\"enabled\":true,\"fingerprint\":\"firefox\"}},\"transport\":{\"type\":\"ws\",\"path\":\"/ray?ed=2048\",\"headers\":{\"Host\":\"cdn.example.com\"}}}"
+}
+
+test "trojan defaults to tls and port 443" {
+    assert out("trojan://p%40ss@t.example.com")? == "{\"type\":\"trojan\",\"tag\":\"proxy\",\"server\":\"t.example.com\",\"server_port\":443,\"password\":\"p@ss\",\"tls\":{\"enabled\":true,\"server_name\":\"t.example.com\"}}"
+    assert out("trojan://p@h:1?security=none&type=grpc&serviceName=svc")? == "{\"type\":\"trojan\",\"tag\":\"proxy\",\"server\":\"h\",\"server_port\":1,\"password\":\"p\",\"transport\":{\"type\":\"grpc\",\"service_name\":\"svc\"}}"
+}
+
+test "hysteria2 drops the path and carries obfs" {
+    assert out("hy2://secret@h.example.com:443/?insecure=1&obfs=salamander&obfs-password=x#n")? == "{\"type\":\"hysteria2\",\"tag\":\"proxy\",\"server\":\"h.example.com\",\"server_port\":443,\"password\":\"secret\",\"tls\":{\"enabled\":true,\"insecure\":true,\"server_name\":\"h.example.com\"},\"obfs\":{\"type\":\"salamander\",\"password\":\"x\"}}"
+    assert err("hysteria2://s@h?security=reality") == "REALITY is not supported on hysteria2 links"
+}
+
+test "shadowsocks sip002, plain and legacy forms" {
+    let want = "{\"type\":\"shadowsocks\",\"tag\":\"proxy\",\"server\":\"1.2.3.4\",\"server_port\":8388,\"method\":\"aes-256-gcm\",\"password\":\"secret\"}"
+    assert out("ss://YWVzLTI1Ni1nY206c2VjcmV0@1.2.3.4:8388/?outline=1#x")? == want
+    assert out("ss://aes-256-gcm:secret@1.2.3.4:8388")? == want
+    assert out("ss://YWVzLTEyOC1nY206cHdAMS4yLjMuNDo4Mzg4#legacy")? == "{\"type\":\"shadowsocks\",\"tag\":\"proxy\",\"server\":\"1.2.3.4\",\"server_port\":8388,\"method\":\"aes-128-gcm\",\"password\":\"pw\"}"
+    assert err("ss://YWVzLTI1Ni1nY206c2VjcmV0@h:1?plugin=v2ray-plugin") == "this ss link needs a SIP003 plugin, which singswitch cannot import"
+    assert err("ss://YWVzLTEyOC1nY206cHdAMS4yLjMuNDo4Mzg4?plugin=obfs") == "this ss link needs a SIP003 plugin, which singswitch cannot import"
+    assert err("ss://!!!@h:1") == "the ss link credentials are not valid base64"
+    assert err("ss://!!!") == "the ss link is not valid base64"
+}
+
+test "vmess base64 json with a numeric port" {
+    let link = "vmess://eyJ2IjogIjIiLCAiYWRkIjogInZtLmV4YW1wbGUuY29tIiwgInBvcnQiOiA4NDQzLCAiaWQiOiAiMTExMTExMTEtMjIyMi0zMzMzLTQ0NDQtNTU1NTU1NTU1NTU1IiwgImFpZCI6ICIwIiwgIm5ldCI6ICJ3cyIsICJob3N0IjogImNkbi5leGFtcGxlLmNvbSxiLmV4YW1wbGUuY29tIiwgInBhdGgiOiAiL3dzIiwgInRscyI6ICJ0bHMifQ=="
+    assert out(link)? == "{\"type\":\"vmess\",\"tag\":\"proxy\",\"server\":\"vm.example.com\",\"server_port\":8443,\"uuid\":\"11111111-2222-3333-4444-555555555555\",\"security\":\"auto\",\"alter_id\":0,\"tls\":{\"enabled\":true,\"server_name\":\"cdn.example.com\"},\"transport\":{\"type\":\"ws\",\"path\":\"/ws\",\"headers\":{\"Host\":\"cdn.example.com\"}}}"
+    assert err("vmess://eyJhZGQiOiBbIngiXSwgInBvcnQiOiAxLCAiaWQiOiAidSJ9") == "the vmess link's \"add\" field is not a string or number"
+    assert err("vmess://WzFd") == "the vmess link decodes to no JSON object"
+    assert err("vmess://") == "the vmess link is not valid base64"
+    assert err("vmess://bnVsbA==") == "the vmess link has no server address"
+    assert err("vmess://e30=x") == "the vmess link is not valid base64"
+}
+
+test "hostile links fail with a validation error and never echo secrets" {
+    assert err("") == "the share link is empty"
+    assert err("   ") == "the share link is empty"
+    assert err("uuid@example.com:443") == "this does not look like a share link (no scheme:// prefix)"
+    assert err("wireguard://x@h") == "wireguard:// links are not supported"
+    let big = "vless://"
+    for _ in 0..MAX_LINK_BYTES { big.push("a") }
+    assert err(big) == "the share link is far longer than any link"
+    assert err("vless://secret-uuid@h:0") == "the share link has an invalid port \"0\""
+    assert err("vless://secret-uuid@h:70000") == "the share link has an invalid port \"70000\""
+    assert err("vless://secret-uuid@h:44x") == "the share link has an invalid port \"44x\""
+    assert err("vless://secret-uuid@h:99999999999999999999999") == "the share link has an invalid port \"99999999999999999999999\""
+    assert err("vless://secret-uuid@2001:db8::1:443") == "the share link has an unbracketed IPv6 address"
+    assert err("vless://secret-uuid@[2001:db8::1]junk:443") == "the share link has extra text after the IPv6 address"
+    assert err("vless://secret-uuid@[2001:db8::1") == "the share link has an unterminated IPv6 address"
+    assert err("vless://secret-uuid@:443") == "the share link has no server address"
+    assert err("vless://secret-uuid@h x:443") == "the share link has no server address"
+    assert err("vless://h:443") == "the share link has no user@host part"
+    assert err("vless://@h:443") == "the vless link has no UUID"
+    assert err("vless://u@h?security=tls&sni=a%0d%0aX-Evil:1") == "the link's server name contains control characters"
+    assert err("vless://u@h?type=ws&path=%2Fa%0d%0aX:1") == "the link's transport parameters contain control characters"
+    assert err("vless://u@h?type=kcp") == "the share link uses the \"kcp\" transport, which singswitch cannot import"
+    assert err("vless://u@h?security=bogus") == "unknown security \"bogus\""
+    assert err("vless://u@h?flow=xtls-rprx-vision&type=ws&security=tls").starts_with("flow=\"xtls-rprx-vision\" needs raw TCP")
+    assert err("vless://u@h?flow=xtls-rprx-vision").starts_with("flow=")
+    assert err("vless://u@h?security=reality") == "the Reality link has no public key"
+    assert err("vless://u@h?security=reality&pbk=k&sid=0123456789abcdef00") == "the Reality short ID (sid=) must be up to 16 hex characters"
+    assert err("vless://u@h?security=reality&pbk=k&sid=abc") == "the Reality short ID (sid=) must be up to 16 hex characters"
+    assert err("vless://u@h?security=reality&pbk=k&sid=zz") == "the Reality short ID (sid=) must be up to 16 hex characters"
+    assert err("trojan://@h") == "the trojan link has no password"
+    for l in ["vless://secret-uuid@h:0", "trojan://hunter2@h:70000", "x://hunter2"] {
+        let r = try outbound_from_link(l)
+        if r is .Err(e) {
+            assert e.code == .Validation
+            assert !e.message.contains("secret-uuid") && !e.message.contains("hunter2")
+            assert e.hints[0].starts_with("supported links:")
+        } else { assert false }
+    }
+}
+
+test "decoders are lenient where links are and strict elsewhere" {
+    assert decode_base64("YWJj") == .Some(std.bytes.of_str("abc"))
+    assert decode_base64("YWI") == .Some(std.bytes.of_str("ab"))
+    assert decode_base64("YW\nI=") == .Some(std.bytes.of_str("ab"))
+    assert decode_base64("-_8") == .Some([0xfbu8, 0xffu8])
+    assert decode_base64("YQ==YQ").is_none()
+    assert decode_base64("Y*").is_none()
+    assert percent_decode("a%20b%zz%4") == "a b%zz%4"
+    assert percent_decode("%e2%9c%93") == "\u{2713}"
+    assert percent_decode("%ff") == "\u{fffd}"
+    assert percent_decode("plain") == "plain"
+}
+
+test "the imported profile is the skeleton with the link's outbound" {
+    let text = profile_from_link("trojan://p@h:443")?
+    let v = singswitch.json.parse(text)?
+    assert singswitch.json.keys(v) == ["log", "dns", "inbounds", "outbounds", "route"]
+    let m = singswitch.form.Model.from_value(v)
+    assert m.outbound_type == "trojan" && m.missing() == []
+    assert singswitch.json.compact(v).contains("\"outbounds\":[{\"type\":\"trojan\"")
+    assert singswitch.json.compact(v).contains("{\"type\":\"direct\",\"tag\":\"direct\"}]")
+}
+
+test "import checks before writing and never replaces a profile" {
+    provide { std.sys.Host, singswitch.SingBox.Accept } {
+        let t = std.r#test.TempDir.with_prefix("ssw-link-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join("profiles")?
+        let path = import(dir, "home", "trojan://p@h:443")?
+        assert path == std.path.join(dir, "home.json")
+        assert std.sys.Fs.read_text(path)? == profile_from_link("trojan://p@h:443")?
+        let again = try import(dir, "home", "trojan://q@h:443")
+        if again is .Err(e) { assert e.message == "a profile named \"home\" already exists" } else { assert false }
+        assert (try import(dir, "../evil", "trojan://p@h:443")).is_err()
+    }
+    provide { std.sys.Host, singswitch.SingBox.Reject } {
+        let t = std.r#test.TempDir.with_prefix("ssw-link-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join("profiles")?
+        let r = try import(dir, "home", "trojan://p@h:443")
+        if r is .Err(e) {
+            assert e.code == .Validation
+            assert e.hints.contains("the link parsed, but the config sing-switch built from it was rejected")
+        } else { assert false }
+        assert !std.sys.Fs.exists(std.path.join(dir, "home.json"))?
+    }
+}

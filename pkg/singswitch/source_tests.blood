@@ -1,0 +1,36 @@
+namespace singswitch.source
+
+test "sidecars round-trip trimmed and blank reads as none" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-source-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        assert read(dir, "home")?.is_none()
+        write(dir, "home", "  https://example.com/sub  ")?
+        assert std.sys.Fs.read_text(path_for(dir, "home"))? == "https://example.com/sub\n"
+        assert read(dir, "home")? == .Some("https://example.com/sub")
+        write(dir, "blank", "   ")?
+        assert read(dir, "blank")?.is_none()
+        remove(dir, "home")?
+        remove(dir, "home")?
+        assert read(dir, "home")?.is_none()
+    }
+}
+
+test "sourced lists valid names and reports unreadable sidecars" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-source-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join("profiles")?
+        assert sourced(dir)? == Sourced { names: [], unreadable: [] }
+        std.sys.Fs.make_dir_all(dir)?
+        write(dir, "zeta", "https://z")?
+        write(dir, "alpha", "https://a")?
+        write(dir, "empty", "")?
+        std.sys.Fs.write(std.path.join(dir, "-bad.url"), std.bytes.of_str("https://x"))?
+        std.sys.Fs.write(std.path.join(dir, "binary.url"), [0xffu8, 0xfeu8])?
+        let s = sourced(dir)?
+        assert s.names == ["alpha", "zeta"]
+        assert s.unreadable == ["binary"]
+    }
+}
