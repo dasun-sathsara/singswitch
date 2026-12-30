@@ -1,0 +1,257 @@
+namespace singswitch.controller
+
+/// The skeleton with every required field filled in, so it is ready to activate.
+priv fn ready_profile(server: str) -> str {
+    singswitch.profile.skeleton()
+        .replace("\"server\": \"\"", "\"server\": \"$server\"")
+        .replace("\"uuid\": \"\"", "\"uuid\": \"11111111-2222-3333-4444-555555555555\"")
+        .replace("\"server_name\": \"\"", "\"server_name\": \"example.com\"")
+        .replace("\"public_key\": \"\"", "\"public_key\": \"pk\"")
+        .replace("\"short_id\": \"\"", "\"short_id\": \"ab\"")
+}
+
+priv fn store(l: singswitch.Layout, name: str, text: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    singswitch.profile.write(l.profiles_dir, name, text)?
+}
+
+priv fn quiet(_p: Phase) {}
+
+priv fn health(pid: u32, runs: u64) -> singswitch.service.Health {
+    singswitch.service.Health { state: .Running, pid: .Some(pid), restarts: .Some(runs) }
+}
+
+test "a healthy activation swaps the link and restarts once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            let phases: Vec<Phase> = []
+            c.activate("home", { p => phases.push(p) })?
+            assert phases == [Phase.Validating, Phase.UpdatingConfig, Phase.RestartingService, Phase.VerifyingHealth]
+            assert singswitch.profile.active_name(l)? == .Some("home")
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 1
+            let snap = c.snapshot()?
+            assert snap.running && snap.active == .Some("home")
+            assert snap.status_view.server == .Some("1.2.3.4:443")
+            assert snap.status_view.pid == .Some(100u32)
+            assert snap.broken.is_none()
+        }
+    }
+}
+
+test "a rejected or incomplete profile is never swapped in" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        let _ = singswitch.profile.create_from_skeleton(l.profiles_dir, "draft")?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Reject, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            let phases: Vec<Phase> = []
+            let rejected = try c.activate("home", { p => phases.push(p) })
+            if rejected is .Err(e) {
+                assert e.code == .Validation
+                assert e.kind is .InvalidConfig { .. }
+            } else { assert false }
+            assert phases == [Phase.Validating]
+
+            let incomplete = try c.activate("draft", quiet)
+            if incomplete is .Err(e) {
+                assert e.code == .Validation
+                assert e.message == "draft needs server address, UUID, TLS server name and Reality public key before it can connect"
+            } else { assert false }
+
+            let missing = try c.activate("nope", quiet)
+            if missing is .Err(e) { assert e.kind == .ProfileNotFound { name: "nope" } } else { assert false }
+
+            assert singswitch.profile.active_name(l)?.is_none()
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 0
+        }
+    }
+}
+
+test "a crash in the health window restores the previous profile and restarts it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        store(l, "work", ready_profile("5.6.7.8"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            c.activate("home", quiet)?
+            // Before the switch, the baseline after the restart, then the settled sample: launchd
+            // respawned it once in between, the KeepAlive crash loop signature.
+            singswitch.service.Daemon.Memory.push_health(health(100u32, 1u64))
+            singswitch.service.Daemon.Memory.push_health(health(101u32, 2u64))
+            singswitch.service.Daemon.Memory.push_health(health(102u32, 3u64))
+            let phases: Vec<Phase> = []
+            let r = try c.activate("work", { p => phases.push(p) })
+            if r is .Err(e) {
+                assert e.code == .Service
+                assert e.message == "work started but service restarted 1 time while starting up; reverted to home"
+                assert e.hints == ["inspect the service output with: singswitch logs"]
+            } else { assert false }
+            assert phases[phases.len() - 1] == Phase.RollingBack
+            assert singswitch.profile.active_name(l)? == .Some("home")
+            // home's activation, work's, and the restart after rolling back.
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 3
+        }
+    }
+}
+
+test "a failed first restart with nothing to fall back to stops the daemon" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            singswitch.service.Daemon.Memory.fail_next_restart(singswitch.Error.service("kickstart failed"))
+            let r = try Controller.new(l).activate("home", quiet)
+            if r is .Err(e) {
+                assert e.message == "the sing-box service did not restart"
+                assert e.cause == "kickstart failed"
+                assert e.hints[0] == "there was no previous profile to fall back to; stopped sing-box"
+            } else { assert false }
+            assert singswitch.service.Daemon.Memory.count(.Stop) == 1
+        }
+    }
+}
+
+test "a held store lock makes activation fail busy without touching anything" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let held = singswitch.lock.acquire(l, 0u64)?
+            defer held.release()
+            let c = Controller { layout: l.clone(), lock_timeout_ns: 50_000_000u64 }
+            let r = try c.activate("home", quiet)
+            if r is .Err(e) { assert e.kind == .Busy && e.code == .Service } else { assert false }
+            assert singswitch.service.Daemon.Memory.calls().is_empty()
+            assert singswitch.profile.active_name(l)?.is_none()
+        }
+    }
+}
+
+test "sync reloads the active profile only when its bytes changed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        let a = ready_profile("1.2.3.4")
+        let b = ready_profile("5.6.7.8")
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            provide { Remote.Fixed(std.bytes.of_str(a)) } {
+                let p = c.pull_profile("remote", "  https://example.com/a.json ")?
+                assert p.source_url == .Some("https://example.com/a.json")
+                assert p.ready()
+                c.activate("remote", quiet)?
+                assert !c.sync_one("remote")?
+            }
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 1
+            provide { Remote.Fixed(std.bytes.of_str(b)) } {
+                assert c.sync_one("remote")?
+                assert std.sys.Fs.read_text(singswitch.profile.path_for(l.profiles_dir, "remote"))? == b
+                let report = c.sync_all()?
+                assert report.synced == ["remote"] && report.failed.is_empty()
+                let dup = try c.pull_profile("remote", "https://example.com/a.json")
+                if dup is .Err(e) { assert e.message == "a profile named \"remote\" already exists" } else { assert false }
+                let unsourced = try c.sync_one("nothing")
+                if unsourced is .Err(e) { assert e.message == "\"nothing\" has no recorded source URL" } else { assert false }
+            }
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 2
+        }
+    }
+}
+
+test "body_differs treats a missing file as a change" {
+    assert body_differs(.None, [])
+    assert !body_differs(.Some([1u8, 2u8]), [1u8, 2u8])
+    assert body_differs(.Some([1u8, 2u8]), [1u8, 3u8])
+    assert body_differs(.Some([1u8]), [1u8, 2u8])
+}
+
+test "saving reloads an active running profile and refuses to draft over it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            assert !c.save_profile("home", ready_profile("9.9.9.9"), false)?
+            c.activate("home", quiet)?
+            assert c.save_profile("home", ready_profile("8.8.8.8"), false)?
+            assert singswitch.service.Daemon.Memory.count(.Restart) == 2
+            let draft = try c.save_profile("home", "{", true)
+            if draft is .Err(e) { assert e.message == "Cannot save the active profile home as a draft. Validate it before saving." } else { assert false }
+            let incomplete = try c.save_profile("other", singswitch.profile.skeleton(), false)
+            if incomplete is .Err(e) { assert e.code == .Validation } else { assert false }
+            assert !c.save_profile("other", "{ not json", true)?
+            assert std.sys.Fs.read_text(singswitch.profile.path_for(l.profiles_dir, "other"))? == "{ not json"
+        }
+    }
+}
+
+test "deleting the running profile needs force, which stops the daemon and clears the link" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { std.sys.Clock.Test, singswitch.SingBox.Accept, singswitch.service.Daemon.Memory, singswitch.notify.Notifier.Silent, Trace.Silent } {
+            let c = Controller.new(l)
+            c.activate("home", quiet)?
+            let refused = try c.delete_profile("home", false)
+            if refused is .Err(e) { assert e.message == "home is in use by the running service" } else { assert false }
+            assert c.delete_profile("home", true)?
+            assert singswitch.service.Daemon.Memory.count(.Stop) == 1
+            assert singswitch.profile.active_name(l)?.is_none()
+            assert singswitch.profile.list(l.profiles_dir)?.is_empty()
+        }
+    }
+}
+
+test "check_profile and check_json_content report what is wrong first" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-ctl-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        store(l, "home", ready_profile("1.2.3.4"))?
+        provide { singswitch.SingBox.Accept } {
+            let c = Controller.new(l)
+            assert c.check_profile(.Some("home"))? == "home"
+            let none = try c.check_profile(.None)
+            if none is .Err(e) { assert e.message == "no profile is active, so there is nothing to check" } else { assert false }
+            let syntax = try check_json_content("x", "{")
+            if syntax is .Err(e) { assert e.code == .Validation && e.message.starts_with("invalid JSON syntax: ") } else { assert false }
+            check_json_content("x", ready_profile("1.2.3.4"))?
+        }
+    }
+}
+
+test "probe targets need a managed outbound" {
+    assert probe_target("home", ready_profile("1.2.3.4"))?.outbound == "proxy"
+    let none = try probe_target("bare", "{\"outbounds\": [{\"type\": \"direct\", \"tag\": \"direct\"}]}")
+    if none is .Err(e) { assert e.message == "bare has no outbound to test" } else { assert false }
+}
+
+test "phases have stable machine names" {
+    assert Phase.UpdatingConfig.key() == "updating_config"
+    assert Phase.RollingBack.key() == "rolling_back"
+    assert Phase.VerifyingHealth.label() == "Checking tunnel..."
+}
+
+test "clash errors read as one line" {
+    assert describe_clash_error(singswitch.Error.general("curl: (7) Connection refused")) == "live selections unavailable: the controller is not answering"
+    assert describe_clash_error(singswitch.Error.general("bad").with_hint("do this")) == "bad — do this"
+}

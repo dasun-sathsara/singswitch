@@ -1,0 +1,183 @@
+/// Installation diagnostics, and the one predicate the snapshot needs.
+///
+/// The Rust app once had a full Doctor screen with fix actions; what survived there is
+/// `diagnose_active` (a broken active link becomes a sentence in the snapshot instead of a
+/// silent failure to connect) and the log-permission repair script. `run` brings back a
+/// read-only check list for `singswitch doctor`: every check only reads, except a scratch file
+/// created and removed in the config directory to prove it is writable.
+namespace singswitch.doctor
+
+/// Why the active profile cannot be loaded, or `.None` when the active config looks usable.
+pub fn diagnose_active(l: singswitch.Layout, active: str, profiles: [singswitch.profile.Profile]) -> Option<str> needs { std.sys.Fs } {
+    let listed = for p in profiles { if p.name == active { break true } } else { false }
+    if !singswitch.profile.is_valid_name(active) || !listed {
+        return .Some("the active profile ${singswitch.fmt.debug_str(active)} no longer exists; the service has no configuration to load")
+    }
+    let path = l.active_config_path
+    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match st {
+        .Ok(_) => .None
+        .Err(e) => if e.kind is .NotFound { .Some("$path is missing or points at a deleted file") } else { .Some("$path cannot be read: $e") }
+    }
+}
+
+/// The root shell command that gives the console user read access to the log directory, or
+/// `.None` when the two logs live in different directories (a custom layout this script does
+/// not cover).
+pub fn macos_logs_root_script(l: singswitch.Layout) -> Option<str> {
+    let dir = std.path.parent(l.error_log_path) ?? ""
+    let access_dir = std.path.parent(l.access_log_path) ?? ""
+    if dir.is_empty() || dir != access_dir { return .None }
+    .Some("/bin/chmod 0755 '$dir' && /bin/chmod 0644 '$dir'/error.log '$dir'/access.log")
+}
+
+/// One diagnostic line.
+@derive(Eq, Show)
+pub struct Check {
+    /// Stable machine name (`sing-box`, `sudoers`, ...), part of the CLI JSON contract.
+    pub name: str
+    pub ok: bool
+    /// What was found, for people.
+    pub detail: str
+    /// What to do about a failed check.
+    pub hint: Option<str> = .None
+}
+
+/// Every check, in a fixed order.
+@derive(Eq, Show)
+pub struct Report {
+    pub ok: bool
+    pub checks: Vec<Check>
+}
+
+priv const INSTALL_HINT: str = "reinstall with: sudo bash scripts/install-macos.sh"
+
+/// Runs every check against `l`. `singbox_bin` is what `singswitch.resolve_singbox_binary`
+/// found for validation, `.None` when nothing was found.
+pub fn run(l: singswitch.Layout, singbox_bin: Option<str>) -> Report needs { singswitch.SingBox, singswitch.service.Daemon, std.sys.Fs, std.sys.Process } {
+    let checks: Vec<Check> = [
+        check_singbox(singbox_bin),
+        check_managed_binary(l),
+        check_daemon(l),
+        check_sudoers(),
+        check_profiles(l),
+        check_config_dir(l),
+        check_active(l),
+        check_logs(l),
+    ]
+    let ok = for c in checks { if !c.ok { break false } } else { true }
+    Report { ok, checks }
+}
+
+priv fn pass(name: str, detail: str) -> Check { Check { name: name.clone(), ok: true, detail: detail.clone() } }
+
+priv fn problem(name: str, detail: str, hint: str) -> Check {
+    Check { name: name.clone(), ok: false, detail: detail.clone(), hint: .Some(hint.clone()) }
+}
+
+priv fn check_singbox(bin: Option<str>) -> Check needs { singswitch.SingBox } {
+    let .Some(path) = bin else {
+        let missing = singswitch.Error.sing_box_missing()
+        return problem("sing-box", missing.message, missing.hints[0])
+    }
+    let v = try singswitch.SingBox.version()
+    match move v {
+        .Ok(version) => pass("sing-box", "sing-box $version at $path")
+        .Err(e) => problem("sing-box", "$path did not report a version: ${e.message}", e.hints.get_cloned(0) ?? INSTALL_HINT)
+    }
+}
+
+priv fn check_managed_binary(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
+    if singswitch.is_executable_file(l.managed_singbox_bin) { return pass("daemon_binary", l.managed_singbox_bin) }
+    problem("daemon_binary", "${l.managed_singbox_bin} is missing or not executable; the daemon has nothing to run", INSTALL_HINT)
+}
+
+priv fn check_daemon(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
+    let present = std.sys.Fs.exists(l.plist_path) catch { std.sys.IoError { .. } => false }
+    if present { return pass("daemon", l.plist_path) }
+    problem("daemon", "the LaunchDaemon ${l.plist_path} is not installed", INSTALL_HINT)
+}
+
+/// A `launchctl print` through `sudo -n` proves the scoped rules work without changing anything.
+priv fn check_sudoers() -> Check needs { singswitch.service.Daemon } {
+    let probed = try singswitch.service.Daemon.probe()
+    match move probed {
+        .Ok(h) => pass("sudoers", "launchctl answers without a password; the service is ${h.state.as_str()}")
+        .Err(e) => {
+            let hint = if e.is_permission() { e.hints.get_cloned(0) ?? singswitch.service.REPAIR_HINT } else { singswitch.service.REPAIR_HINT }
+            problem("sudoers", e.message, hint)
+        }
+    }
+}
+
+priv fn check_profiles(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
+    let dir = l.profiles_dir
+    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))
+    match move st {
+        .Ok(s) => if !(s.kind is .Dir) { return problem("profiles", "$dir is not a directory", INSTALL_HINT) }
+        .Err(e) => return problem("profiles", "$dir cannot be read: $e", INSTALL_HINT)
+    }
+    let listed = try singswitch.profile.list(dir)
+    match move listed {
+        .Ok(ps) => {
+            let n = ps.len()
+            let noun = if n == 1 { "profile" } else { "profiles" }
+            pass("profiles", "$n $noun in $dir")
+        }
+        .Err(e) => problem("profiles", e.message, e.hints.get_cloned(0) ?? INSTALL_HINT)
+    }
+}
+
+/// Activation renames a link inside this directory as the console user, so it must be
+/// writable without root. The scratch file is created exclusively and removed at once.
+priv fn check_config_dir(l: singswitch.Layout) -> Check needs { std.sys.Fs, std.sys.Process } {
+    let dir = std.path.parent(l.active_config_path) ?? "."
+    let probe_path = std.path.join(dir, ".singswitch-doctor-${std.sys.Process.pid()}")
+    let made = try singswitch.activate.write_new_file_exclusive(probe_path, [], 0o600u32)
+    match move made {
+        .Ok(_) => {
+            // Best effort: a leftover empty dot file is harmless and names its creator's pid.
+            let _ = remove_quiet(probe_path)
+            pass("config_dir", "$dir is writable")
+        }
+        .Err(e) => problem("config_dir", "$dir is not writable: $e", "re-run scripts/install-macos.sh so the installer can take ownership of the config directory")
+    }
+}
+
+priv fn check_active(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
+    let named = try singswitch.profile.active_name(l)
+    let active = match move named {
+        .Ok(a) => a
+        .Err(e) => return problem("active_profile", e.message, "choose a working profile with: singswitch use <name>")
+    }
+    let .Some(name) = active else { return pass("active_profile", "no profile is active") }
+    let profiles = singswitch.profile.list(l.profiles_dir) catch { singswitch.Error { .. } => [] }
+    if diagnose_active(l, name, profiles.view_of()) is .Some(why) {
+        return problem("active_profile", why, "choose a working profile with: singswitch use <name>")
+    }
+    pass("active_profile", name)
+}
+
+priv fn check_logs(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
+    let path = l.error_log_path
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists { return pass("logs", "no log at $path yet; sing-box writes it once it runs") }
+    let read = try singswitch.logs.read_tail_lines(path, 1u64)
+    match move read {
+        .Ok(_) => pass("logs", "$path is readable")
+        .Err(e) => {
+            let hint = if macos_logs_root_script(l) is .Some(script) {
+                "grant read access with: sudo /bin/sh -c ${singswitch.elevation.shell_quote(script)}"
+            } else {
+                "check the permissions of $path"
+            }
+            problem("logs", "$path cannot be read: $e", hint)
+        }
+    }
+}
+
+/// Best-effort unlink, reporting whether it worked.
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    true
+}

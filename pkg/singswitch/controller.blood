@@ -1,0 +1,820 @@
+/// The operations the CLI exposes: snapshot, guarded activation with rollback, stop, profile
+/// create/save/pull/sync/delete/check, share-link import, probes, Clash groups, and the sing-box
+/// update install.
+///
+/// Every dependency is a service, so the whole flow runs in tests without root: `SingBox`
+/// validates, `service.Daemon` restarts and samples the daemon, `notify.Notifier` reports
+/// failures the user may not see, `Remote` downloads profiles, `Trace` carries `--verbose`
+/// diagnostics, and `std.sys.Clock` paces the health window (tests provide `Clock.Test`, whose
+/// sleep only advances a counter).
+///
+/// The Rust controller also routed privileged work to a Windows named-pipe agent, a UAC
+/// fallback, and a copy-based activator. None of that is ported: this build is macOS only, where
+/// activation is an unprivileged symlink swap and service control goes through scoped sudo.
+namespace singswitch.controller
+
+/// Wait after the first healthy sample before sampling again, long enough to catch a KeepAlive
+/// crash loop that `launchctl print` still reports as running.
+pub const DEFAULT_SETTLE_DELAY_NS: u64 = 2_500_000_000u64
+
+/// How long a freshly restarted daemon may take to report running before the baseline sample.
+pub const DEFAULT_START_GRACE_NS: u64 = 3_000_000_000u64
+
+/// How long an operation waits for another one holding the store lock.
+pub const LOCK_ACQUIRE_TIMEOUT_NS: u64 = 10_000_000_000u64
+
+priv const START_POLL_INTERVAL_MS: i64 = 150
+
+/// Progress of a verified activation, for spinners and `use --progress`.
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Validating
+    UpdatingConfig
+    RestartingService
+    VerifyingHealth
+    RollingBack
+}
+
+/// The human label the app shows next to its spinner.
+pub fn Phase.label(p: Phase) -> str {
+    match p {
+        .Validating => "Validating..."
+        .UpdatingConfig => "Updating config..."
+        .RestartingService => "Restarting service..."
+        .VerifyingHealth => "Checking tunnel..."
+        .RollingBack => "Rolling back..."
+    }
+}
+
+/// The machine name in `use --progress` events (`docs/cli-json.md`).
+pub fn Phase.key(p: Phase) -> str {
+    match p {
+        .Validating => "validating"
+        .UpdatingConfig => "updating_config"
+        .RestartingService => "restarting_service"
+        .VerifyingHealth => "verifying_health"
+        .RollingBack => "rolling_back"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Services
+// ---------------------------------------------------------------------------
+
+/// `--verbose` diagnostics: controller decisions a user debugging a switch wants to see.
+pub service Trace {
+    fn debug(message: str)
+}
+
+/// Drops every message.
+pub layer Trace.Silent: Trace {
+    fn debug(_message: str) {}
+}
+
+/// Prints `[debug] <message>` to stderr when `enabled`.
+pub layer Trace.Stderr(move enabled: bool): Trace needs { std.sys.Stdio } {
+    fn debug(message: str) { if enabled { std.sys.Stdio.eprintln("[debug] $message") } }
+}
+
+/// Where remote profiles come from.
+pub service Remote {
+    /// The body at `url`, size-capped, refusing an empty file.
+    fn fetch(url: str) -> Vec<u8> fails { singswitch.Error }
+}
+
+/// HTTP(S) through the system curl (`singswitch.remote.fetch_remote_profile`).
+pub layer Remote.Http: Remote needs { std.sys.Process, std.sys.Fs } {
+    fn fetch(url: str) -> Vec<u8> fails { singswitch.Error } { singswitch.remote.fetch_remote_profile(url)? }
+}
+
+/// Serves `body` for every URL. For tests.
+pub layer Remote.Fixed(move body: Vec<u8>): Remote {
+    fn fetch(_url: str) -> Vec<u8> fails { singswitch.Error } { body.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+// ---------------------------------------------------------------------------
+
+/// Presentation-ready status, the shape `status --json` prints.
+@derive(Eq, Show)
+pub struct StatusView {
+    pub state: singswitch.service.RunState
+    pub profile: Option<str>
+    pub running: bool
+    pub tun: Option<str> = .None
+    pub server: Option<str> = .None
+    pub pid: Option<u32> = .None
+    /// Fields the active profile still needs.
+    pub missing: Vec<singswitch.readiness.Field> = []
+    pub broken: Option<str> = .None
+}
+
+/// One consistent reading of the daemon and the store.
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub health: singswitch.service.Health
+    pub active: Option<str>
+    pub running: bool
+    pub profiles: Vec<singswitch.profile.Profile>
+    pub broken: Option<str>
+    pub status_view: StatusView
+}
+
+/// One profile that did not sync, and why.
+@derive(Eq, Show)
+pub struct SyncFailure {
+    pub name: str
+    pub error: str
+}
+
+@derive(Eq, Show)
+pub struct SyncReport {
+    pub synced: Vec<str> = []
+    pub failed: Vec<SyncFailure> = []
+}
+
+/// Whether a remote refresh changed what is on disk. Reloading identical bytes would restart
+/// the daemon and drop the tunnel for nothing.
+@derive(Copy, Eq, Show)
+pub enum Refresh {
+    /// The file was created or its contents changed.
+    Changed
+    /// The fetched body already matched the file; nothing was written.
+    Unchanged
+}
+
+/// Whether a fetched body differs from the bytes on disk. A missing file always counts: it still
+/// has to be created.
+pub fn body_differs(existing: Option<Vec<u8>>, fetched: [u8]) -> bool {
+    let .Some(current) = existing else { return true }
+    if current.len() != fetched.len() { return true }
+    for i in 0..fetched.len() { if current[i] != fetched[i] { return true } }
+    false
+}
+
+/// The orchestrator. Its fields are the timing knobs; every host dependency is a service.
+@derive(Eq, Show)
+pub struct Controller {
+    pub layout: singswitch.Layout
+    pub settle_delay_ns: u64 = DEFAULT_SETTLE_DELAY_NS
+    pub start_grace_ns: u64 = DEFAULT_START_GRACE_NS
+    pub lock_timeout_ns: u64 = LOCK_ACQUIRE_TIMEOUT_NS
+}
+
+pub fn Controller.new(layout: singswitch.Layout) -> Controller { Controller { layout: layout.clone() } }
+
+priv fn Controller.lock(c: Controller) -> singswitch.lock.StoreLock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    singswitch.lock.acquire(c.layout, c.lock_timeout_ns)?
+}
+
+/// The active profile, or `.None` (with a trace) when the link cannot be read: callers treat a
+/// profile they cannot prove is live as inactive, but an unreadable link must not look exactly
+/// like "none active" in a verbose run.
+priv fn Controller.active_or_none(c: Controller) -> Option<str> needs { Trace, std.sys.Fs } {
+    let r = try singswitch.profile.active_name(c.layout)
+    match move r {
+        .Ok(a) => a
+        .Err(e) => { Trace.debug("could not read the active profile: ${e.message}"); .None }
+    }
+}
+
+priv fn probe_running() -> bool needs { singswitch.service.Daemon } {
+    let r = try singswitch.service.Daemon.probe()
+    match move r {
+        .Ok(h) => h.state == .Running
+        .Err(_) => false
+    }
+}
+
+/// Whether `name` is the active profile, and whether the daemon is running it.
+priv fn Controller.active_and_running(c: Controller, name: str) -> (bool, bool) needs { singswitch.service.Daemon, Trace, std.sys.Fs } {
+    let is_active = c.active_or_none() == .Some(name.clone())
+    (is_active, is_active && probe_running())
+}
+
+/// Takes one reading of service health, the active profile, and every stored profile. A refused
+/// sudo rule fails, because every later operation would fail the same way; any other probe
+/// failure reads as `error` state.
+pub fn Controller.snapshot(c: Controller) -> Snapshot needs { singswitch.service.Daemon, Trace, std.sys.Fs } fails { singswitch.Error } {
+    let probed = try singswitch.service.Daemon.probe()
+    let health = match move probed {
+        .Ok(h) => h
+        .Err(e) => {
+            if e.is_permission() { fail e }
+            Trace.debug("could not read service state: ${e.message}")
+            singswitch.service.Health.unknown(.Error)
+        }
+    }
+    let running = health.state == .Running
+    let active = c.active_or_none()
+    let profiles = singswitch.profile.list(c.layout.profiles_dir)?
+    let broken: Option<str> = .None
+    if active is .Some(name) { broken = singswitch.doctor.diagnose_active(c.layout, name, profiles.view_of()) }
+    let view = StatusView { state: health.state, profile: active.clone(), running, pid: health.pid, broken: broken.clone() }
+    if active is .Some(name) {
+        for p in profiles {
+            if p.name == name {
+                view.missing = p.missing.clone()
+                view.tun = p.facts.tun_interface.clone()
+                view.server = p.facts.endpoint.clone()
+            }
+        }
+    }
+    Snapshot { health, active, running, profiles, broken, status_view: view }
+}
+
+// ---------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------
+
+/// Validates `name`, swaps the active config, restarts the daemon, and confirms it stays up
+/// through the health window, rolling back on failure. Reports each phase through `on_phase`.
+pub fn Controller.activate(c: Controller, name: str, on_phase: (Phase) -> ()) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, Trace, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    c.activate_locked(name, on_phase)?
+}
+
+priv fn Controller.activate_locked(c: Controller, name: str, on_phase: (Phase) -> ()) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, Trace, std.sys.Fs, std.sys.Clock } fails { singswitch.Error } {
+    singswitch.profile.validate_name(name)?
+    let profiles = singswitch.profile.list(c.layout.profiles_dir)?
+    let target = singswitch.profile.find(profiles.view_of(), name)?
+    if !target.ready() {
+        fail singswitch.Error.profile_incomplete(target.name, singswitch.readiness.labels(target.missing.view_of()))
+    }
+    on_phase(.Validating)
+    Trace.debug("validating ${target.path}")
+    singswitch.SingBox.check(target.path)?
+
+    // Probe first, so missing privileges fail before the active config changes and rollback
+    // knows whether to restart or stop the daemon.
+    let before = try singswitch.service.Daemon.probe()
+    let was_running = match move before {
+        .Ok(h) => {
+            Trace.debug("state before activation: ${h.state.as_str()} (pid=${h.pid} restarts=${h.restarts})")
+            h.state == .Running
+        }
+        .Err(e) => {
+            if e.is_permission() { fail e }
+            Trace.debug("pre-activation probe failed: ${e.message}")
+            false
+        }
+    }
+
+    on_phase(.UpdatingConfig)
+    let rollback = singswitch.activate.activate(c.layout, target.path)?
+
+    on_phase(.RestartingService)
+    let restarted = try singswitch.service.Daemon.restart()
+    if move restarted is .Err(e) {
+        on_phase(.RollingBack)
+        fail recover(rollback, was_running, .Some(e), "the sing-box service did not restart")
+    }
+
+    on_phase(.VerifyingHealth)
+    if c.verify_healthy() is .Some(problem) {
+        on_phase(.RollingBack)
+        fail recover(rollback, was_running, .None, "${target.name} started but $problem")
+    }
+    // No notification on a routine switch: the window and the tray tooltip show it.
+}
+
+/// Two samples after the restart, a settle delay apart. `.None` means healthy; otherwise the
+/// reason the daemon is not.
+priv fn Controller.verify_healthy(c: Controller) -> Option<str> needs { singswitch.service.Daemon, Trace, std.sys.Clock } {
+    let .Some(baseline) = c.await_running() else { return .Some("did not stay up") }
+    Trace.debug("baseline after restart: ${baseline.state.as_str()} (pid=${baseline.pid} restarts=${baseline.restarts} last_exit=${baseline.last_exit})")
+    if c.settle_delay_ns > 0 {
+        Trace.debug("waiting ${c.settle_delay_ns / 1_000_000u64} ms to confirm the service stays up")
+        std.sys.Clock.sleep(std.time.nanos(c.settle_delay_ns))
+    }
+    let sampled = try singswitch.service.Daemon.probe()
+    let after = match move sampled {
+        .Ok(h) => h
+        .Err(e) => {
+            // An unreadable state is unknown, not healthy: reporting success here announced a
+            // switch to a config sing-box may never have loaded.
+            Trace.debug("could not confirm post-settle service health: ${e.message}")
+            return .Some("could not be checked after starting")
+        }
+    }
+    Trace.debug("state after settling: ${after.state.as_str()} (pid=${after.pid} restarts=${after.restarts} last_exit=${after.last_exit})")
+    after.crashed_since(baseline)
+}
+
+/// Polls until the daemon reports running or the start grace runs out. A probe error counts as
+/// "not yet": treating it as running skipped rollback for a switch that never took effect.
+priv fn Controller.await_running(c: Controller) -> Option<singswitch.service.Health> needs { singswitch.service.Daemon, Trace, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + c.start_grace_ns
+    let attempt: u64 = 0
+    loop {
+        let r = try singswitch.service.Daemon.probe()
+        match move r {
+            .Ok(h) => {
+                if h.state == .Running { return .Some(h) }
+                if attempt > 0 && std.sys.Clock.now() >= deadline {
+                    Trace.debug("service still ${h.state.as_str()} after ${c.start_grace_ns / 1_000_000u64} ms")
+                    return .None
+                }
+            }
+            .Err(e) => {
+                Trace.debug("probe error while awaiting start: ${e.message}")
+                if attempt > 0 && std.sys.Clock.now() >= deadline { return .None }
+            }
+        }
+        attempt += 1
+        if c.start_grace_ns == 0 { return .None }
+        std.sys.Clock.sleep(std.time.millis(START_POLL_INTERVAL_MS))
+    }
+}
+
+/// Undoes a failed switch and returns the error to report, after a failure notification: the
+/// window may be hidden while a tray click switches.
+priv fn recover(rollback: singswitch.activate.Rollback, was_running: bool, move cause: Option<singswitch.Error>, summary: str) -> singswitch.Error needs { singswitch.service.Daemon, singswitch.notify.Notifier, std.sys.Fs } {
+    let err = recover_inner(rollback, was_running, move cause, summary)
+    singswitch.notify.Notifier.notify_error("sing-box activation failed", err.message)
+    err
+}
+
+priv fn recover_inner(rollback: singswitch.activate.Rollback, was_running: bool, move cause: Option<singswitch.Error>, summary: str) -> singswitch.Error needs { singswitch.service.Daemon, std.sys.Fs } {
+    let failure = singswitch.Error.service(summary)
+    if move cause is .Some(c) { failure = failure.with_cause(c.message) }
+
+    if !rollback.known() {
+        let stopped = try singswitch.service.Daemon.stop()
+        return match move stopped {
+            .Ok(_) => failure
+                .with_hint("there was no previous profile to fall back to; stopped sing-box")
+                .with_hint("inspect the service output with: singswitch logs")
+                .with_hint("fix the profile and re-run: singswitch use <name>")
+            // Claiming "stopped sing-box" after a failed stop leaves a daemon running a config
+            // nobody chose.
+            .Err(e) => failure
+                .with_hint("there was no previous profile to fall back to, and sing-box could not be stopped: ${e.message}")
+                .with_hint("inspect the service output with: singswitch logs")
+                .with_hint("stop it manually with: singswitch off")
+        }
+    }
+
+    let previous = rollback.description()
+    let undone = try rollback.rollback()
+    if move undone is .Err(e) {
+        return failure
+            .with_hint("could not restore $previous automatically: ${e.message}")
+            .with_hint("restore it manually with: singswitch use $previous")
+            .with_hint("or stop sing-box entirely with: singswitch off")
+    }
+
+    if was_running {
+        let restarted = try singswitch.service.Daemon.restart()
+        if move restarted is .Err(e) {
+            return failure
+                .with_hint("reverted to $previous, but the service did not restart: ${e.message}")
+                .with_hint("inspect the service output with: singswitch logs")
+        }
+        failure = failure.with_message("$summary; reverted to $previous")
+    } else {
+        let stopped = try singswitch.service.Daemon.stop()
+        let message = match move stopped {
+            .Ok(_) => "$summary; reverted to $previous (service kept stopped)"
+            .Err(e) => "$summary; reverted to $previous, but the service did not stop: ${e.message}"
+        }
+        failure = failure.with_message(message)
+    }
+    failure.with_hint("inspect the service output with: singswitch logs")
+}
+
+/// Stops the daemon.
+pub fn Controller.stop(c: Controller) needs { singswitch.service.Daemon, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    singswitch.service.Daemon.stop()?
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/// Creates `name` from the skeleton and returns its path.
+pub fn Controller.create_from_skeleton(c: Controller, name: str) -> str needs { std.sys.Fs } fails { singswitch.Error } {
+    singswitch.profile.create_from_skeleton(c.layout.profiles_dir, name)?
+}
+
+/// Creates the profile directory when it is missing.
+pub fn Controller.ensure_profiles_dir(c: Controller) needs { std.sys.Fs } fails { singswitch.Error } {
+    std.sys.Fs.make_dir_all(c.layout.profiles_dir) catch { e => fail singswitch.Error.store(e, c.layout.profiles_dir, "create") }
+}
+
+/// Validates `content` (unless `allow_invalid`), writes it atomically to `name`, and reloads
+/// the daemon when `name` is active and running. Returns whether the daemon was reloaded.
+///
+/// Required fields are checked before `sing-box check`: the validator reports "invalid
+/// public_key" for an unfinished profile, which is true and useless.
+pub fn Controller.save_profile(c: Controller, name: str, content: str, allow_invalid: bool) -> bool needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, Trace, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    singswitch.profile.validate_name(name)?
+    let dir = c.layout.profiles_dir
+    let path = singswitch.profile.path_for(dir, name)
+    let bytes = std.bytes.of_str(content)
+
+    // Unparseable text skips this and fails `sing-box check` below, which names the position.
+    let parsed = try std.json.Value.parse(content)
+    if parsed is .Ok(tree) {
+        let missing = singswitch.form.Model.from_value(tree).missing()
+        if !allow_invalid && !missing.is_empty() {
+            fail singswitch.Error.profile_incomplete(name, singswitch.readiness.labels(missing.view_of()))
+        }
+    }
+    if !allow_invalid { singswitch.check_temp_bytes("singswitch-validate-", bytes.view_of())? }
+
+    let (is_active, running) = if allow_invalid {
+        if singswitch.profile.active_name(c.layout)? == .Some(name.clone()) {
+            fail singswitch.Error.validation("Cannot save the active profile $name as a draft. Validate it before saving.")
+        }
+        (false, false)
+    } else {
+        c.active_and_running(name)
+    }
+
+    let old_bytes: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    singswitch.activate.write_file_atomic(path, bytes.view_of(), 0o644u32)?
+    if !is_active || !running { return false }
+
+    Trace.debug("reloading running service after editing $name")
+    singswitch.service.Daemon.restart()?
+    let .Some(problem) = c.verify_healthy() else { return true }
+    singswitch.notify.Notifier.notify_error("sing-box reload failed", problem)
+    if old_bytes is .Some(old) {
+        let failures = restore_previous_profile(path, old.view_of(), true)
+        let message = if failures.is_empty() {
+            "sing-box reloaded $name but $problem; reverted $name to previous contents"
+        } else {
+            // Never claim a revert that did not happen.
+            "sing-box reloaded $name but $problem; reverting ALSO failed (${std.text.join(failures, "; ")}). The profile may be left in the broken state."
+        }
+        fail singswitch.Error.service(message).with_hint("inspect the service output with: singswitch logs")
+    }
+    fail singswitch.Error.service("sing-box reloaded $name but $problem")
+        .with_hint("inspect the service output with: singswitch logs")
+        .with_hint("revise the profile with: singswitch edit $name")
+}
+
+/// Puts the previous bytes back and restarts. Returns what failed, so a caller never announces a
+/// revert that did not happen.
+priv fn restore_previous_profile(path: str, old: [u8], restart: bool) -> Vec<str> needs { singswitch.service.Daemon, std.sys.Fs } {
+    let failures: Vec<str> = []
+    let wrote = try singswitch.activate.write_file_atomic(path, old, 0o644u32)
+    if move wrote is .Err(e) { failures.push("rewrite: ${e.message}") }
+    if restart {
+        let restarted = try singswitch.service.Daemon.restart()
+        if move restarted is .Err(e) { failures.push("restart: ${e.message}") }
+    }
+    failures
+}
+
+/// Downloads a profile from `raw_url`, validates it, stores it as `name` with its source
+/// sidecar, and returns it.
+pub fn Controller.pull_profile(c: Controller, name: str, raw_url: str) -> singswitch.profile.Profile needs { singswitch.SingBox, Remote, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    singswitch.profile.validate_name(name)?
+    let url = singswitch.remote.normalise_profile_url(raw_url)?
+    c.ensure_profiles_dir()?
+    let dir = c.layout.profiles_dir
+    let path = singswitch.profile.path_for(dir, name)
+    if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
+        fail singswitch.Error.general("a profile named ${singswitch.fmt.debug_str(name)} already exists")
+            .with_hint("refresh it from its source with: singswitch sync $name")
+            .with_hint("or delete it first with: singswitch rm $name")
+    }
+    let body = Remote.fetch(url)?
+    singswitch.remote.validate_remote_body(body.view_of())?
+    singswitch.activate.write_new_file_exclusive(path, body.view_of(), 0o644u32) catch { std.sys.IoError { kind, path: p } => {
+        if kind is .Exists {
+            fail singswitch.Error.general("a profile named ${singswitch.fmt.debug_str(name)} already exists")
+                .with_hint("refresh it from its source with: singswitch sync $name")
+        }
+        fail singswitch.Error.store(std.sys.IoError { kind, path: p }, dir, "write")
+    } }
+    let recorded = try singswitch.source.write(dir, name, url)
+    if move recorded is .Err(e) {
+        // A profile without its sidecar could never sync; take the half-done pull back.
+        let _ = remove_quiet(path)
+        fail singswitch.Error.general("could not record the source URL for profile data in $dir: ${e.message}").with_cause(e.cause)
+    }
+    let profiles = singswitch.profile.list(dir)?
+    for p in profiles { if p.name == name { return p.clone() } }
+    fail singswitch.Error.general("pulled $name but could not read it back")
+}
+
+/// Re-fetches one pulled profile. When the bytes changed and the profile is active and running,
+/// reloads it through verified activation. Returns whether the daemon was reloaded.
+pub fn Controller.sync_one(c: Controller, name: str) -> bool needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, Remote, Trace, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    singswitch.profile.validate_name(name)?
+    let .Some(url) = singswitch.source.read(c.layout.profiles_dir, name)? else {
+        fail singswitch.Error.general("${singswitch.fmt.debug_str(name)} has no recorded source URL")
+            .with_hint("fetch it from a URL first with: singswitch pull $name <url>")
+            .with_hint("sync without a name refreshes every profile that does have one")
+    }
+    // Nothing on disk moved, so restarting would only interrupt the tunnel to load the same bytes.
+    if c.refresh_locked(name, url)? == .Unchanged { return false }
+    let (is_active, running) = c.active_and_running(name)
+    if !is_active || !running { return false }
+    c.activate_locked(name, { _p => })?
+    true
+}
+
+/// Re-fetches every profile with a source sidecar. Inactive profiles go first; the active one
+/// goes last and, when it changed and the daemon runs, through verified activation.
+pub fn Controller.sync_all(c: Controller) -> SyncReport needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, Remote, Trace, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    let dir = c.layout.profiles_dir
+    let sourced = singswitch.source.sourced(dir)?
+    let active = c.active_or_none()
+    let report = SyncReport {}
+    // An unreadable sidecar is a profile that went unrefreshed; name it rather than drop it.
+    for name in sourced.unreadable {
+        report.failed.push(SyncFailure { name: name.clone(), error: "could not read the recorded source URL" })
+    }
+    for name in sourced.names {
+        if active == .Some(name.clone()) { continue }
+        let src = try singswitch.source.read(dir, name)
+        match move src {
+            .Err(_) => report.failed.push(SyncFailure { name: name.clone(), error: "could not read the recorded source URL" })
+            .Ok(.None) => report.failed.push(SyncFailure { name: name.clone(), error: "missing source URL" })
+            .Ok(.Some(url)) => {
+                // An inactive profile is never activated, so either outcome is a success.
+                let r = try c.refresh_locked(name, url)
+                match move r {
+                    .Ok(_) => report.synced.push(name.clone())
+                    .Err(e) => report.failed.push(SyncFailure { name: name.clone(), error: e.message.clone() })
+                }
+            }
+        }
+    }
+    let .Some(active_name) = active else { return report }
+    if !sourced.names.contains(active_name) { return report }
+    let path = singswitch.profile.path_for(dir, active_name)
+    let old_bytes: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    let src = try singswitch.source.read(dir, active_name)
+    let url = match move src {
+        .Ok(.Some(u)) => u
+        .Ok(.None) => return report
+        .Err(e) => {
+            report.failed.push(SyncFailure { name: active_name.clone(), error: "could not read the recorded source URL: ${e.message}" })
+            return report
+        }
+    }
+    let r = try c.refresh_locked(active_name, url)
+    match move r {
+        .Err(e) => report.failed.push(SyncFailure { name: active_name.clone(), error: e.message.clone() })
+        .Ok(.Unchanged) => report.synced.push(active_name.clone())
+        .Ok(.Changed) => {
+            if probe_running() {
+                let activated = try c.activate_locked(active_name, { _p => })
+                if move activated is .Err(e) {
+                    let detail = e.message.clone()
+                    if old_bytes is .Some(old) {
+                        let failures = restore_previous_profile(path, old.view_of(), true)
+                        if !failures.is_empty() { detail = "$detail; reverting also failed (${std.text.join(failures, "; ")})" }
+                    }
+                    report.failed.push(SyncFailure { name: active_name.clone(), error: detail })
+                    return report
+                }
+            }
+            report.synced.push(active_name.clone())
+        }
+    }
+    report
+}
+
+/// Fetches `url` and writes it over `name` only when the bytes differ. Comparing before
+/// writing matters: an atomic write replaces the inode, so an identical body would still bump
+/// the mtime, wake the profile watcher, and look like a change.
+priv fn Controller.refresh_locked(c: Controller, name: str, url: str) -> Refresh needs { singswitch.SingBox, Remote, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let dir = c.layout.profiles_dir
+    let path = singswitch.profile.path_for(dir, name)
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+        fail singswitch.Error.general("profile ${singswitch.fmt.debug_str(name)} is gone; its source URL is orphaned")
+            .with_hint("fetch it again with: singswitch pull $name $url")
+    }
+    let body = Remote.fetch(url)?
+    singswitch.remote.validate_remote_body(body.view_of())?
+    // Vanished between the exists check and here: recreate it.
+    let existing: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { kind, path: p } => {
+        if !(kind is .NotFound) { fail singswitch.Error.store(std.sys.IoError { kind, path: p }, dir, "read") }
+        .None
+    } }
+    if !body_differs(existing, body.view_of()) { return .Unchanged }
+    singswitch.activate.write_file_atomic(path, body.view_of(), 0o644u32)?
+    .Changed
+}
+
+/// Deletes `name`. An active profile the daemon is running is refused unless `force`, which
+/// stops sing-box first so it never runs against a missing file. Returns whether it was active.
+pub fn Controller.delete_profile(c: Controller, name: str, force: bool) -> bool needs { singswitch.service.Daemon, Trace, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    singswitch.profile.validate_name(name)?
+    let dir = c.layout.profiles_dir
+    let profiles = singswitch.profile.list(dir)?
+    let _ = singswitch.profile.find(profiles.view_of(), name)?
+    let (is_active, running) = c.active_and_running(name)
+    if is_active && running && !force {
+        fail singswitch.Error.general("$name is in use by the running service")
+            .with_hint("stop sing-box first with: singswitch off")
+            .with_hint("or delete it anyway with: singswitch rm $name --force")
+    }
+    if is_active && running {
+        Trace.debug("stopping sing-box before deleting active profile")
+        singswitch.service.Daemon.stop()?
+    }
+    std.sys.Fs.remove(singswitch.profile.path_for(dir, name)) catch { e => fail singswitch.Error.store(e, dir, "delete") }
+    singswitch.source.remove(dir, name)?
+    // Clear the link too, or it keeps naming a deleted profile and the UI shows a phantom. The
+    // profile is already gone, so a failed clear is reported, not swallowed.
+    if is_active {
+        singswitch.activate.clear(c.layout) catch { e => {
+            fail singswitch.Error.general("deleted $name but could not clear its active marker: ${e.message}")
+                .with_hint("point the service elsewhere with: singswitch use <other-profile>")
+        } }
+    }
+    is_active
+}
+
+/// Validates the profile `name`, or the active one when `.None`. Returns the checked name.
+pub fn Controller.check_profile(c: Controller, name: Option<str>) -> str needs { singswitch.SingBox, std.sys.Fs } fails { singswitch.Error } {
+    let target_name = match name {
+        .Some(n) => n.clone()
+        .None => {
+            let .Some(a) = singswitch.profile.active_name(c.layout)? else {
+                fail singswitch.Error.general("no profile is active, so there is nothing to check")
+                    .with_hint("name one explicitly: singswitch check <name>")
+                    .with_hint("or activate one first: singswitch use <name>")
+            }
+            a
+        }
+    }
+    singswitch.profile.validate_name(target_name)?
+    let profiles = singswitch.profile.list(c.layout.profiles_dir)?
+    let target = singswitch.profile.find(profiles.view_of(), target_name)?
+    if !target.missing.is_empty() {
+        fail singswitch.Error.profile_incomplete(target.name, singswitch.readiness.labels(target.missing.view_of()))
+    }
+    singswitch.SingBox.check(target.path)?
+    target.name
+}
+
+/// Validates unsaved editor contents strictly: JSON syntax, required fields, then `sing-box
+/// check` on a private copy.
+pub fn check_json_content(label: str, content: str) needs { singswitch.SingBox, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let tree = std.json.Value.parse(content) catch { e => fail singswitch.Error.validation("invalid JSON syntax: ${e.format_in(std.bytes.of_str(content))}") }
+    let missing = singswitch.form.Model.from_value(tree).missing()
+    if !missing.is_empty() { fail singswitch.Error.profile_incomplete(label, singswitch.readiness.labels(missing.view_of())) }
+    singswitch.check_temp_bytes("singswitch-live-check-", std.bytes.of_str(content))?
+}
+
+/// Creates `name` from a share link (validated with sing-box first). Returns the new path.
+pub fn Controller.import_link(c: Controller, name: str, link: str) -> str needs { singswitch.SingBox, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    singswitch.link.import(c.layout.profiles_dir, name, link)?
+}
+
+// ---------------------------------------------------------------------------
+// Probes and Clash groups
+// ---------------------------------------------------------------------------
+
+/// What a probe measures: a document and the tag of its main outbound.
+@derive(Eq, Show)
+pub struct ProbeTarget {
+    pub content: str
+    pub outbound: str
+}
+
+/// The probe target for `content` (the saved file or an unsaved document) labelled `name`.
+pub fn probe_target(name: str, content: str) -> ProbeTarget fails { singswitch.Error } {
+    let m = singswitch.form.Model.from_json_str(content) catch { e => fail singswitch.Error.validation("$name is not a valid config: ${e.message}") }
+    if !m.has_managed_outbound { fail singswitch.Error.validation("$name has no outbound to test") }
+    ProbeTarget { content: content.clone(), outbound: m.outbound_tag.clone() }
+}
+
+/// The active profile's selector and URL-test groups, with live selections when possible.
+@derive(Eq, Show)
+pub struct Groups {
+    pub profile: Option<str>
+    pub running: bool
+    /// Whether `groups` carry the daemon's live selections.
+    pub live: bool
+    /// Why live state is missing, for people.
+    pub error: Option<str>
+    pub groups: Vec<singswitch.clash.GroupInfo>
+}
+
+/// Reads the declared groups from the active config and merges the Clash API's live state when
+/// the daemon runs and the profile opted in. The API is asked only in that case, so a profile
+/// without it costs no connection attempt.
+pub fn Controller.groups(c: Controller) -> Groups needs { singswitch.service.Daemon, Trace, std.sys.Fs, std.sys.Process } {
+    let profile = c.active_or_none()
+    let running = probe_running()
+    let config = try singswitch.clash.read_config(c.layout.active_config_path)
+    let declared: Vec<singswitch.clash.GroupInfo> = []
+    let endpoint: Option<singswitch.clash.Endpoint> = .None
+    if config is .Ok(v) {
+        declared = singswitch.clash.find_groups(v)
+        endpoint = singswitch.clash.Endpoint.from_config(v)
+    }
+    let out = Groups { profile: profile.clone(), running, live: false, error: .None, groups: [] }
+    if profile.is_none() {
+        out.error = .Some("no profile is active")
+        out.groups = declared
+        return out
+    }
+    let .Some(ep) = endpoint else {
+        out.error = .Some("live selections unavailable: the profile does not enable experimental.clash_api")
+        out.groups = declared
+        return out
+    }
+    if !running {
+        out.error = .Some("live selections unavailable: sing-box is not running")
+        out.groups = declared
+        return out
+    }
+    let fetched = try singswitch.clash.fetch_groups(ep.controller, ep.secret)
+    match move fetched {
+        .Ok(live) => {
+            out.groups = singswitch.clash.merge_live(declared, live.view_of())
+            out.live = true
+        }
+        .Err(e) => {
+            out.error = .Some(describe_clash_error(e))
+            out.groups = declared
+        }
+    }
+    out
+}
+
+/// A Clash API failure in one line. A refused connection is the common case (sing-box is
+/// restarting) and gets a plain sentence; anything else keeps its first hint, shortened.
+pub fn describe_clash_error(e: singswitch.Error) -> str {
+    if std.text.ascii_lower_str(e.message).contains("connection refused") {
+        return "live selections unavailable: the controller is not answering"
+    }
+    let hint = e.hints.get_cloned(0) ?? ""
+    if std.text.char_count(hint) > 77 {
+        let cut = for i in 0..hint.len() { if hint.is_char_boundary(i) && std.text.char_count(hint[0..i]) == 77 { break i } } else { hint.len() }
+        hint = "${hint[0..cut]}…"
+    }
+    "${e.message} — $hint"
+}
+
+/// Points the selector `group` at `member` through the active config's Clash API.
+pub fn Controller.select(c: Controller, group: str, member: str) needs { std.sys.Fs, std.sys.Process } fails { singswitch.Error } {
+    let config = singswitch.clash.read_config(c.layout.active_config_path)?
+    let .Some(ep) = singswitch.clash.Endpoint.from_config(config) else {
+        fail singswitch.Error.general("the active profile does not enable the Clash API, so its groups cannot be switched")
+            .with_hint("add experimental.clash_api.external_controller to the profile, then: singswitch use <name>")
+    }
+    singswitch.clash.select_group_member(ep.controller, ep.secret, group, member)?
+}
+
+// ---------------------------------------------------------------------------
+// sing-box updates
+// ---------------------------------------------------------------------------
+
+/// The installed sing-box version and the newer stable release, if any.
+@derive(Eq, Show)
+pub struct UpdateCheck {
+    pub current: str
+    pub update: Option<singswitch.update.BinaryUpdate>
+}
+
+pub fn check_update() -> UpdateCheck needs { singswitch.SingBox, std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let current = singswitch.SingBox.version()?
+    let update = singswitch.update.check_latest(current)?
+    UpdateCheck { current, update }
+}
+
+/// Downloads, verifies, and stages `u`, re-verifies the archive right before the administrator
+/// prompt (closing the gap between a user-owned download and a root-owned install), and installs
+/// it. The root script boots the daemon out and back in when it was running, and puts the old
+/// binary back if any step fails. Returns whether the daemon was restarted.
+pub fn Controller.install_update(c: Controller, u: singswitch.update.BinaryUpdate) -> bool needs { singswitch.service.Daemon, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { singswitch.Error } {
+    let lock = c.lock()?
+    defer lock.release()
+    let staged = singswitch.update.stage(u)?
+    defer { let _ = staged.remove() }
+    singswitch.update.verify_archive(staged.archive, u.sha256)?
+    let was_running = probe_running()
+    singswitch.elevation.install_singbox(c.layout, staged.executable, was_running)?
+    was_running
+}
+
+/// Best-effort unlink, reporting whether it worked.
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
