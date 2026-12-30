@@ -1,0 +1,91 @@
+# Architecture
+
+SingSwitch guards a sing-box profile switch on macOS. It validates the profile, swaps the
+active config atomically, restarts the launchd daemon through four scoped sudo rules, and rolls
+back to the previous profile if the daemon dies inside the health window. Everything else
+(editor, logs, probes, remote profiles, updates, tray) is built around that switch.
+
+The system layout is the one the Rust SingSwitch installs, so the two are interchangeable on one
+machine: daemon label `app.lexiflix.singswitch-daemon`, profiles in
+`/usr/local/etc/sing-box/profiles`, active config symlink `/usr/local/etc/sing-box/config.json`,
+logs in `/var/log/sing-box`, managed binary `/usr/local/libexec/singswitch/sing-box`.
+
+## Packages
+
+| Path | Package | Namespace | Role |
+| --- | --- | --- | --- |
+| `pkg/singswitch` | `singswitch` | `singswitch`, `singswitch.*` | Headless core |
+| `pkg/singswitch/mac` | `singswitch.mac` | `singswitch.mac` | AppKit glue: tray, Dock, login item |
+| `apps/singswitch` | `singswitch-cli` | `singswitch_cli` | CLI, also the app's worker |
+| `apps/singswitch-app` | `singswitch-app` | `singswitch_app` | GUI and tray |
+
+Dependency direction: `singswitch-cli -> singswitch`, `singswitch-app -> singswitch, singswitch.mac, ui`.
+The core never imports UI or AppKit.
+
+## Process model
+
+The app's main thread runs `ui.app.Runner`, which pumps AppKit. It never blocks.
+
+- **Jobs.** Anything that runs a process or touches the network is a job: the app spawns the
+  bundled CLI (`Contents/MacOS/singswitch --json <command>`) with `std.sys.spawn_io`, keeps the
+  linear `IoChild` in `jobs.blood` outside the UI state, and polls it from the main loop while
+  any job is live (a 30 ms `Shell.every` timer keeps the loop awake only then). When a job
+  exits, its JSON document becomes a `Msg` delivered with `Runner.send`. Streaming jobs (latency
+  probes, `logs --follow`) emit JSON Lines and deliver one message per line.
+- **Why the CLI.** One implementation of every operation, one JSON contract
+  (`docs/cli-json.md`) that both scripts and the app read, crash isolation, and no shared
+  mutable state across threads. The CLI's exit code and JSON error body carry the same
+  `singswitch.Error` the app shows.
+- **Inline work.** Reading and parsing profile files, the form model, readiness, and log-tail
+  reads happen inline: they are bounded local reads.
+- **Tray.** `singswitch.mac` owns an `NSStatusItem` and its `NSMenu`. The app pushes a menu
+  model and a visual state; the native side owns drawing and animation (a Core Animation
+  keyframe track, so a busy main thread cannot stutter it). Clicks land in a native queue and a
+  self-pipe whose read end the app registers with `Shell.fd`, so a click wakes the loop
+  without polling.
+
+## Core modules (`pkg/singswitch`)
+
+| File | Namespace | Port of | Contents |
+| --- | --- | --- | --- |
+| `error.blood` | `singswitch` | `error.rs` | `Error`, `ExitCode`, `Kind`, text helpers |
+| `layout.blood` | `singswitch` | `layout.rs` | `Layout`, binary resolution |
+| `json.blood` | `singswitch.json` | (serde_json use) | order-preserving `Value` edits |
+| `singbox.blood` | `singswitch` | `checker.rs` (trait) | `SingBox` service, `TempFile`, `check_temp_bytes` |
+| `check.blood` | `singswitch.check` | `checker.rs` | `SingBox.Exec`, latency and speed probes |
+| `exec.blood` | `singswitch.exec` | `runner.rs` | bounded process runs, sudo wrapper |
+| `service.blood` | `singswitch.service` | `service/*.rs` | `RunState`, `Health`, `Daemon` service, launchd layer |
+| `sudoers.blood` | `singswitch.sudoers` | `sudoers.rs` | the four rules, one table |
+| `lock.blood` | `singswitch.lock` | `lock.rs` | store lock |
+| `logs.blood` | `singswitch.logs` | `logs.rs` | classify, tail, follow with rotation detection |
+| `net.blood` | `singswitch.net` | `net.rs` + `ureq` | HTTP through `/usr/bin/curl` |
+| `ip.blood` | `singswitch.ip` | `ip.rs` | public IP lookup |
+| `update.blood` | `singswitch.update` | `updater.rs` | release lookup, SHA-256 verify, extract, install |
+| `elevation.blood` | `singswitch.elevation` | `elevation.rs` | administrator prompt via `osascript` |
+| `notify.blood` | `singswitch.notify` | `notify.rs` | CLI-side notifications |
+| `remote.blood` | `singswitch.remote` | `remote.rs` | remote profile fetch and validate |
+| `clash.blood` | `singswitch.clash` | `clash_groups.rs` | selector groups over the Clash API |
+| `readiness.blood` | `singswitch.readiness` | `readiness.rs` | which required fields are empty |
+| `form.blood` | `singswitch.form` | `form_model.rs` | guided-editor model over the JSON |
+| `profile.blood` | `singswitch.profile` | `profile.rs` | names, store listing, active profile |
+| `source.blood` | `singswitch.source` | `source.rs` | remote-source sidecars |
+| `activate.blood` | `singswitch.activate` | `activator.rs` | atomic symlink swap and rollback |
+| `link.blood` | `singswitch.link` | `profile_link.rs` | share-link import |
+| `doctor.blood` | `singswitch.doctor` | `doctor.rs` | installation diagnostics |
+| `controller.blood` | `singswitch.controller` | `controller.rs` | the operations the CLI exposes |
+
+Windows support (`winsw.rs`, `win_rpc.rs`, the named-pipe agent) is not ported. Blood's
+Windows UI is experimental and has no tray; this port is macOS only.
+
+## Security choices that differ from the Rust app
+
+- **TLS and hashing use the OS.** Blood's TLS and crypto are pre-alpha and unaudited, so
+  `singswitch.net` runs `/usr/bin/curl` (system trust store, which also honours corporate CAs)
+  and `singswitch.update` verifies with `/usr/bin/shasum -a 256`. Both are fixed absolute paths.
+- Everything else in `SECURITY.md` carries over unchanged.
+
+## Testing
+
+`blood test` runs everything. Core tests provide `std.sys.MemFs` or a `TempDir`, plus fake
+layers for `SingBox` and `Daemon`, and assert on the public functions. App tests drive `draw`
+and `update` headlessly with `ui.FakeShell`. `make snap` renders the main screens to PNG.

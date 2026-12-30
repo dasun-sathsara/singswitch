@@ -1,0 +1,35 @@
+namespace singswitch
+
+test "rooted layout keeps every mutable path under the root" {
+    let l = Layout.rooted("/tmp/ss")
+    assert l.profiles_dir == "/tmp/ss/profiles"
+    assert l.active_config_path == "/tmp/ss/config.json"
+    assert l.lock_path() == "/tmp/ss/profiles/.singswitch.lock"
+    assert l.profile_path("home") == "/tmp/ss/profiles/home.json"
+    assert l.url_path("home") == "/tmp/ss/profiles/home.url"
+    assert l.launchd_target == "system/app.lexiflix.singswitch-daemon"
+}
+
+test "darwin layout names fixed privileged paths" {
+    provide { std.sys.Host } {
+        let l = Layout.darwin()
+        assert l.ctl_bin == "/bin/launchctl" || l.ctl_bin == "/usr/bin/launchctl"
+        assert l.plist_path == "/Library/LaunchDaemons/app.lexiflix.singswitch-daemon.plist"
+        assert l.managed_singbox_bin == "/usr/local/libexec/singswitch/sing-box"
+    }
+}
+
+test "privileged_binary never falls back to PATH" {
+    provide { std.sys.Host } {
+        assert privileged_binary(["/nonexistent/launchctl"], "/bin/launchctl") == "/bin/launchctl"
+        assert privileged_binary(["/bin/sh"], "/x") == "/bin/sh"
+    }
+}
+
+test "an explicit empty override disables sing-box" {
+    provide { std.sys.Host } {
+        assert resolve_singbox_binary(Layout.rooted("/nonexistent"), .Some(""), .None).is_none()
+        assert resolve_singbox_binary(Layout.rooted("/nonexistent"), .Some("/nonexistent/sing-box"), .None).is_none()
+        assert resolve_singbox_binary(Layout.rooted("/nonexistent"), .Some("/bin/sh"), .None) == .Some("/bin/sh")
+    }
+}

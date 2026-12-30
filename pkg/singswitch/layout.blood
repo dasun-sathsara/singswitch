@@ -1,0 +1,120 @@
+/// Host paths, the launchd service identity, and the privileged binaries SingSwitch names.
+///
+/// Building a `Layout` never touches the filesystem, so tests point one at a temporary
+/// directory with `Layout.rooted`.
+namespace singswitch
+
+/// The launchd label of the sing-box daemon the installer registers.
+pub const DAEMON_LABEL: str = "app.lexiflix.singswitch-daemon"
+
+@derive(Eq, Show)
+pub struct Layout {
+    /// launchd service target, `system/<label>`.
+    pub launchd_target: str
+    /// LaunchDaemon plist the installer writes.
+    pub plist_path: str
+    /// Directory holding `*.json` profiles and `.url` remote sidecars.
+    pub profiles_dir: str
+    /// The file sing-box reads: a symlink into `profiles_dir`.
+    pub active_config_path: str
+    pub error_log_path: str
+    pub access_log_path: str
+    /// `launchctl`, named inside NOPASSWD sudo rules. A fixed absolute path, never looked up on
+    /// `PATH`: a user-writable directory must not nominate the binary root runs.
+    pub ctl_bin: str
+    /// The root-owned sing-box copy the daemon executes.
+    pub managed_singbox_bin: str
+}
+
+/// The installed macOS layout under `/usr/local/etc/sing-box`.
+pub fn Layout.darwin() -> Layout needs { std.sys.Fs } {
+    Layout {
+        launchd_target: "system/$DAEMON_LABEL"
+        plist_path: "/Library/LaunchDaemons/$DAEMON_LABEL.plist"
+        profiles_dir: "/usr/local/etc/sing-box/profiles"
+        active_config_path: "/usr/local/etc/sing-box/config.json"
+        error_log_path: "/var/log/sing-box/error.log"
+        access_log_path: "/var/log/sing-box/access.log"
+        ctl_bin: privileged_binary(["/bin/launchctl", "/usr/bin/launchctl"], "/bin/launchctl")
+        managed_singbox_bin: "/usr/local/libexec/singswitch/sing-box"
+    }
+}
+
+/// A layout with every mutable path under `root`, for tests and `SINGSWITCH_ROOT` sandboxes.
+pub fn Layout.rooted(root: str) -> Layout {
+    Layout {
+        launchd_target: "system/$DAEMON_LABEL"
+        plist_path: std.path.join(root, "$DAEMON_LABEL.plist")
+        profiles_dir: std.path.join(root, "profiles")
+        active_config_path: std.path.join(root, "config.json")
+        error_log_path: std.path.join(root, "logs/error.log")
+        access_log_path: std.path.join(root, "logs/access.log")
+        ctl_bin: "/bin/launchctl"
+        managed_singbox_bin: std.path.join(root, "bin/sing-box")
+    }
+}
+
+/// The layout for this process: `SINGSWITCH_ROOT` when set (development sandboxes), else the
+/// installed one.
+pub fn Layout.detect() -> Layout needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("SINGSWITCH_ROOT") is .Some(root) { Layout.rooted(root) } else { Layout.darwin() }
+}
+
+/// The advisory lock shared by the CLI and the app.
+pub fn Layout.lock_path(l: Layout) -> str { std.path.join(l.profiles_dir, ".singswitch.lock") }
+
+/// The profile file for `name` (not validated here; see `singswitch.profile.validate_name`).
+pub fn Layout.profile_path(l: Layout, name: str) -> str { std.path.join(l.profiles_dir, "$name.json") }
+
+/// The remote-source sidecar for `name`.
+pub fn Layout.url_path(l: Layout, name: str) -> str { std.path.join(l.profiles_dir, "$name.url") }
+
+/// The first candidate that is an executable regular file, else `default`. Never consults
+/// `PATH`: the result runs as root.
+pub fn privileged_binary(candidates: [str], default: str) -> str needs { std.sys.Fs } {
+    for c in candidates {
+        if is_executable_file(c) { return c.clone() }
+    }
+    default.clone()
+}
+
+/// Whether `path` is a regular file (following links) with any execute bit set.
+pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File && (st.mode.to_u64() & 0o111) != 0
+}
+
+/// Looks `name` up on `PATH`.
+pub fn find_in_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = std.sys.Env.var_non_empty("PATH") else { return .None }
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let candidate = std.path.join(dir, name)
+        if is_executable_file(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+/// Finds the sing-box used for validation and probes, in trust order: an explicit override,
+/// `SINGSWITCH_SINGBOX_BIN`, the managed root-owned copy the daemon runs, the copy inside the
+/// app bundle next to `exe_dir`, `PATH`, then the usual Homebrew and MacPorts prefixes.
+pub fn resolve_singbox_binary(l: Layout, override_bin: Option<str>, exe_dir: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if override_bin is .Some(bin) {
+        if bin.is_empty() { return .None }
+        if bin.contains("/") { return if is_executable_file(bin) { .Some(bin.clone()) } else { .None } }
+        return find_in_path(bin)
+    }
+    if std.sys.Env.var_non_empty("SINGSWITCH_SINGBOX_BIN") is .Some(env_bin) {
+        if is_executable_file(env_bin) { return .Some(env_bin) }
+    }
+    if is_executable_file(l.managed_singbox_bin) { return .Some(l.managed_singbox_bin.clone()) }
+    if exe_dir is .Some(dir) {
+        let bundled = std.path.normalize(std.path.join(dir, "../Resources/sing-box/sing-box"))
+        if is_executable_file(bundled) { return .Some(bundled) }
+    }
+    if find_in_path("sing-box") is .Some(found) { return .Some(found) }
+    for c in ["/opt/homebrew/bin/sing-box", "/usr/local/bin/sing-box", "/opt/local/bin/sing-box"] {
+        if is_executable_file(c) { return .Some(c.clone()) }
+    }
+    .None
+}

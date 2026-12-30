@@ -1,0 +1,180 @@
+/// Order-preserving edits on `std.json.Value`, shared by every module that rewrites a profile.
+///
+/// `std.json.Value.Object` keeps keys in document order and numbers as their original text, so
+/// a one-field edit rewrites one field. Keep it that way: never round-trip a profile through a
+/// typed struct, which drops unknown keys.
+namespace singswitch.json
+
+/// Parses `text`, failing with a validation error that names the position.
+pub fn parse(text: str) -> std.json.Value fails { singswitch.Error } {
+    std.json.Value.parse(text) catch { e => fail singswitch.Error.validation("the config is not valid JSON: ${e}") }
+}
+
+/// Parses raw bytes (validated as UTF-8 first).
+pub fn parse_bytes(bytes: [u8]) -> std.json.Value fails { singswitch.Error } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail singswitch.Error.validation("the config is not valid UTF-8") }
+    parse(text)?
+}
+
+/// Two-space indented JSON with a trailing newline: the shape profiles are saved in.
+pub fn pretty(v: std.json.Value) -> str {
+    let out = std.json.format_pretty(v.encode()) catch { std.json.Bad { .. } => v.encode() }
+    out.push("\n")
+    out
+}
+
+/// Compact JSON.
+pub fn compact(v: std.json.Value) -> str { v.encode() }
+
+/// A borrowed member of an object, or `.None` for a missing key or a non-object.
+pub fn field(v: std.json.Value, key: str) -> Option<view std.json.Value> { v.get_view(key) }
+
+/// The string member `key`, or `.None` when missing or not a string.
+pub fn str_field(v: std.json.Value, key: str) -> Option<str> {
+    if field(v, key) is .Some(f) {
+        if f is .Str { value } { return .Some(value.clone()) }
+    }
+    .None
+}
+
+/// The boolean member `key`, or `.None`.
+pub fn bool_field(v: std.json.Value, key: str) -> Option<bool> {
+    if field(v, key) is .Some(f) {
+        if f is .Bool { value } { return .Some(value) }
+    }
+    .None
+}
+
+/// The non-negative integer member `key`, or `.None` (also for fractions and negatives).
+pub fn u64_field(v: std.json.Value, key: str) -> Option<u64> {
+    if field(v, key) is .Some(f) { return f.as_u64() }
+    .None
+}
+
+/// Whether `v` is an object holding `key`.
+pub fn has(v: std.json.Value, key: str) -> bool { field(v, key).is_some() }
+
+/// Object keys in document order (empty for a non-object).
+pub fn keys(v: std.json.Value) -> Vec<str> {
+    match v {
+        .Object { keys, .. } => [k.clone() for k in keys.view_of()]
+        _ => []
+    }
+}
+
+/// List items (empty for a non-list).
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    match v {
+        .List { items } => [x.clone() for x in items.view_of()]
+        _ => []
+    }
+}
+
+pub fn str_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn bool_value(b: bool) -> std.json.Value { .Bool { value: b } }
+pub fn u64_value(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+pub fn empty_object() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+pub fn list_value(move xs: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in move xs { b.push(move x) }
+    .List { items: b }
+}
+
+/// Sets `key` in place, keeping its position, or appends it. Returns `false` for a non-object.
+pub fn set(mut v: std.json.Value, key: str, move val: std.json.Value) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .Object { keys, values } => {
+            let at: Option<u64> = .None
+            for i in 0..keys.len() { if keys[i] == key { at = .Some(i); break } }
+            if at is .Some(i) {
+                values[i] = move val
+            } else {
+                keys.push(key.clone())
+                values.push(move val)
+            }
+            v = .Object { keys, values }
+            true
+        }
+        other => { v = move other; false }
+    }
+}
+
+/// Removes `key`, keeping the order of the rest. Returns whether it was there.
+pub fn remove(mut v: std.json.Value, key: str) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .Object { keys, values } => {
+            let nk = std.buf.new<str>()
+            let nv = std.buf.new<std.json.Value>()
+            let hit = false
+            for i in 0..keys.len() {
+                if keys[i] == key { hit = true } else {
+                    nk.push(keys[i].clone())
+                    nv.push(values[i].clone())
+                }
+            }
+            v = .Object { keys: nk, values: nv }
+            hit
+        }
+        other => { v = move other; false }
+    }
+}
+
+/// Runs `f` on the member `key` in place. Returns `false` when there is no such member.
+pub fn with_field(mut v: std.json.Value, key: str, f: (mut std.json.Value) -> ()) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .Object { keys, values } => {
+            let hit = for i in 0..keys.len() {
+                if keys[i] == key {
+                    f(mut values[i])
+                    break true
+                }
+            } else { false }
+            v = .Object { keys, values }
+            hit
+        }
+        other => { v = move other; false }
+    }
+}
+
+/// Runs `f` on every item of a list in place. Returns `false` for a non-list.
+pub fn for_each_item(mut v: std.json.Value, f: (mut std.json.Value) -> ()) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .List { items } => {
+            for i in 0..items.len() { f(mut items[i]) }
+            v = .List { items }
+            true
+        }
+        other => { v = move other; false }
+    }
+}
+
+/// Runs `f` on the item at `index` of a list in place. Returns `false` when out of range.
+pub fn with_item(mut v: std.json.Value, index: u64, f: (mut std.json.Value) -> ()) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .List { items } => {
+            let hit = index < items.len()
+            if hit { f(mut items[index]) }
+            v = .List { items }
+            hit
+        }
+        other => { v = move other; false }
+    }
+}
+
+/// Appends to a list. Returns `false` for a non-list.
+pub fn push_item(mut v: std.json.Value, move item: std.json.Value) -> bool {
+    let taken = std.mem.replace(mut v, std.json.Value.Null)
+    match move taken {
+        .List { items } => {
+            items.push(move item)
+            v = .List { items }
+            true
+        }
+        other => { v = move other; false }
+    }
+}

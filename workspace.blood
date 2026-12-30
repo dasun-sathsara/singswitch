@@ -1,0 +1,8 @@
+/// SingSwitch: guarded sing-box profile switching for macOS.
+///
+/// `pkg/singswitch` is the headless core, `pkg/singswitch/mac` the AppKit glue (menu-bar tray,
+/// Dock policy, login item), `apps/singswitch` the CLI and `apps/singswitch-app` the GUI.
+Workspace {
+    members: ["pkg/**", "apps/*"]
+    toolchain: "0.0.28"
+}

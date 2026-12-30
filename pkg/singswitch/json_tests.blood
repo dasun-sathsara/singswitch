@@ -1,0 +1,43 @@
+namespace singswitch.json
+
+test "one-field edits keep key order and number text" {
+    let v = parse("{\"log\":{\"level\":\"info\",\"output\":\"x\"},\"n\":1.50,\"z\":true}")?
+    let hit = with_field(mut v, "log") { mut l =>
+        let _ = remove(mut l, "output")
+        let _ = set(mut l, "level", str_value("warn"))
+    }
+    assert hit
+    assert compact(v) == "{\"log\":{\"level\":\"warn\"},\"n\":1.50,\"z\":true}"
+}
+
+test "set appends a missing key and refuses a non-object" {
+    let v = parse("{\"a\":1}")?
+    assert set(mut v, "b", u64_value(2))
+    assert compact(v) == "{\"a\":1,\"b\":2}"
+    let n = parse("3")?
+    assert !set(mut n, "a", u64_value(1))
+}
+
+test "pretty matches the saved profile shape" {
+    let v = parse("{\"a\":[],\"b\":{},\"c\":[1,2]}")?
+    assert pretty(v) == "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    2\n  ]\n}\n"
+}
+
+test "typed accessors" {
+    let v = parse("{\"s\":\"x\",\"b\":false,\"n\":8080,\"f\":1.5,\"neg\":-1}")?
+    assert str_field(v, "s") == .Some("x")
+    assert bool_field(v, "b") == .Some(false)
+    assert u64_field(v, "n") == .Some(8080)
+    assert u64_field(v, "f").is_none()
+    assert u64_field(v, "neg").is_none()
+    assert str_field(v, "missing").is_none()
+    assert keys(v) == ["s", "b", "n", "f", "neg"]
+}
+
+test "list edits" {
+    let v = parse("[{\"t\":1},{\"t\":2}]")?
+    assert with_item(mut v, 1) { mut x => let _ = set(mut x, "t", u64_value(9)) }
+    assert !with_item(mut v, 5) { mut _x => {} }
+    assert push_item(mut v, empty_object())
+    assert compact(v) == "[{\"t\":1},{\"t\":9},{}]"
+}

@@ -1,0 +1,230 @@
+/// One user-facing failure type for the whole core.
+///
+/// Every failure carries an exit code a script can branch on, a plain message, and hints that
+/// name the next step. The CLI prints them; the app shows them in its notice strip. Extend `Kind`
+/// when a caller must tell one failure from another; don't add new error types.
+namespace singswitch
+
+/// Process exit codes, fixed by `docs/cli-json.md`.
+@derive(Copy, Eq, Show)
+pub enum ExitCode {
+    /// Success, including a cancelled interactive prompt.
+    Ok
+    /// Usage, missing profile, I/O, or network trouble.
+    General
+    /// Required fields are empty or `sing-box check` rejected the profile.
+    Validation
+    /// The daemon would not start, stop, or stay running.
+    Service
+    /// The scoped sudo rule is missing or the elevation prompt was declined.
+    Permission
+}
+
+pub fn ExitCode.as_u8(c: ExitCode) -> u8 {
+    match c {
+        .Ok => 0u8
+        .General => 1u8
+        .Validation => 2u8
+        .Service => 3u8
+        .Permission => 4u8
+    }
+}
+
+/// Rebuilds a code from a child's exit status (the app runs the CLI as its worker).
+pub fn ExitCode.from_u8(n: u8) -> ExitCode {
+    if n == 0u8 { .Ok } else if n == 2u8 { .Validation } else if n == 3u8 { .Service } else if n == 4u8 { .Permission } else { .General }
+}
+
+/// Failures a caller handles differently from the rest.
+@derive(Eq, Show)
+pub enum Kind {
+    Other
+    SingBoxMissing
+    SudoNotConfigured { detail: str }
+    InvalidName { reason: str }
+    InvalidConfig { path: str, detail: str }
+    ProfileNotFound { name: str }
+    Busy
+}
+
+/// The core's failure value. Build one with the constructors below and grow it with `with_*`.
+@derive(Eq, Show)
+pub struct Error {
+    pub code: ExitCode
+    pub message: str
+    pub hints: Vec<str> = []
+    /// Lower-level detail (an OS error, a child's stderr), kept out of `message`.
+    pub cause: str = ""
+    pub kind: Kind = .Other
+}
+
+pub fn Error.new(code: ExitCode, message: str) -> Error { Error { code, message: message.clone() } }
+pub fn Error.general(message: str) -> Error { Error.new(.General, message) }
+pub fn Error.validation(message: str) -> Error { Error.new(.Validation, message) }
+pub fn Error.service(message: str) -> Error { Error.new(.Service, message) }
+pub fn Error.permission(message: str) -> Error { Error.new(.Permission, message) }
+
+pub fn Error.with_hint(move e: Error, hint: str) -> Error {
+    let out = move e
+    out.hints.push(hint.clone())
+    out
+}
+
+pub fn Error.with_cause(move e: Error, cause: str) -> Error {
+    Error { cause: cause.clone(), ..e }
+}
+
+pub fn Error.with_message(move e: Error, message: str) -> Error {
+    Error { message: message.clone(), ..e }
+}
+
+pub fn Error.with_kind(move e: Error, move kind: Kind) -> Error {
+    Error { kind, ..e }
+}
+
+pub fn Error.is_permission(e: Error) -> bool {
+    e.code == .Permission || e.kind is .SudoNotConfigured { .. }
+}
+
+pub fn Error.sing_box_missing() -> Error {
+    Error.general("sing-box is not installed, or could not be found")
+        .with_hint("reinstall singswitch so its bundled sing-box lands in the privileged location, or set SINGSWITCH_SINGBOX_BIN")
+        .with_kind(.SingBoxMissing)
+}
+
+pub fn Error.sudo_not_configured(detail: str) -> Error {
+    let trimmed = detail.trim()
+    let suffix = if trimmed.is_empty() { "" } else { ": ${first_line(trimmed)}" }
+    Error.permission("singswitch is not allowed to manage the sing-box service without a password")
+        .with_hint("repair the scoped sudo rules with: sudo bash scripts/install-macos.sh")
+        .with_hint("then confirm with: singswitch status")
+        .with_cause(detail)
+        .with_kind(.SudoNotConfigured { detail: suffix })
+}
+
+pub fn Error.invalid_name(reason: str) -> Error {
+    Error.general("invalid profile name: $reason")
+        .with_hint("use letters, digits, dot, dash, or underscore")
+        .with_kind(.InvalidName { reason: reason.clone() })
+}
+
+/// `sing-box check` rejected `path`. sing-box colours its stderr, so the escapes are stripped:
+/// they are noise in a terminal and corrupt the JSON that scripts read.
+pub fn Error.invalid_config(path: str, output: str) -> Error {
+    let cleaned = strip_ansi(output)
+    let detail = cleaned.trim()
+    let msg = if detail.is_empty() { "sing-box rejected $path" } else { "sing-box rejected $path:\n${indent(detail, "  ")}" }
+    Error.validation(msg)
+        .with_hint("fix the configuration, then run: singswitch check <name>")
+        .with_kind(.InvalidConfig { path: path.clone(), detail: detail.clone() })
+}
+
+/// The profile lacks fields its outbound type needs. An empty `missing` means the file never
+/// parsed, which is a different problem with a different fix.
+pub fn Error.profile_incomplete(name: str, missing_labels: Vec<str>) -> Error {
+    if missing_labels.is_empty() {
+        return Error.validation("$name is not a readable sing-box config")
+            .with_hint("validate it with: sing-box check -c <path>")
+    }
+    Error.validation("$name needs ${join_and(missing_labels)} before it can connect")
+}
+
+pub fn Error.profile_not_found(name: str, available: Vec<str>) -> Error {
+    let e = Error.general("there is no profile named \"$name\"").with_kind(.ProfileNotFound { name: name.clone() })
+    if !available.is_empty() {
+        e = e.with_hint("available profiles: ${join_and(available)}")
+    }
+    e.with_hint("create it with: singswitch add $name")
+}
+
+/// Maps an OS failure to an `Error` with a next step for the two kinds users can fix.
+pub fn Error.from_io(e: std.sys.IoError) -> Error {
+    let base = Error.general("$e").with_cause("$e")
+    match e.kind {
+        .NotFound => base.with_hint("check that the path is correct and the file exists")
+        .Denied | .NotPermitted => base.with_hint("check the file's permissions, or rerun from an account that can read it")
+        _ => base
+    }
+}
+
+/// An OS failure while touching the profile store, with ownership repair advice when it was a
+/// permission problem.
+pub fn Error.store(e: std.sys.IoError, profiles_dir: str, action: str) -> Error {
+    if e.kind is .Denied | .NotPermitted {
+        Error.permission("not allowed to $action profile data in $profiles_dir")
+            .with_hint("repair directory ownership with: sudo bash scripts/install-macos.sh")
+            .with_cause("$e")
+    } else {
+        Error.general("could not $action profile data in $profiles_dir: $e").with_cause("$e")
+    }
+}
+
+/// Joins as `a`, `a and b`, or `a, b and c`.
+pub fn join_and(items: Vec<str>) -> str {
+    let n = items.len()
+    if n == 0 { return "" }
+    if n == 1 { return items[0].clone() }
+    let out = ""
+    for i in 0..n - 1 {
+        if i > 0 { out.push(", ") }
+        out.push(items[i])
+    }
+    out.push(" and ")
+    out.push(items[n - 1])
+    out
+}
+
+/// The text before the first CR or LF.
+pub fn first_line(s: str) -> str {
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) != '\n' && s.byte(end) != '\r' { end += 1 }
+    s[0..end].clone()
+}
+
+/// Prefixes every line of `s` with `prefix`.
+pub fn indent(s: str, prefix: str) -> str {
+    let out = ""
+    let first = true
+    for line in s.lines() {
+        if !first { out.push("\n") }
+        first = false
+        out.push(prefix)
+        out.push(line)
+    }
+    out
+}
+
+/// Removes ANSI CSI and OSC escape sequences (sing-box colours its log and check output).
+pub fn strip_ansi(input: str) -> str {
+    let b = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let c = b[i]
+        if c != 0x1bu8 {
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        if i + 1 >= n { break }
+        let next = b[i + 1]
+        if next == '[' {
+            // CSI: parameters and intermediates, then one final byte in 0x40..=0x7e.
+            i += 2
+            while i < n && !(b[i] >= 0x40u8 && b[i] <= 0x7eu8) { i += 1 }
+            i += 1
+        } else if next == ']' {
+            // OSC: runs to BEL or ST (ESC \).
+            i += 2
+            while i < n {
+                if b[i] == 0x07u8 { i += 1; break }
+                if b[i] == 0x1bu8 && i + 1 < n && b[i + 1] == '\\' { i += 2; break }
+                i += 1
+            }
+        } else {
+            i += 2
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

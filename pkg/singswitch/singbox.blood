@@ -1,0 +1,73 @@
+/// The sing-box binary as a service: config validation and version reporting.
+///
+/// Code that validates a profile asks `needs { SingBox }`; `main` provides `SingBox.Exec`
+/// (the real binary) and tests provide a fake layer. Probes and the exec layer live in
+/// `check.blood`.
+namespace singswitch
+
+pub service SingBox {
+    /// Runs `sing-box check -c path`. A rejection fails `Error.invalid_config`.
+    fn check(path: str) fails { Error }
+    /// The binary's version string, e.g. `1.12.4`.
+    fn version() -> str fails { Error }
+}
+
+/// A private scratch file: its own `0700` directory under the system temp dir, so another
+/// local user can neither read the config nor swap the file between write and check.
+pub struct TempFile {
+    pub dir: str
+    pub path: str
+}
+
+/// Writes `bytes` to a fresh private file named `<prefix><n>.json`.
+pub fn TempFile.write(prefix: str, bytes: [u8]) -> TempFile needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let base = std.sys.temp_dir()
+    let (pid, nonce) = std.sys.Fs.temp_seed(prefix)
+    let attempt: u64 = 0
+    loop {
+        let dir = std.path.join(base, "$prefix$pid-${nonce + attempt}")
+        let made = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+        match made {
+            .Ok(_) => {
+                let path = std.path.join(dir, "config.json")
+                std.sys.Fs.write_atomic(path, bytes) catch { e => {
+                    let _ = TempFile.remove(TempFile { dir: dir.clone(), path: path.clone() })
+                    fail Error.general("could not write a temporary config: $e")
+                } }
+                return TempFile { dir, path }
+            }
+            .Err(e) => {
+                if e.kind is .Exists && attempt < 16 { attempt += 1; continue }
+                fail Error.general("could not create a temporary directory in $base: $e")
+            }
+        }
+    }
+}
+
+/// Removes the scratch directory and reports whether that worked. Callers treat it as best
+/// effort: a leftover file in the private temp dir is harmless.
+pub fn TempFile.remove(t: TempFile) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(t.dir) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Validates `bytes` through `SingBox.check` on a private temp copy. sing-box never sees the
+/// profile's own path: a profile can set `log.output`, so checking it in place could write into
+/// the user's files.
+pub fn check_temp_bytes(prefix: str, bytes: [u8]) needs { SingBox, std.sys.Fs, std.sys.Env } fails { Error } {
+    let t = TempFile.write(prefix, bytes)?
+    defer { let _ = t.remove() }
+    SingBox.check(t.path)?
+}
+
+/// Accepts every config and reports a fixed version. For tests.
+pub layer SingBox.Accept: SingBox {
+    fn check(_path: str) fails { Error } {}
+    fn version() -> str fails { Error } { "1.12.0" }
+}
+
+/// Rejects every config with a fixed complaint. For tests.
+pub layer SingBox.Reject: SingBox {
+    fn check(path: str) fails { Error } { fail Error.invalid_config(path, "decode config: rejected by test layer") }
+    fn version() -> str fails { Error } { "1.12.0" }
+}

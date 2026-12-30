@@ -1,0 +1,12 @@
+/// `singswitch`: the headless core. Profile storage and validation, guarded activation with
+/// rollback, launchd service control through scoped sudo rules, logs, latency probes, remote
+/// profiles and share links, and verified sing-box updates. No UI and no AppKit.
+Package {
+    name: "singswitch"
+    src: "."
+    caps: [.Fs, .Process, .Env, .Clock, .Random]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Random, .Stdio]
+    deps: [
+        Dep { name: "semver", source: .Blood, caps: [] }
+    ]
+}
