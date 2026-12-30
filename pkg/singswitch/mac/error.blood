@@ -1,0 +1,49 @@
+/// Failures from the AppKit shim.
+///
+/// `singswitch.mac` sits beside the core rather than on top of it, so it keeps its own small
+/// error type; the app maps it into `singswitch.Error` where it shows one.
+namespace singswitch.mac
+
+priv const SSW_OK: i32 = 0i32
+priv const SSW_ERR_UNSUPPORTED: i32 = -1i32
+priv const SSW_ERR_NOT_MAIN: i32 = -2i32
+priv const SSW_ERR_INVALID: i32 = -3i32
+priv const SSW_ERR_NOT_OPEN: i32 = -5i32
+priv const SSW_ERR_UNBUNDLED: i32 = -6i32
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Not macOS, or a macOS version without the API (SMAppService needs 13).
+    Unsupported
+    /// Called off the main thread; AppKit state is main-thread only.
+    NotMainThread
+    /// The tray call came before `Tray.open` or after `Tray.close`.
+    NotOpen
+    /// Launch at login needs the app to run from its `.app` bundle.
+    Unbundled
+    /// The shim rejected an argument (bad UTF-8, too long, malformed menu).
+    InvalidInput { message: str }
+    /// AppKit refused the request.
+    Failed { message: str }
+}
+
+/// Maps a shim status code (`SSW_ERR_*` in `native/ssw_mac.h`) to an `Error`.
+pub fn status_error(code: i32, what: str) -> Error {
+    if code == SSW_ERR_UNSUPPORTED {
+        .Unsupported
+    } else if code == SSW_ERR_NOT_MAIN {
+        .NotMainThread
+    } else if code == SSW_ERR_INVALID {
+        .InvalidInput { message: "$what: argument rejected by the macOS shim" }
+    } else if code == SSW_ERR_NOT_OPEN {
+        .NotOpen
+    } else if code == SSW_ERR_UNBUNDLED {
+        .Unbundled
+    } else {
+        .Failed { message: "$what failed (status $code)" }
+    }
+}
+
+priv fn check_status(code: i32, what: str) fails { Error } {
+    if code != SSW_OK { fail status_error(code, what) }
+}

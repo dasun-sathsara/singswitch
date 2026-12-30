@@ -1,0 +1,137 @@
+/// `blood build singswitch.mac.demo.main -o /tmp/ssw-tray-demo`
+namespace singswitch.mac.demo
+
+@derive(Copy, Eq, Show)
+priv enum Win { Main }
+
+@derive(Copy, Eq, Show)
+priv enum Msg { TrayWake, WindowClosed, ShowWindow, Quit }
+
+@derive(Copy)
+priv struct Demo {
+    fd: i32
+    window: bool = true
+    visual: singswitch.mac.Visual = .Disconnected
+    spinning: bool = false
+    dock: bool = true
+    clicks: u64 = 0u64
+}
+
+priv const TAG_CONNECTED: u32 = 1u32
+priv const TAG_DISCONNECTED: u32 = 2u32
+priv const TAG_SPIN: u32 = 3u32
+priv const TAG_BROKEN: u32 = 4u32
+priv const TAG_DOCK: u32 = 5u32
+priv const TAG_SHOW: u32 = 6u32
+priv const TAG_QUIT: u32 = 7u32
+priv const TAG_STATIC: u32 = 8u32
+
+priv fn menu(d: Demo) -> Vec<singswitch.mac.MenuItem> {
+    let spin = d.visual == .Transitioning && d.spinning
+    let still = d.visual == .Transitioning && !d.spinning
+    [
+        .Header { title: "SingSwitch tray demo" },
+        .Action { title: "Connected", tag: TAG_CONNECTED, checked: d.visual == .Connected },
+        .Action { title: "Disconnected", tag: TAG_DISCONNECTED, checked: d.visual == .Disconnected },
+        .Action { title: "Transitioning (spin)", tag: TAG_SPIN, checked: spin },
+        .Action { title: "Broken", tag: TAG_BROKEN, checked: d.visual == .Broken },
+        .Submenu { title: "More", items: [.Action { title: "Transitioning (static)", tag: TAG_STATIC, checked: still }] },
+        .Separator,
+        .Action { title: "Toggle Dock icon", tag: TAG_DOCK, checked: d.dock },
+        .Action { title: "Show window", tag: TAG_SHOW, enabled: !d.window },
+        .Separator,
+        .Action { title: "Quit", tag: TAG_QUIT },
+    ]
+}
+
+priv fn report(what: str, e: singswitch.mac.Error) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ssw-demo: $what: $e")
+}
+
+priv fn push_tray(d: Demo) needs { singswitch.mac.Tray, std.sys.Stdio } {
+    singswitch.mac.Tray.set_visual(d.visual, d.spinning) catch { e => report("set_visual", e) }
+    singswitch.mac.Tray.set_tooltip("Demo: ${d.visual} (${d.clicks} clicks)") catch { e => report("set_tooltip", e) }
+    singswitch.mac.Tray.set_menu(menu(d)) catch { e => report("set_menu", e) }
+}
+
+priv fn show_window(mut d: Demo) needs { singswitch.mac.App, std.sys.Stdio } {
+    d.window = true
+    singswitch.mac.App.activate() catch { e => report("activate", e) }
+}
+
+priv fn on_click(mut d: Demo, tag: u32, mut cmds: ui.Cmds<Msg>) needs { singswitch.mac.App, std.sys.Stdio } {
+    d.clicks += 1u64
+    if tag == TAG_CONNECTED {
+        d.visual = .Connected
+        d.spinning = false
+    } else if tag == TAG_DISCONNECTED {
+        d.visual = .Disconnected
+        d.spinning = false
+    } else if tag == TAG_SPIN {
+        d.visual = .Transitioning
+        d.spinning = true
+    } else if tag == TAG_STATIC {
+        d.visual = .Transitioning
+        d.spinning = false
+    } else if tag == TAG_BROKEN {
+        d.visual = .Broken
+        d.spinning = false
+    } else if tag == TAG_DOCK {
+        d.dock = !d.dock
+        singswitch.mac.App.set_dock_visible(d.dock) catch { e => report("set_dock_visible", e) }
+    } else if tag == TAG_SHOW {
+        show_window(mut d)
+    } else if tag == TAG_QUIT {
+        cmds.quit()
+    }
+}
+
+priv fn on(mut d: Demo, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { singswitch.mac.Tray, singswitch.mac.App, std.sys.Stdio } {
+    match msg {
+        .TrayWake => {
+            while singswitch.mac.Tray.next_event() is .Some(ev) {
+                std.sys.Stdio.eprintln("ssw-demo: event $ev")
+                if ev is .Clicked { tag } { on_click(mut d, tag, mut cmds) }
+            }
+        }
+        .WindowClosed => d.window = false
+        .ShowWindow => show_window(mut d)
+        .Quit => cmds.quit()
+    }
+    push_tray(d)
+}
+
+priv fn shell(d: Demo, mut sh: ui.app.Shell<Win, Msg>) {
+    if d.window {
+        sh.window(.Main, "SingSwitch tray demo", 360.0, 200.0)
+        sh.on_close(.WindowClosed)
+    }
+    sh.fd(d.fd, .TrayWake)
+}
+
+priv fn draw(d: Demo, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.label("Tray visual: ${d.visual}${if d.spinning { " (spinning)" } else { "" }}")
+        v.label("Menu clicks: ${d.clicks}")
+        v.label("Close this window: the tray keeps the app alive.")
+        v.button("quit", "Quit", .Quit)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, singswitch.mac.TraySys, singswitch.mac.AppSys } {
+        provide { singswitch.mac.Tray.Live, singswitch.mac.App.Live } {
+            let fd: i32 = try { singswitch.mac.Tray.open()? } catch { e => { report("open", e); return 1u8 } }
+            let d = Demo { fd }
+            push_tray(d)
+            std.sys.Stdio.eprintln("ssw-demo: tray open, wake fd $fd")
+            let r = ui.app.Runner.open<Win, Msg>()
+            r.set_quit_policy(.Explicit)
+            while r.next(mut d, { st, mut sh => shell(st, mut sh) }, { _w, st, mut v => draw(st, mut v) }, { mut st, move msg, mut cmds => on(mut st, move msg, mut cmds) }) {}
+            r.close()
+            singswitch.mac.Tray.close()
+            std.sys.Stdio.eprintln("ssw-demo: closed")
+            0u8
+        }
+    }
+}

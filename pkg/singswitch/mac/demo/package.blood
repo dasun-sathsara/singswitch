@@ -1,0 +1,14 @@
+/// Manual check for `singswitch.mac`: a `ui.app.Runner` window plus the native tray in one
+/// process, proving the shim shares pkg/ui's NSApplication and event pump. Menu items cycle the
+/// tray visuals, toggle the Dock icon, and reopen the window; closing the window keeps it alive.
+Package {
+    name: "singswitch.mac.demo"
+    src: "."
+    entry: "singswitch.mac.demo.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "singswitch.mac", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

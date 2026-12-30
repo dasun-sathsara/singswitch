@@ -1,0 +1,235 @@
+/// The menu-bar tray: one native status item with a native menu.
+///
+/// The app pushes a `Visual` and a menu model; the shim owns drawing and animation. The spin is
+/// a Core Animation keyframe track the render server steps, so a busy main thread cannot stutter
+/// it (the Rust app swapped 42 images from an async task every 52 ms, and that jittered).
+/// Clicks and system changes land in a native FIFO plus a self-pipe: register the fd from
+/// `Tray.open` with `ui.app.Shell.fd` and drain `Tray.next_event` when it fires.
+namespace singswitch.mac
+
+/// Bytes of tooltip text the shim accepts.
+pub const MAX_TOOLTIP_BYTES: u64 = 4096u64
+/// Bytes of serialized menu the shim accepts.
+pub const MAX_MENU_BYTES: u64 = 1048576u64
+/// Rows (at every level) the shim accepts.
+pub const MAX_MENU_ITEMS: u64 = 4096u64
+/// Nesting levels the shim accepts (top level is depth 0).
+pub const MAX_MENU_DEPTH: u64 = 16u64
+/// Events the FIFO holds before dropping the oldest.
+pub const EVENT_QUEUE_CAP: u64 = 256u64
+
+/// What the status icon shows.
+@derive(Copy, Eq, Show)
+pub enum Visual {
+    /// `world.svg`: the proxy is off.
+    Disconnected
+    /// `world-check.svg`: the proxy is up and healthy.
+    Connected
+    /// Globe with a bar above it; spins while `spinning` is set and Reduce Motion is off.
+    Transitioning
+    /// Globe with an exclamation mark: the daemon died or the profile is broken.
+    Broken
+}
+
+/// Wire code for `ssw_tray_set_visual`.
+pub fn Visual.code(v: Visual) -> u32 {
+    match v {
+        .Disconnected => 0u32
+        .Connected => 1u32
+        .Transitioning => 2u32
+        .Broken => 3u32
+    }
+}
+
+/// One row of the tray menu.
+@derive(Eq, Show)
+pub enum MenuItem {
+    /// A clickable row; a click arrives as `Event.Clicked { tag }`.
+    Action { title: str, tag: u32, enabled: bool = true, checked: bool = false }
+    /// A section title (native section header on macOS 14+, a disabled row before).
+    Header { title: str }
+    Separator
+    Submenu { title: str, enabled: bool = true, items: Vec<MenuItem> }
+}
+
+/// Something the user or the system did, in arrival order.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Clicked { tag: u32 }
+    MenuOpened
+    MenuClosed
+    /// The app's effective appearance flipped between light and dark.
+    AppearanceChanged { dark: bool }
+    /// The Reduce Motion setting changed; the shim already switched the spin off or on.
+    ReduceMotionChanged { reduce: bool }
+}
+
+/// Decodes one `ssw_tray_next_event` record. Unknown kinds give `.None` so a newer shim cannot
+/// break an older app.
+pub fn decode_event(kind: u32, tag: u32) -> Option<Event> {
+    if kind == 1u32 {
+        .Some(.Clicked { tag })
+    } else if kind == 2u32 {
+        .Some(.MenuOpened)
+    } else if kind == 3u32 {
+        .Some(.MenuClosed)
+    } else if kind == 4u32 {
+        .Some(.AppearanceChanged { dark: tag != 0u32 })
+    } else if kind == 5u32 {
+        .Some(.ReduceMotionChanged { reduce: tag != 0u32 })
+    } else {
+        .None
+    }
+}
+
+/// Titles travel inside tab-separated lines, so tabs and line breaks become spaces.
+pub fn menu_title(title: str) -> str {
+    title.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+}
+
+priv fn push_row(mut out: std.bytes.Bytes, depth: u64, kind: str, tag: u32, flags: u32, title: str) {
+    out.push_u64(depth)
+    out.push_byte('\t')
+    out.push_str(kind)
+    out.push_byte('\t')
+    out.push_u64(tag.to_u64())
+    out.push_byte('\t')
+    out.push_u64(flags.to_u64())
+    out.push_byte('\t')
+    out.push_str(menu_title(title))
+    out.push_byte('\n')
+}
+
+priv fn flag_bits(enabled: bool, checked: bool) -> u32 {
+    (if enabled { 0u32 } else { 1u32 }) | (if checked { 2u32 } else { 0u32 })
+}
+
+priv fn encode_level(mut out: std.bytes.Bytes, items: [MenuItem], depth: u64, mut rows: u64) fails { Error } {
+    if depth >= MAX_MENU_DEPTH {
+        fail .InvalidInput { message: "tray menu nests deeper than $MAX_MENU_DEPTH levels" }
+    }
+    for item in items {
+        rows += 1u64
+        if rows > MAX_MENU_ITEMS {
+            fail .InvalidInput { message: "tray menu has more than $MAX_MENU_ITEMS rows" }
+        }
+        match item {
+            .Action { title, tag, enabled, checked } => push_row(mut out, depth, "i", tag, flag_bits(enabled, checked), title)
+            .Header { title } => push_row(mut out, depth, "h", 0u32, 0u32, title)
+            .Separator => push_row(mut out, depth, "s", 0u32, 0u32, "")
+            .Submenu { title, enabled, items: children } => {
+                push_row(mut out, depth, "m", 0u32, flag_bits(enabled, false), title)
+                encode_level(mut out, children, depth + 1u64, mut rows)?
+            }
+        }
+    }
+}
+
+/// Serializes a menu to the shim's wire format: one `depth\tkind\ttag\tflags\ttitle\n` line per
+/// row, kinds `i` action, `s` separator, `h` header, `m` submenu (children follow at depth + 1),
+/// flags 1 = disabled, 2 = checked.
+pub fn encode_menu(items: [MenuItem]) -> str fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let rows: u64 = 0u64
+    encode_level(mut out, items, 0u64, mut rows)?
+    if out.len() > MAX_MENU_BYTES {
+        fail .InvalidInput { message: "tray menu is larger than $MAX_MENU_BYTES bytes" }
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidInput { message: "tray menu is not valid UTF-8" }
+    }
+}
+
+priv fn check_tooltip(text: str) fails { Error } {
+    if text.len() > MAX_TOOLTIP_BYTES {
+        fail .InvalidInput { message: "tray tooltip is longer than $MAX_TOOLTIP_BYTES bytes" }
+    }
+}
+
+/// The menu-bar status item. Main thread only.
+pub service Tray {
+    /// Creates the status item (idempotent) and returns the wake fd to pass to `Shell.fd`.
+    fn open() -> i32 fails { Error }
+    /// Removes the status item, stops the animation, and closes the wake pipe.
+    fn close()
+    /// Shows `v`. `spinning` animates `Transitioning` (ignored for the other states, and
+    /// shown static while Reduce Motion is on).
+    fn set_visual(v: Visual, spinning: bool) fails { Error }
+    /// Hover text on the status item; empty removes it.
+    fn set_tooltip(text: str) fails { Error }
+    /// Replaces the menu. While the menu is open, a same-shape update applies in place and a
+    /// different shape waits until it closes.
+    fn set_menu(items: [MenuItem]) fails { Error }
+    /// Pops the oldest event, or `.None` when the queue is empty (which also re-arms the fd).
+    fn next_event() -> Option<Event>
+    /// Events dropped because the FIFO was full since `open`.
+    fn dropped_events() -> u64
+}
+
+/// Low-level C ABI (`native/ssw_mac.h`) behind `Tray.Live`.
+pub extern service TraySys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn open() -> i32 = "ssw_tray_open"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn close() = "ssw_tray_close"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_visual(visual: u32, spinning: u32) -> i32 = "ssw_tray_set_visual"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_tooltip(text: [u8]) -> i32 = "ssw_tray_set_tooltip"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_menu(model: [u8]) -> i32 = "ssw_tray_set_menu"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn next_event(mut kind: u32, mut tag: u32) -> i32 = "ssw_tray_next_event"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn dropped_events() -> u64 = "ssw_tray_dropped_events"
+}
+
+/// The real tray over `TraySys`.
+pub layer Tray.Live: Tray needs { TraySys } {
+    fn open() -> i32 fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let fd: i32 = TraySys.open()
+        if fd < 0i32 { fail status_error(fd, "opening the tray") }
+        fd
+    }
+
+    fn close() {
+        if std.os.target() is .Wasm { return }
+        TraySys.close()
+    }
+
+    fn set_visual(v: Visual, spinning: bool) fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let spin: u32 = if spinning { 1u32 } else { 0u32 }
+        check_status(TraySys.set_visual(v.code(), spin), "setting the tray icon")?
+    }
+
+    fn set_tooltip(text: str) fails { Error } {
+        check_tooltip(text)?
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check_status(TraySys.set_tooltip(text), "setting the tray tooltip")?
+    }
+
+    fn set_menu(items: [MenuItem]) fails { Error } {
+        let model: str = encode_menu(items)?
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check_status(TraySys.set_menu(model), "setting the tray menu")?
+    }
+
+    fn next_event() -> Option<Event> {
+        if std.os.target() is .Wasm { return .None }
+        loop {
+            let kind: u32 = 0u32
+            let tag: u32 = 0u32
+            if TraySys.next_event(mut kind, mut tag) != 1i32 { break .None }
+            if decode_event(kind, tag) is .Some(ev) { break .Some(ev) }
+        }
+    }
+
+    fn dropped_events() -> u64 {
+        if std.os.target() is .Wasm { return 0u64 }
+        TraySys.dropped_events()
+    }
+}

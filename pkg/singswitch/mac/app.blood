@@ -1,0 +1,201 @@
+/// App-lifecycle calls a menu-bar app needs beside its window: Dock visibility, bringing the
+/// app forward, the appearance and Reduce Motion settings, launch at login, and the path of
+/// the running executable. Main thread only.
+namespace singswitch.mac
+
+/// `SMAppService.mainAppService.status`.
+@derive(Copy, Eq, Show)
+pub enum LoginItem {
+    NotRegistered
+    Enabled
+    /// Registered, waiting for the user in System Settings > General > Login Items.
+    RequiresApproval
+    /// The system can't find the app's service (usually a moved or unsigned bundle).
+    NotFound
+    /// Pre-13 macOS, not macOS, or not running from an `.app` bundle.
+    Unsupported
+}
+
+pub fn LoginItem.from_code(code: i32) -> LoginItem {
+    if code == 0i32 {
+        .NotRegistered
+    } else if code == 1i32 {
+        .Enabled
+    } else if code == 2i32 {
+        .RequiresApproval
+    } else if code == 3i32 {
+        .NotFound
+    } else {
+        .Unsupported
+    }
+}
+
+/// Bytes allowed for the executable path (PATH_MAX on macOS).
+pub const MAX_PATH_BYTES: u64 = 1024u64
+
+pub service App {
+    /// Regular (Dock icon and app menu) when `true`, Accessory (menu-bar only) when `false`.
+    fn set_dock_visible(visible: bool) fails { Error }
+    /// Brings the app and its frontmost visible window forward.
+    fn activate() fails { Error }
+    fn reduce_motion() -> bool
+    /// Whether the app's effective appearance is dark.
+    fn dark_mode() -> bool
+    fn login_item() -> LoginItem
+    /// Registers or unregisters the app as a login item. Needs the `.app` bundle.
+    fn set_login_item(enabled: bool) fails { Error }
+    /// Resolved path of the running executable.
+    fn executable_path() -> str fails { Error }
+}
+
+/// Low-level C ABI (`native/ssw_mac.h`) behind `App.Live`.
+pub extern service AppSys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn set_dock_visible(visible: u32) -> i32 = "ssw_app_set_dock_visible"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn activate() -> i32 = "ssw_app_activate"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn reduce_motion() -> u32 = "ssw_app_reduce_motion"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn dark_mode() -> u32 = "ssw_app_dark_mode"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn login_item_status() -> i32 = "ssw_login_item_status"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn login_item_set(enabled: u32) -> i32 = "ssw_login_item_set"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn executable_path(mut out: [u8]) -> u64 = "ssw_app_executable_path"
+}
+
+pub layer App.Live: App needs { AppSys } {
+    fn set_dock_visible(visible: bool) fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check_status(AppSys.set_dock_visible(if visible { 1u32 } else { 0u32 }), "changing Dock visibility")?
+    }
+
+    fn activate() fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check_status(AppSys.activate(), "activating the app")?
+    }
+
+    fn reduce_motion() -> bool {
+        if std.os.target() is .Wasm { return false }
+        AppSys.reduce_motion() != 0u32
+    }
+
+    fn dark_mode() -> bool {
+        if std.os.target() is .Wasm { return false }
+        AppSys.dark_mode() != 0u32
+    }
+
+    fn login_item() -> LoginItem {
+        if std.os.target() is .Wasm { return .Unsupported }
+        LoginItem.from_code(AppSys.login_item_status())
+    }
+
+    fn set_login_item(enabled: bool) fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check_status(AppSys.login_item_set(if enabled { 1u32 } else { 0u32 }), "changing the login item")?
+    }
+
+    fn executable_path() -> str fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let raw = std.bytes.Bytes.zeroed(MAX_PATH_BYTES)
+        let n: u64 = AppSys.executable_path(mut raw.slice_mut(0u64, MAX_PATH_BYTES))
+        if n == 0u64 { fail .Unsupported }
+        if n > MAX_PATH_BYTES { fail .Failed { message: "executable path is longer than $MAX_PATH_BYTES bytes" } }
+        raw.truncate(n)
+        try {
+            std.bytes.Bytes.into_str(move raw)?
+        } catch {
+            std.Malformed { .. } => fail .Failed { message: "executable path is not valid UTF-8" }
+        }
+    }
+}
+
+priv struct MemoryAppState {
+    priv dock_visible: bool,
+    priv activations: u64,
+    priv reduce_motion: bool,
+    priv dark: bool,
+    priv login: LoginItem,
+    priv path: str,
+}
+
+/// Inspection and setup paired with `App.Memory`.
+pub service MemoryAppControl {
+    fn dock_visible() -> bool
+    fn activations() -> u64
+    fn set_reduce_motion(on: bool)
+    fn set_dark_mode(on: bool)
+    /// Sets the login-item state; `.Unsupported` makes `set_login_item` fail `Unbundled`.
+    fn set_login_state(login: LoginItem)
+    fn set_executable_path(path: str)
+}
+
+/// In-memory `App` for tests. Starts with the Dock visible, light mode, Reduce Motion off, an
+/// unregistered login item, and the path `/Applications/SingSwitch.app/Contents/MacOS/singswitch-app`.
+pub layer App.Memory: App, MemoryAppControl {
+    let state: Shared<Mutex<MemoryAppState>> = Shared.new_mutex(MemoryAppState {
+        dock_visible: true,
+        activations: 0u64,
+        reduce_motion: false,
+        dark: false,
+        login: .NotRegistered,
+        path: "/Applications/SingSwitch.app/Contents/MacOS/singswitch-app",
+    })
+
+    fn set_dock_visible(visible: bool) fails { Error } {
+        state.with_mutex { mut st => st.dock_visible = visible }
+    }
+
+    fn activate() fails { Error } {
+        state.with_mutex { mut st => st.activations += 1u64 }
+    }
+
+    fn reduce_motion() -> bool {
+        state.with_mutex { mut st => st.reduce_motion }
+    }
+
+    fn dark_mode() -> bool {
+        state.with_mutex { mut st => st.dark }
+    }
+
+    fn login_item() -> LoginItem {
+        state.with_mutex { mut st => st.login }
+    }
+
+    fn set_login_item(enabled: bool) fails { Error } {
+        state.with_mutex { mut st =>
+            if st.login == LoginItem.Unsupported { fail Error.Unbundled }
+            st.login = if enabled { LoginItem.Enabled } else { LoginItem.NotRegistered }
+        }
+    }
+
+    fn executable_path() -> str fails { Error } {
+        state.with_mutex { mut st => st.path.clone() }
+    }
+
+    fn dock_visible() -> bool {
+        state.with_mutex { mut st => st.dock_visible }
+    }
+
+    fn activations() -> u64 {
+        state.with_mutex { mut st => st.activations }
+    }
+
+    fn set_reduce_motion(on: bool) {
+        state.with_mutex { mut st => st.reduce_motion = on }
+    }
+
+    fn set_dark_mode(on: bool) {
+        state.with_mutex { mut st => st.dark = on }
+    }
+
+    fn set_login_state(login: LoginItem) {
+        state.with_mutex { mut st => st.login = login }
+    }
+
+    fn set_executable_path(path: str) {
+        state.with_mutex { mut st => st.path = path.clone() }
+    }
+}

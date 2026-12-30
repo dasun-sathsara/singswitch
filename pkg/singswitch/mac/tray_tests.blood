@@ -1,0 +1,130 @@
+namespace singswitch.mac
+
+test "encode_menu writes one tab-separated line per row with depth, kind, tag, and flags" {
+    let items = [
+        MenuItem.Header { title: "Profiles" },
+        MenuItem.Action { title: "home", tag: 7u32, checked: true },
+        MenuItem.Action { title: "work", tag: 8u32, enabled: false },
+        MenuItem.Separator,
+        MenuItem.Submenu { title: "More", items: [MenuItem.Action { title: "Quit", tag: 99u32 }] },
+    ]
+    let want = "0\th\t0\t0\tProfiles\n0\ti\t7\t2\thome\n0\ti\t8\t1\twork\n0\ts\t0\t0\t\n0\tm\t0\t0\tMore\n1\ti\t99\t0\tQuit\n"
+    assert encode_menu(items)? == want
+}
+
+test "encode_menu marks a disabled submenu and nests children one level down" {
+    let items = [
+        MenuItem.Submenu {
+            title: "Groups",
+            enabled: false,
+            items: [MenuItem.Submenu { title: "Proxy", items: [MenuItem.Action { title: "hk", tag: 1u32, enabled: false, checked: true }] }],
+        },
+    ]
+    assert encode_menu(items)? == "0\tm\t0\t1\tGroups\n1\tm\t0\t0\tProxy\n2\ti\t1\t3\thk\n"
+}
+
+test "encode_menu turns tabs and line breaks in titles into spaces and keeps other UTF-8" {
+    let items = [MenuItem.Action { title: "a\tb\nc\rd ✓ සිං", tag: 1u32 }]
+    assert encode_menu(items)? == "0\ti\t1\t0\ta b c d ✓ සිං\n"
+    assert encode_menu([])? == ""
+}
+
+priv fn nested(levels: u64) -> MenuItem {
+    loop (i: u64 = 0u64, acc: MenuItem = MenuItem.Separator) {
+        if i == levels { break acc }
+        continue(i + 1u64, MenuItem.Submenu { title: "m", items: [acc] })
+    }
+}
+
+test "encode_menu refuses menus deeper than the shim accepts" {
+    // `levels` submenus put the separator at depth `levels`.
+    let _ = encode_menu([nested(MAX_MENU_DEPTH - 1u64)])?
+    let deep = try encode_menu([nested(MAX_MENU_DEPTH)])
+    assert deep.is_err()
+}
+
+test "encode_menu refuses more rows than the shim accepts" {
+    let items: Vec<MenuItem> = []
+    for _ in 0..MAX_MENU_ITEMS { items.push(MenuItem.Separator) }
+    let _ = encode_menu(items)?
+    items.push(MenuItem.Separator)
+    let r = try encode_menu(items)
+    assert r.err() == .Some(Error.InvalidInput { message: "tray menu has more than 4096 rows" })
+}
+
+test "decode_event maps every native kind and skips unknown ones" {
+    assert decode_event(1u32, 42u32) == .Some(Event.Clicked { tag: 42u32 })
+    assert decode_event(2u32, 0u32) == .Some(Event.MenuOpened)
+    assert decode_event(3u32, 0u32) == .Some(Event.MenuClosed)
+    assert decode_event(4u32, 1u32) == .Some(Event.AppearanceChanged { dark: true })
+    assert decode_event(4u32, 0u32) == .Some(Event.AppearanceChanged { dark: false })
+    assert decode_event(5u32, 1u32) == .Some(Event.ReduceMotionChanged { reduce: true })
+    assert decode_event(0u32, 0u32) == .None
+    assert decode_event(6u32, 1u32) == .None
+}
+
+test "visual codes match ssw_mac.h" {
+    assert Visual.Disconnected.code() == 0u32
+    assert Visual.Connected.code() == 1u32
+    assert Visual.Transitioning.code() == 2u32
+    assert Visual.Broken.code() == 3u32
+}
+
+test "status codes map to errors" {
+    assert status_error(-1i32, "x") == Error.Unsupported
+    assert status_error(-2i32, "x") == Error.NotMainThread
+    assert status_error(-5i32, "x") == Error.NotOpen
+    assert status_error(-6i32, "x") == Error.Unbundled
+    assert status_error(-3i32, "setting") == Error.InvalidInput { message: "setting: argument rejected by the macOS shim" }
+    assert status_error(-4i32, "opening") == Error.Failed { message: "opening failed (status -4)" }
+}
+
+test "memory tray refuses calls before open and records state after" {
+    provide { Tray.Memory } {
+        let before = try Tray.set_visual(.Connected, false)
+        assert before.err() == .Some(Error.NotOpen)
+        assert Tray.open()? == MEMORY_TRAY_FD
+        assert Tray.open()? == MEMORY_TRAY_FD
+        assert MemoryTrayControl.open_count() == 1u64
+        Tray.set_visual(.Transitioning, true)?
+        assert MemoryTrayControl.visual() == .Transitioning && MemoryTrayControl.spinning()
+        // Only Transitioning spins, as in the shim.
+        Tray.set_visual(.Broken, true)?
+        assert !MemoryTrayControl.spinning()
+        Tray.set_tooltip("SingSwitch: home")?
+        assert MemoryTrayControl.tooltip() == "SingSwitch: home"
+        let items = [MenuItem.Action { title: "Quit", tag: 1u32 }]
+        Tray.set_menu(items)?
+        assert MemoryTrayControl.menu() == items.to_vec()
+        assert MemoryTrayControl.menu_model() == "0\ti\t1\t0\tQuit\n"
+        Tray.close()
+        assert !MemoryTrayControl.is_open()
+    }
+}
+
+test "memory tray rejects an oversized tooltip" {
+    provide { Tray.Memory } {
+        let _ = Tray.open()?
+        let long = std.bytes.Bytes.new()
+        for _ in 0..(MAX_TOOLTIP_BYTES + 1u64) { long.push_byte('a') }
+        let r = try Tray.set_tooltip(long.to_str()?)
+        assert r.is_err()
+    }
+}
+
+test "memory tray delivers events in order and drops the oldest when full" {
+    provide { Tray.Memory } {
+        let _ = Tray.open()?
+        assert Tray.next_event() == .None
+        MemoryTrayControl.push_event(.MenuOpened)
+        MemoryTrayControl.push_event(.Clicked { tag: 3u32 })
+        assert Tray.next_event() == .Some(Event.MenuOpened)
+        assert Tray.next_event() == .Some(Event.Clicked { tag: 3u32 })
+        assert Tray.next_event() == .None
+        for i in 0..(EVENT_QUEUE_CAP + 2u64) { MemoryTrayControl.push_event(.Clicked { tag: i.to_u32() }) }
+        assert Tray.dropped_events() == 2u64
+        assert Tray.next_event() == .Some(Event.Clicked { tag: 2u32 })
+        Tray.close()
+        assert Tray.next_event() == .None
+    }
+}

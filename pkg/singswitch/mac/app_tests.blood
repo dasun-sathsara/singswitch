@@ -1,0 +1,36 @@
+namespace singswitch.mac
+
+test "login item codes follow SMAppService.Status and negatives mean unsupported" {
+    assert LoginItem.from_code(0i32) == .NotRegistered
+    assert LoginItem.from_code(1i32) == .Enabled
+    assert LoginItem.from_code(2i32) == .RequiresApproval
+    assert LoginItem.from_code(3i32) == .NotFound
+    assert LoginItem.from_code(-1i32) == .Unsupported
+    assert LoginItem.from_code(-6i32) == .Unsupported
+}
+
+test "memory app records dock, activation, and login item changes" {
+    provide { App.Memory } {
+        App.set_dock_visible(false)?
+        assert !MemoryAppControl.dock_visible()
+        App.activate()?
+        App.activate()?
+        assert MemoryAppControl.activations() == 2u64
+        App.set_login_item(true)?
+        assert App.login_item() == .Enabled
+        App.set_login_item(false)?
+        assert App.login_item() == .NotRegistered
+        MemoryAppControl.set_dark_mode(true)
+        MemoryAppControl.set_reduce_motion(true)
+        assert App.dark_mode() && App.reduce_motion()
+        assert App.executable_path()?.ends_with("/singswitch-app")
+    }
+}
+
+test "memory app refuses login items when unbundled" {
+    provide { App.Memory } {
+        MemoryAppControl.set_login_state(.Unsupported)
+        let r = try App.set_login_item(true)
+        assert r.err() == .Some(Error.Unbundled)
+    }
+}
