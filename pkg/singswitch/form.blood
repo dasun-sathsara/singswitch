@@ -1,0 +1,480 @@
+/// The guided editor's model, read from and written back onto a profile's JSON document.
+///
+/// `Model.apply_to_value` edits only the targeted keys inside the parsed `std.json.Value`, in
+/// place through `singswitch.json`, so DNS servers, custom route rules, `endpoints` and unknown
+/// keys survive verbatim, in their order, with their number text. Values go only into sections
+/// the document already has: rewriting a working config into the form's idea of one loses the
+/// user's custom routing.
+namespace singswitch.form
+
+pub const DEFAULT_SERVER_PORT: u16 = 443u16
+pub const DEFAULT_TUN_MTU: u32 = 1350u32
+
+/// The fields the guided form shows. The defaults describe a new profile (they match
+/// `assets/skeleton.json`); `Model.from_value` replaces each with what the file says.
+@derive(Eq, Show)
+pub struct Model {
+    pub outbound_type: str = "vless"
+    pub outbound_tag: str = "proxy"
+    pub server: str = ""
+    pub server_port: u16 = 443u16
+    pub uuid: str = ""
+    pub password: str = ""
+    pub flow: str = "xtls-rprx-vision"
+    pub tls_enabled: bool = true
+    pub server_name: str = ""
+    pub utls_enabled: bool = true
+    pub utls_fingerprint: str = "chrome"
+    pub reality_enabled: bool = true
+    pub reality_public_key: str = ""
+    pub reality_short_id: str = ""
+    pub tun_interface_name: str = ""
+    pub tun_stack: str = "gvisor"
+    pub tun_mtu: u32 = 1350u32
+    /// sing-box defaults `auto_route` and `strict_route` to false, so a tun inbound that omits
+    /// them routes nothing. The `true` defaults are the suggestion for a new tun section;
+    /// `tun_route_keys_present` records whether the file said anything, so a read can tell
+    /// "the file is silent" from "the file says true", and a save never invents the keys.
+    pub tun_auto_route: bool = true
+    pub tun_strict_route: bool = true
+    pub tun_route_keys_present: bool = false
+    /// Whether the document declares a TUN inbound at all. The switches above have defaults, so
+    /// they cannot answer that, and an advisory about a section the file lacks is noise.
+    pub has_tun_inbound: bool = false
+    pub reject_ipv6: bool = true
+    pub log_level: str = "info"
+    /// Whether the document has an outbound this form manages. Without one (endpoints only, or
+    /// `direct` only) the defaults describe nothing real: reporting their fields as missing
+    /// demanded values the file never had, and they could not be written anyway.
+    pub has_managed_outbound: bool = false
+    /// `tls.disable_sni` waives the server-name requirement.
+    pub disable_sni: bool = false
+}
+
+/// The result of applying a model to a document's text.
+@derive(Eq, Show)
+pub struct Applied {
+    /// The edited document, pretty-printed with a trailing newline.
+    pub text: str
+    /// Form sections the document had no place for (`Tunnel`, `Outbound`, `Route rules`).
+    pub skipped: Vec<str>
+}
+
+/// Parses `raw` and reads the model out of it.
+pub fn Model.from_json_str(raw: str) -> Model fails { singswitch.Error } {
+    Model.from_value(singswitch.json.parse(raw)?)
+}
+
+/// Reads guided values out of a parsed document. Never fails: anything absent keeps its default
+/// or reads as off, as the comments on each field explain.
+pub fn Model.from_value(root: std.json.Value) -> Model {
+    let m = Model {}
+    if singswitch.json.field(root, "log") is .Some(log) {
+        if singswitch.json.str_field(log, "level") is .Some(level) { m.log_level = level }
+    }
+    if tun_index(root) is .Some(i) {
+        if section_item(root, "inbounds", i) is .Some(tun) { read_tun(mut m, tun) }
+    }
+    if outbound_index(root) is .Some(i) {
+        if section_item(root, "outbounds", i) is .Some(out) { read_outbound(mut m, out) }
+    }
+    m.reject_ipv6 = false
+    if singswitch.json.field(root, "route") is .Some(route) {
+        if singswitch.json.field(route, "rules") is .Some(rules) {
+            if rules.is_array() {
+                for r in singswitch.json.items(rules) {
+                    if is_ipv6_reject_rule(r) { m.reject_ipv6 = true }
+                }
+            }
+        }
+    }
+    m
+}
+
+priv fn read_tun(mut m: Model, tun: std.json.Value) {
+    m.has_tun_inbound = true
+    m.tun_interface_name = str_of(tun, "interface_name")
+    let stack = str_of(tun, "stack")
+    if !stack.is_empty() { m.tun_stack = stack }
+    // An out-of-range MTU keeps the default instead of wrapping to a small number that a save
+    // would then write into a file the user only opened.
+    if singswitch.json.u64_field(tun, "mtu") is .Some(mtu) {
+        if mtu <= std.u32.MAX.to_u64() { m.tun_mtu = mtu.to_u32() }
+    }
+    // Both keys are read before touching the model. A present key takes its file value; an
+    // absent one reads as sing-box's runtime default (false), never the form's suggestion for a
+    // new section: writing that suggestion back turned a routing-off file into a routing-on one.
+    let auto = singswitch.json.bool_field(tun, "auto_route")
+    let strict = singswitch.json.bool_field(tun, "strict_route")
+    m.tun_route_keys_present = auto.is_some() || strict.is_some()
+    m.tun_auto_route = auto ?? false
+    m.tun_strict_route = strict ?? false
+}
+
+priv fn read_outbound(mut m: Model, out: std.json.Value) {
+    m.has_managed_outbound = true
+    m.disable_sni = false
+    if singswitch.json.field(out, "tls") is .Some(t) { m.disable_sni = singswitch.json.bool_field(t, "disable_sni") ?? false }
+    let kind = str_of(out, "type")
+    if !kind.is_empty() { m.outbound_type = kind }
+    let tag = str_of(out, "tag")
+    if !tag.is_empty() { m.outbound_tag = tag }
+    m.server = str_of(out, "server")
+    // 70000 used to become 4464 and then be saved back; out of range keeps the default.
+    if singswitch.json.u64_field(out, "server_port") is .Some(port) {
+        if port <= 65535 { m.server_port = port.to_u16() }
+    }
+    m.uuid = str_of(out, "uuid")
+    m.password = str_of(out, "password")
+    m.flow = str_of(out, "flow")
+
+    let .Some(tls) = singswitch.json.field(out, "tls") else { return no_tls(mut m) }
+    if !tls.is_object() { return no_tls(mut m) }
+    m.tls_enabled = singswitch.json.bool_field(tls, "enabled") ?? false
+    m.server_name = str_of(tls, "server_name")
+    m.utls_enabled = false
+    m.utls_fingerprint = ""
+    if singswitch.json.field(tls, "utls") is .Some(utls) {
+        if utls.is_object() {
+            m.utls_enabled = singswitch.json.bool_field(utls, "enabled") ?? false
+            m.utls_fingerprint = str_of(utls, "fingerprint")
+        }
+    }
+    m.reality_enabled = false
+    m.reality_public_key = ""
+    m.reality_short_id = ""
+    if singswitch.json.field(tls, "reality") is .Some(reality) {
+        if reality.is_object() {
+            m.reality_enabled = singswitch.json.bool_field(reality, "enabled") ?? false
+            m.reality_public_key = str_of(reality, "public_key")
+            m.reality_short_id = str_of(reality, "short_id")
+        }
+    }
+}
+
+priv fn no_tls(mut m: Model) {
+    m.tls_enabled = false
+    m.utls_enabled = false
+    m.reality_enabled = false
+}
+
+/// Fields this model leaves unfilled for its outbound type and TLS/Reality switches; empty means
+/// ready to connect. The only readiness predicate: it reads the document through the same
+/// extraction the form edits with, so the form and the file cannot disagree.
+pub fn Model.missing(m: Model) -> Vec<singswitch.readiness.Field> {
+    let missing: Vec<singswitch.readiness.Field> = []
+    // Nothing managed, nothing to fill in. `sing-box check` still decides whether it works.
+    if !m.has_managed_outbound { return missing }
+    for f in singswitch.readiness.required(m.outbound_type) {
+        let filled = match f {
+            .Server => singswitch.readiness.is_set(m.server)
+            .Uuid => singswitch.readiness.is_set(m.uuid)
+            .Password => singswitch.readiness.is_set(m.password)
+            _ => true
+        }
+        if !filled { missing.push(f) }
+    }
+    for f in singswitch.readiness.required_tls(m) {
+        // A config that turns SNI off does not need a name for it.
+        if f == .ServerName && m.disable_sni { continue }
+        let filled = match f {
+            .ServerName => singswitch.readiness.is_set(m.server_name)
+            .RealityPublicKey => singswitch.readiness.is_set(m.reality_public_key)
+            .RealityShortId => singswitch.readiness.is_set(m.reality_short_id)
+            _ => true
+        }
+        if !filled { missing.push(f) }
+    }
+    missing
+}
+
+/// Sets one guided field by its `--set` name, so a script can fill a profile without writing
+/// JSON. Unknown keys and malformed values fail before anything is written.
+pub fn Model.set_field(mut m: Model, key: str, value: str) fails { singswitch.Error } {
+    let v = value.trim().clone()
+    match key {
+        "type" | "outbound_type" => m.outbound_type = v
+        "tag" | "outbound_tag" => m.outbound_tag = v
+        "server" => m.server = v
+        // Checked, not wrapped: 70000 used to be written back as 4464.
+        "port" | "server_port" => {
+            let port = parse_u32(key, value)?
+            if port > 65535u32 { fail singswitch.Error.validation("port must be between 0 and 65535, got $port") }
+            m.server_port = port.to_u16()
+        }
+        "uuid" => m.uuid = v
+        // Not trimmed: a password may legitimately start or end with a space.
+        "password" => m.password = value.clone()
+        "flow" => m.flow = v
+        "tls" | "tls_enabled" => m.tls_enabled = parse_bool(key, value)?
+        "server_name" | "sni" => m.server_name = v
+        "utls" | "utls_enabled" => m.utls_enabled = parse_bool(key, value)?
+        "fingerprint" | "utls_fingerprint" => m.utls_fingerprint = v
+        "reality" | "reality_enabled" => m.reality_enabled = parse_bool(key, value)?
+        "public_key" | "reality_public_key" => m.reality_public_key = v
+        "short_id" | "reality_short_id" => m.reality_short_id = v
+        "tun_name" | "tun_interface_name" => m.tun_interface_name = v
+        "stack" | "tun_stack" => m.tun_stack = v
+        "mtu" | "tun_mtu" => m.tun_mtu = parse_u32(key, value)?
+        // An explicit route switch is a direct statement of intent, like the editor's toggle:
+        // writing the keys is now wanted.
+        "auto_route" | "tun_auto_route" => {
+            m.tun_auto_route = parse_bool(key, value)?
+            m.tun_route_keys_present = true
+        }
+        "strict_route" | "tun_strict_route" => {
+            m.tun_strict_route = parse_bool(key, value)?
+            m.tun_route_keys_present = true
+        }
+        "reject_ipv6" => m.reject_ipv6 = parse_bool(key, value)?
+        "log_level" => m.log_level = v
+        other => fail singswitch.Error.validation("unknown field ${singswitch.profile.quote(other)}; run `singswitch edit --help` for the list")
+    }
+}
+
+priv fn parse_u32(key: str, value: str) -> u32 fails { singswitch.Error } {
+    let bad = singswitch.Error.validation("$key must be a number, got ${singswitch.profile.quote(value)}")
+    let n = std.num.parse_u64(value.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => fail bad }
+    if n > std.u32.MAX.to_u64() { fail bad }
+    n.to_u32()
+}
+
+priv fn parse_bool(key: str, value: str) -> bool fails { singswitch.Error } {
+    match std.text.ascii_lower_str(value.trim()) {
+        "true" | "1" | "yes" | "on" => true
+        "false" | "0" | "no" | "off" => false
+        _ => fail singswitch.Error.validation("$key must be true or false, got ${singswitch.profile.quote(value)}")
+    }
+}
+
+/// Applies the model onto `raw`, returning the new text and the sections it had nowhere to put.
+/// A `--set` that silently writes nothing still saves the file, which reads as success to a
+/// script, so callers surface `skipped`.
+pub fn Model.apply_to_json_str(m: Model, raw: str) -> Applied fails { singswitch.Error } {
+    let root = singswitch.json.parse(raw)?
+    let skipped = m.apply_to_value(mut root)
+    Applied { text: singswitch.json.pretty(root), skipped }
+}
+
+/// Writes the model into `root` in place and returns the sections that could not be applied.
+/// Guided fields used to vanish silently in that case while Save reported success.
+pub fn Model.apply_to_value(m: Model, mut root: std.json.Value) -> Vec<str> {
+    if !root.is_object() { return ["the config is not a JSON object"] }
+    let skipped: Vec<str> = []
+    // Only sections that exist: a one-field edit must not add config the document never had.
+    if singswitch.json.has(root, "log") {
+        let _ = singswitch.json.with_field(mut root, "log") { mut log =>
+            let _ = singswitch.json.set(mut log, "level", singswitch.json.str_value(m.log_level))
+        }
+    }
+    if !apply_tun(m, mut root) { skipped.push("Tunnel") }
+    if !apply_outbound(m, mut root) { skipped.push("Outbound") }
+    if !apply_ipv6_route(m, mut root) { skipped.push("Route rules") }
+    skipped
+}
+
+priv fn apply_tun(m: Model, mut root: std.json.Value) -> bool {
+    let .Some(i) = tun_index(root) else { return false }
+    let _ = singswitch.json.with_field(mut root, "inbounds") { mut list =>
+        let _ = singswitch.json.with_item(mut list, i) { mut tun => write_tun(m, mut tun) }
+    }
+    true
+}
+
+priv fn write_tun(m: Model, mut tun: std.json.Value) {
+    let _ = singswitch.json.set(mut tun, "interface_name", singswitch.json.str_value(m.tun_interface_name))
+    let _ = singswitch.json.set(mut tun, "stack", singswitch.json.str_value(m.tun_stack))
+    let _ = singswitch.json.set(mut tun, "mtu", singswitch.json.u64_value(m.tun_mtu.to_u64()))
+    // Route keys are written only when the file had them or the user touched a route switch:
+    // a tun section without them must not gain them from an unrelated edit.
+    if m.tun_route_keys_present {
+        let _ = singswitch.json.set(mut tun, "auto_route", singswitch.json.bool_value(m.tun_auto_route))
+        let _ = singswitch.json.set(mut tun, "strict_route", singswitch.json.bool_value(m.tun_strict_route))
+    }
+}
+
+priv fn apply_outbound(m: Model, mut root: std.json.Value) -> bool {
+    let .Some(i) = outbound_index(root) else { return false }
+    let _ = singswitch.json.with_field(mut root, "outbounds") { mut list =>
+        let _ = singswitch.json.with_item(mut list, i) { mut out => write_outbound(m, mut out) }
+    }
+    true
+}
+
+priv fn write_outbound(m: Model, mut out: std.json.Value) {
+    let _ = singswitch.json.set(mut out, "type", singswitch.json.str_value(m.outbound_type))
+    // An untagged outbound never gains a tag: it would inherit the form's default and could
+    // collide with an existing one, turning an unrelated edit into a duplicate-tag rejection.
+    if singswitch.json.has(out, "tag") && !m.outbound_tag.is_empty() {
+        let _ = singswitch.json.set(mut out, "tag", singswitch.json.str_value(m.outbound_tag))
+    }
+    let _ = singswitch.json.set(mut out, "server", singswitch.json.str_value(m.server))
+    let _ = singswitch.json.set(mut out, "server_port", singswitch.json.u64_value(m.server_port.to_u64()))
+    set_or_remove_if_present(mut out, "uuid", m.uuid)
+    set_or_remove_if_present(mut out, "password", m.password)
+    set_or_remove_if_present(mut out, "flow", m.flow)
+    apply_tls(m, mut out)
+}
+
+priv fn apply_tls(m: Model, mut out: std.json.Value) {
+    if !m.tls_enabled {
+        let _ = singswitch.json.with_field(mut out, "tls") { mut tls =>
+            let _ = singswitch.json.set(mut tls, "enabled", singswitch.json.bool_value(false))
+            // Reality is a TLS extension: `reality.enabled` left true under disabled TLS asked
+            // for keys no command could turn off, so the profile could never be saved.
+            let _ = singswitch.json.with_field(mut tls, "reality") { mut r =>
+                let _ = singswitch.json.set(mut r, "enabled", singswitch.json.bool_value(false))
+            }
+        }
+        return
+    }
+    ensure_object(mut out, "tls")
+    let _ = singswitch.json.with_field(mut out, "tls") { mut tls => write_tls(m, mut tls) }
+}
+
+priv fn write_tls(m: Model, mut tls: std.json.Value) {
+    let _ = singswitch.json.set(mut tls, "enabled", singswitch.json.bool_value(true))
+    if !m.server_name.is_empty() {
+        let _ = singswitch.json.set(mut tls, "server_name", singswitch.json.str_value(m.server_name))
+    } else {
+        let _ = singswitch.json.remove(mut tls, "server_name")
+    }
+    if m.utls_enabled {
+        ensure_object(mut tls, "utls")
+        let _ = singswitch.json.with_field(mut tls, "utls") { mut u =>
+            let _ = singswitch.json.set(mut u, "enabled", singswitch.json.bool_value(true))
+            if !m.utls_fingerprint.is_empty() {
+                let _ = singswitch.json.set(mut u, "fingerprint", singswitch.json.str_value(m.utls_fingerprint))
+            }
+        }
+    } else {
+        let _ = singswitch.json.with_field(mut tls, "utls") { mut u =>
+            let _ = singswitch.json.set(mut u, "enabled", singswitch.json.bool_value(false))
+        }
+    }
+    if m.reality_enabled {
+        ensure_object(mut tls, "reality")
+        let _ = singswitch.json.with_field(mut tls, "reality") { mut r =>
+            let _ = singswitch.json.set(mut r, "enabled", singswitch.json.bool_value(true))
+            let _ = singswitch.json.set(mut r, "public_key", singswitch.json.str_value(m.reality_public_key))
+            let _ = singswitch.json.set(mut r, "short_id", singswitch.json.str_value(m.reality_short_id))
+        }
+    } else {
+        let _ = singswitch.json.with_field(mut tls, "reality") { mut r =>
+            let _ = singswitch.json.set(mut r, "enabled", singswitch.json.bool_value(false))
+        }
+    }
+}
+
+priv fn apply_ipv6_route(m: Model, mut root: std.json.Value) -> bool {
+    let has_rules = if singswitch.json.field(root, "route") is .Some(route) {
+        route.is_object() && (singswitch.json.field(route, "rules") is .Some(r) && r.is_array())
+    } else { false }
+    // No route.rules to hold the rule: a skipped write only if the user wants the rule.
+    if !has_rules { return !m.reject_ipv6 }
+    let _ = singswitch.json.with_field(mut root, "route") { mut route =>
+        let rules: Vec<std.json.Value> = []
+        if singswitch.json.field(route, "rules") is .Some(r) { rules = singswitch.json.items(r) }
+        if ipv6_rules(move rules, m.reject_ipv6) is .Some(updated) {
+            let _ = singswitch.json.set(mut route, "rules", singswitch.json.list_value(move updated))
+        }
+    }
+    true
+}
+
+/// The rule list with the IPv6 reject rule added at the front or removed, or `.None` when it
+/// already matches `reject`.
+priv fn ipv6_rules(move rules: Vec<std.json.Value>, reject: bool) -> Option<Vec<std.json.Value>> {
+    let has_rule = false
+    for r in rules { if is_ipv6_reject_rule(r) { has_rule = true } }
+    if reject == has_rule { return .None }
+    let out: Vec<std.json.Value> = []
+    if reject {
+        let rule = singswitch.json.empty_object()
+        let _ = singswitch.json.set(mut rule, "ip_version", singswitch.json.u64_value(6))
+        let _ = singswitch.json.set(mut rule, "action", singswitch.json.str_value("reject"))
+        out.push(move rule)
+        for r in move rules { out.push(move r) }
+    } else {
+        for r in move rules {
+            if !is_ipv6_reject_rule(r) { out.push(move r) }
+        }
+    }
+    .Some(out)
+}
+
+priv fn set_or_remove_if_present(mut obj: std.json.Value, key: str, value: str) {
+    if value.is_empty() {
+        let _ = singswitch.json.remove(mut obj, key)
+    } else {
+        let _ = singswitch.json.set(mut obj, key, singswitch.json.str_value(value))
+    }
+}
+
+/// Makes `parent[key]` an object, replacing anything else that stands there (the tree is user
+/// input) and keeping its position.
+priv fn ensure_object(mut parent: std.json.Value, key: str) {
+    let ok = if singswitch.json.field(parent, key) is .Some(v) { v.is_object() } else { false }
+    if !ok { let _ = singswitch.json.set(mut parent, key, singswitch.json.empty_object()) }
+}
+
+/// Whether an outbound is one the form edits: not transport plumbing. The display facts in
+/// `singswitch.profile` use the same predicate, so the two cannot drift.
+pub fn is_managed_outbound(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    let kind = str_of(v, "type")
+    !(kind == "direct" || kind == "block" || kind == "dns" || kind == "selector" || kind == "urltest")
+}
+
+/// Index of the first `type: tun` object in `inbounds`.
+pub fn tun_index(root: std.json.Value) -> Option<u64> {
+    let .Some(list) = singswitch.json.field(root, "inbounds") else { return .None }
+    if !list.is_array() { return .None }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(x) {
+            if x.is_object() && singswitch.json.str_field(x, "type") == .Some("tun") { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Index of the primary outbound: the first managed one in `outbounds`.
+pub fn outbound_index(root: std.json.Value) -> Option<u64> {
+    let .Some(list) = singswitch.json.field(root, "outbounds") else { return .None }
+    if !list.is_array() { return .None }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(x) {
+            if is_managed_outbound(x) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Borrows item `index` of the list `root[section]`.
+pub fn section_item(root: std.json.Value, section: str, index: u64) -> Option<view std.json.Value> {
+    if singswitch.json.field(root, section) is .Some(list) { return list.at_view(index) }
+    .None
+}
+
+priv fn is_ipv6_reject_rule(rule: std.json.Value) -> bool {
+    singswitch.json.u64_field(rule, "ip_version") == .Some(6) && singswitch.json.str_field(rule, "action") == .Some("reject")
+}
+
+priv fn str_of(v: std.json.Value, key: str) -> str { singswitch.json.str_field(v, key) ?? "" }
+
+/// What `singswitch edit --set key=value ...` writes: `content` with each pair applied through
+/// the model. Every pair is parsed and validated before anything is applied, and a value with
+/// nowhere to go fails naming the missing section instead of saving a no-op.
+pub fn apply_set(name: str, content: str, pairs: [str]) -> str fails { singswitch.Error } {
+    if pairs.is_empty() { return content.clone() }
+    let m = Model.from_json_str(content)?
+    for pair in pairs {
+        let kv = std.text.split_once(pair, "=") catch { std.NotFound { .. } => fail singswitch.Error.validation("--set expects key=value, got ${singswitch.profile.quote(pair)}") }
+        m.set_field(kv.before.trim(), kv.after)?
+    }
+    let applied = m.apply_to_json_str(content)?
+    if applied.skipped.is_empty() { return applied.text }
+    // Exit non-zero: the caller asked for a change this config has nowhere to put.
+    fail singswitch.Error.validation("$name has no ${std.text.join(applied.skipped, " or ")} section, so those values were not written")
+        .with_hint("edit the JSON directly with: singswitch edit --from -")
+}

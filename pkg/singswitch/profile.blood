@@ -1,0 +1,416 @@
+/// Profile names, the profile store, and which profile is active.
+///
+/// A profile is `<profiles_dir>/<name>.json`. Names arrive from the command line, the GUI and
+/// share-link imports, so they are validated before they become paths: no traversal, nothing a
+/// command line reads as a flag, nothing a filesystem treats specially.
+namespace singswitch.profile
+
+/// Required filename extension for sing-box profiles.
+pub const EXTENSION: str = ".json"
+
+/// Longest accepted name in bytes, keeping filenames portable.
+pub const MAX_NAME_LENGTH: u64 = 64
+
+/// DOS device names. macOS does not reserve them, but profiles are shared between machines and
+/// a file named `con.json` cannot exist on Windows, so they are refused everywhere.
+priv const RESERVED_NAMES: [str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]
+
+/// Checks `name` against traversal, flag confusion, and device names. Only ASCII letters,
+/// digits, `.`, `-` and `_` pass, which also rules out `/`, `\`, whitespace and control bytes.
+pub fn validate_name(name: str) fails { singswitch.Error } {
+    let q = quote(name)
+    if name.is_empty() { fail singswitch.Error.invalid_name("name must not be empty") }
+    if name.len() > MAX_NAME_LENGTH { fail singswitch.Error.invalid_name("$q is longer than $MAX_NAME_LENGTH characters") }
+    if name == "." || name == ".." { fail singswitch.Error.invalid_name("$q is a directory reference") }
+    if name.starts_with("-") { fail singswitch.Error.invalid_name("$q must not start with a dash, which would be read as a flag") }
+    if name.starts_with(".") { fail singswitch.Error.invalid_name("$q must not start with a dot") }
+    if name.ends_with(".") { fail singswitch.Error.invalid_name("$q must not end with a dot") }
+    for c in name.chars() {
+        let u: u32 = c
+        let ok = (u >= 0x30u32 && u <= 0x39u32) || (u >= 0x41u32 && u <= 0x5au32) || (u >= 0x61u32 && u <= 0x7au32)
+            || u == 0x2du32 || u == 0x5fu32 || u == 0x2eu32
+        if !ok {
+            let one = ""
+            std.text.push_char(mut one, c)
+            fail singswitch.Error.invalid_name("$q contains ${quote_char(one)}; use letters, digits, dot, dash, or underscore")
+        }
+    }
+    let stem = std.text.ascii_lower_str(name.split(".")[0])
+    for r in RESERVED_NAMES {
+        if r == stem { fail singswitch.Error.invalid_name("$q is a reserved device name on Windows") }
+    }
+}
+
+/// Whether `name` passes `validate_name`.
+pub fn is_valid_name(name: str) -> bool {
+    try { validate_name(name)?; true } catch { singswitch.Error { .. } => false }
+}
+
+/// The profile file for `name` inside `profiles_dir`. Validate `name` first.
+pub fn path_for(profiles_dir: str, name: str) -> str { std.path.join(profiles_dir, "$name$EXTENSION") }
+
+/// The profile name for a config path: its file name without the last extension.
+pub fn name_for(path: str) -> str {
+    let file = std.path.file_name(path) catch { std.NotFound { .. } => return "" }
+    // A leading dot is part of the stem (`.json` has no extension), as with Rust's file_stem.
+    let at = std.text.rfind(file, ".") catch { std.NotFound { .. } => return file }
+    if at == 0 { return file }
+    file[0..at].clone()
+}
+
+/// A stored profile, as read while listing the store.
+@derive(Eq, Show)
+pub struct Profile {
+    pub name: str
+    pub path: str
+    /// The file's text as read while listing, so the editor's render path never re-reads disk.
+    /// `.None` means it could not be read as UTF-8 text, which is the fact the editor's
+    /// "Cannot read <name>" card needs.
+    pub raw: Option<str>
+    /// Fields still to fill before this can connect, computed from the parsed document.
+    pub missing: Vec<singswitch.readiness.Field>
+    /// The remote URL from the `.url` sidecar, if any.
+    pub source_url: Option<str>
+    /// Whether the file parsed as JSON at all. Separates "no outbound declares a server" from
+    /// "this file is not valid JSON".
+    pub config_parsed: bool
+    pub facts: ConfigFacts
+}
+
+/// Whether this profile can connect. An unparseable file is never ready: it used to report
+/// ready because a text scan found nothing wrong in it.
+pub fn Profile.ready(p: Profile) -> bool { p.config_parsed && p.missing.is_empty() }
+
+/// What a profile's own JSON declares, for display. Nothing here comes from the daemon.
+@derive(Eq, Show)
+pub struct ConfigFacts {
+    /// Type of the first managed outbound that has a server (`vless`, `trojan`, ...).
+    pub outbound_type: Option<str> = .None
+    /// `host:port`, `[v6]:port`, or a bare host when no port is declared.
+    pub endpoint: Option<str> = .None
+    /// Declared TUN interface name, when non-empty.
+    pub tun_interface: Option<str> = .None
+    /// Whether any TUN inbound exists, separating "no TUN" from "TUN with no name".
+    pub has_tun_inbound: bool = false
+}
+
+/// How a profile's TUN inbound reads to a user.
+@derive(Copy, Eq, Show)
+pub enum TunState {
+    /// No TUN inbound.
+    Absent
+    /// A TUN inbound without `interface_name`, so the OS picks the name.
+    Unnamed
+    /// The profile names its interface.
+    Named
+}
+
+/// The TUN state. An empty `ConfigFacts` (an unreadable file) is `Absent` too, so callers that
+/// care check `Profile.config_parsed` first.
+pub fn ConfigFacts.tun_state(f: ConfigFacts) -> TunState {
+    if !f.has_tun_inbound { .Absent } else if f.tun_interface.is_none() { .Unnamed } else { .Named }
+}
+
+/// Reads display facts from a parsed document. Infallible: empty facts are a real answer.
+pub fn extract_config_facts(v: std.json.Value) -> ConfigFacts {
+    let facts = ConfigFacts {}
+    if singswitch.json.field(v, "outbounds") is .Some(list) {
+        if list.is_array() {
+            for i in 0..list.len() {
+                let .Some(out) = list.at_view(i) else { continue }
+                // Same predicate the guided editor edits with, plus a non-empty server.
+                if !singswitch.form.is_managed_outbound(out) { continue }
+                let server = singswitch.json.str_field(out, "server") ?? ""
+                if server.is_empty() { continue }
+                facts.outbound_type = .Some(singswitch.json.str_field(out, "type") ?? "")
+                let port = singswitch.json.u64_field(out, "server_port") ?? 0
+                facts.endpoint = .Some(if port == 0 {
+                    server
+                } else if server.starts_with("[") || !server.contains(":") {
+                    "$server:$port"
+                } else {
+                    "[$server]:$port"
+                })
+                break
+            }
+        }
+    }
+    if singswitch.form.tun_index(v) is .Some(i) {
+        if singswitch.form.section_item(v, "inbounds", i) is .Some(tun) {
+            facts.has_tun_inbound = true
+            let name = singswitch.json.str_field(tun, "interface_name") ?? ""
+            if !name.is_empty() { facts.tun_interface = .Some(name) }
+        }
+    }
+    facts
+}
+
+/// Every valid `*.json` profile in `profiles_dir`, sorted by name. A missing directory is an
+/// empty store, so a fresh install lists cleanly.
+pub fn list(profiles_dir: str) -> Vec<Profile> needs { std.sys.Fs } fails { singswitch.Error } {
+    let entries = std.sys.Fs.list(profiles_dir) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound { return [] }
+        fail singswitch.Error.store(std.sys.IoError { kind, path }, profiles_dir, "read")
+    } }
+    let out: Vec<Profile> = []
+    for e in entries {
+        // Names the rest of the app would reject (spaces, a leading dash, `.JSON`) can never be
+        // activated, edited or deleted, so listing them only creates ghosts.
+        if !e.name.ends_with(EXTENSION) { continue }
+        let name = e.name[0..e.name.len() - EXTENSION.len()].clone()
+        if !is_valid_name(name) { continue }
+        let path = std.path.join(profiles_dir, e.name)
+        if is_dir_following(path) { continue }
+        out.push(load(profiles_dir, name, path))
+    }
+    out.sort_by { (a: Profile, b: Profile) -> std.Ordering => a.name.cmp(b.name) }
+    out
+}
+
+priv fn is_dir_following(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+priv fn load(profiles_dir: str, name: str, path: str) -> Profile needs { std.sys.Fs } {
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+    let tree: Option<std.json.Value> = .None
+    if raw is .Some(text) {
+        tree = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+    }
+    let facts = ConfigFacts {}
+    let missing: Vec<singswitch.readiness.Field> = []
+    if tree is .Some(t) {
+        facts = extract_config_facts(t)
+        missing = singswitch.form.Model.from_value(t).missing()
+    }
+    // An unreadable sidecar reads as "no source" here; `singswitch.source.sourced` reports it.
+    let source_url = try { singswitch.source.read(profiles_dir, name)? } catch { singswitch.Error { .. } => .None }
+    Profile { name: name.clone(), path: path.clone(), raw, missing, source_url, config_parsed: tree.is_some(), facts }
+}
+
+/// The profile named `name` from a listing, or `ProfileNotFound` naming the alternatives.
+pub fn find(profiles: [Profile], name: str) -> Profile fails { singswitch.Error } {
+    for p in profiles {
+        if p.name == name { return p.clone() }
+    }
+    fail singswitch.Error.profile_not_found(name, [p.name.clone() for p in profiles])
+}
+
+/// Reads the profile `name` as text.
+pub fn read(profiles_dir: str, name: str) -> str needs { std.sys.Fs } fails { singswitch.Error } {
+    validate_name(name)?
+    let path = path_for(profiles_dir, name)
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: p } => {
+            if kind is .NotFound { fail singswitch.Error.profile_not_found(name, []) }
+            fail singswitch.Error.store(std.sys.IoError { kind, path: p }, profiles_dir, "read")
+        }
+        std.Malformed { .. } => fail singswitch.Error.validation("$name is not UTF-8 text").with_hint("validate it with: sing-box check -c $path")
+    }
+}
+
+/// Replaces the profile `name` with `text` atomically (temp file, fsync, rename). Validation
+/// with sing-box is the caller's job; this only stores.
+pub fn write(profiles_dir: str, name: str, text: str) needs { std.sys.Fs } fails { singswitch.Error } {
+    validate_name(name)?
+    singswitch.activate.write_file_atomic(path_for(profiles_dir, name), std.bytes.of_str(text), 0o644u32)?
+}
+
+/// Creates the profile `name` with `bytes`, refusing to replace an existing one: a create or an
+/// import must never overwrite a profile the user already has.
+pub fn create(profiles_dir: str, name: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { singswitch.Error } {
+    validate_name(name)?
+    std.sys.Fs.make_dir_all(profiles_dir) catch { e => fail singswitch.Error.store(e, profiles_dir, "create") }
+    let path = path_for(profiles_dir, name)
+    singswitch.activate.write_new_file_exclusive(path, bytes, 0o644u32) catch { std.sys.IoError { kind, path: p } => {
+        if kind is .Exists {
+            fail singswitch.Error.general("a profile named ${quote(name)} already exists").with_hint("edit it with: singswitch edit $name")
+        }
+        fail singswitch.Error.store(std.sys.IoError { kind, path: p }, profiles_dir, "write")
+    } }
+    path
+}
+
+/// Creates the profile `name` from the canonical skeleton (`create_from_skeleton` in Rust).
+pub fn create_from_skeleton(profiles_dir: str, name: str) -> str needs { std.sys.Fs } fails { singswitch.Error } {
+    create(profiles_dir, name, std.bytes.of_str(skeleton()))?
+}
+
+/// The target of the active config symlink, made absolute, or `.None` when there is no link
+/// (fresh install, or a regular file sits there).
+pub fn active_path(l: singswitch.Layout) -> Option<str> needs { std.sys.Fs } fails { singswitch.Error } {
+    let target = std.sys.Fs.read_link(l.active_config_path) catch { std.sys.IoError { kind, path } => {
+        if kind is .NotFound | .Invalid { return .None }
+        fail singswitch.Error.from_io(std.sys.IoError { kind, path })
+    } }
+    if std.path.is_abs(target) { return .Some(std.path.normalize(target)) }
+    let parent = std.path.parent(l.active_config_path) ?? ""
+    .Some(std.path.normalize(std.path.join(parent, target)))
+}
+
+/// The active profile's name: the link must point at `<profiles_dir>/<valid name>.json`.
+/// Anything else (a link someone pointed elsewhere by hand) is no known profile, so it is never
+/// offered as one to edit, delete or reactivate.
+pub fn active_name(l: singswitch.Layout) -> Option<str> needs { std.sys.Fs } fails { singswitch.Error } {
+    let .Some(path) = active_path(l)? else { return .None }
+    if !is_profile_path(l.profiles_dir, path) { return .None }
+    .Some(name_for(path))
+}
+
+/// Whether `path` is lexically `<profiles_dir>/<valid name>.json`.
+pub fn is_profile_path(profiles_dir: str, path: str) -> bool {
+    let p = std.path.normalize(path)
+    let parent = std.path.parent(p) ?? ""
+    if parent != std.path.normalize(profiles_dir) { return false }
+    let file = std.path.file_name(p) ?? ""
+    if !file.ends_with(EXTENSION) { return false }
+    is_valid_name(file[0..file.len() - EXTENSION.len()])
+}
+
+/// Rust `{:?}` quoting for messages: wraps `s` in double quotes and escapes quotes, backslashes
+/// and control characters, so a hostile name cannot forge extra lines in a banner.
+pub fn quote(s: str) -> str {
+    let out = "\""
+    out.push(escape(s, "\""))
+    out.push("\"")
+    out
+}
+
+/// `{:?}` for one character: single quotes.
+priv fn quote_char(c: str) -> str {
+    let out = "'"
+    out.push(escape(c, "'"))
+    out.push("'")
+    out
+}
+
+priv fn escape(s: str, q: str) -> str {
+    let qc: u32 = q.byte(0).to_u32()
+    let out = ""
+    for c in s.chars() {
+        let u: u32 = c
+        if u == 0x5cu32 { out.push("\\\\") }
+        else if u == 0x0au32 { out.push("\\n") }
+        else if u == 0x0du32 { out.push("\\r") }
+        else if u == 0x09u32 { out.push("\\t") }
+        else if u < 0x20u32 || u == 0x7fu32 {
+            out.push("\\u{")
+            let hex = "0123456789abcdef"
+            let hi = (u / 16u32).to_u64()
+            let lo = (u % 16u32).to_u64()
+            if hi > 0 { out.push(hex[hi..hi + 1]) }
+            out.push(hex[lo..lo + 1])
+            out.push("}")
+        } else {
+            if u == qc { out.push("\\") }
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// The canonical new-profile template, `assets/skeleton.json` verbatim. Blood 0.0.28 has no
+/// compile-time file include, so it is inlined here and `profile_tests.blood` fails if the two
+/// drift apart.
+pub const SKELETON_JSON: str = r#"{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "cloudflare-doh",
+        "server": "1.1.1.1",
+        "domain_resolver": "local-dns",
+        "detour": "proxy"
+      },
+      {
+        "type": "local",
+        "tag": "local-dns",
+        "detour": "direct"
+      }
+    ],
+    "strategy": "ipv4_only",
+    "final": "cloudflare-doh"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "",
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "gvisor",
+      "mtu": 1350
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "",
+      "server_port": 443,
+      "uuid": "",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "",
+          "short_id": ""
+        }
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": {
+      "server": "local-dns",
+      "strategy": "ipv4_only"
+    },
+    "rules": [
+      {
+        "ip_version": 6,
+        "action": "reject"
+      },
+      {
+        "port": 53,
+        "action": "hijack-dns"
+      },
+      {
+        "inbound": "tun-in",
+        "action": "sniff"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "outbound": "proxy"
+      }
+    ]
+  }
+}
+"#
+
+/// The skeleton text new profiles start from.
+pub fn skeleton() -> str { SKELETON_JSON.clone() }

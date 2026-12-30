@@ -1,0 +1,43 @@
+namespace singswitch.readiness
+
+test "blank values and legacy sentinels are not set" {
+    assert !is_set("")
+    assert !is_set("   ")
+    assert !is_set(" TODO_UUID ")
+    assert is_set("TODO_ish-password")
+    assert is_set("example.com")
+}
+
+test "required fields follow the outbound type" {
+    assert required("vless") == [.Server, .Uuid]
+    assert required("tuic") == [.Server, .Uuid]
+    assert required("shadowsocks") == [.Server, .Password]
+    assert required("wireguard") == [.Server]
+}
+
+test "tls fields depend on the switches, never on the short id" {
+    assert required_tls(singswitch.form.Model {}) == [.ServerName, .RealityPublicKey]
+    assert required_tls(singswitch.form.Model { reality_enabled: false }) == [.ServerName]
+    assert required_tls(singswitch.form.Model { tls_enabled: false, reality_enabled: false }) == []
+}
+
+test "labels and keys" {
+    assert join_labels([]) == ""
+    assert join_labels([.Server]) == "server address"
+    assert join_labels([.Server, .Uuid]) == "server address and UUID"
+    assert join_labels([.Server, .Uuid, .ServerName]) == "server address, UUID and TLS server name"
+    assert Field.RealityPublicKey.key() == "public_key"
+    let e = singswitch.Error.profile_incomplete("home", labels([.Server, .Password]))
+    assert e.message == "home needs server address and password before it can connect"
+}
+
+test "tun advisory names the failure it sees" {
+    assert tun_advisory(singswitch.form.Model {}).is_none()
+    let silent = singswitch.form.Model { has_tun_inbound: true, tun_auto_route: false, tun_strict_route: false }
+    assert (tun_advisory(silent) ?? "").starts_with("the tun inbound sets no routes")
+    let off = singswitch.form.Model { has_tun_inbound: true, tun_auto_route: false, tun_route_keys_present: true }
+    assert (tun_advisory(off) ?? "").starts_with("auto_route is off")
+    let leaky = singswitch.form.Model { has_tun_inbound: true, tun_strict_route: false, tun_route_keys_present: true }
+    assert (tun_advisory(leaky) ?? "").starts_with("strict_route is off")
+    assert tun_advisory(singswitch.form.Model { has_tun_inbound: true, tun_route_keys_present: true }).is_none()
+}

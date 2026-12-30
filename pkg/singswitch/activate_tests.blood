@@ -1,0 +1,95 @@
+namespace singswitch.activate
+
+priv fn refusal(l: singswitch.Layout, target: str) -> str needs { std.sys.Fs } {
+    try { let _ = activate(l, target)?; "" } catch { e => e.message }
+}
+
+test "activate swaps the link and rollback restores the previous one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-activate-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        let home = singswitch.profile.create_from_skeleton(l.profiles_dir, "home")?
+        let work = singswitch.profile.create_from_skeleton(l.profiles_dir, "work")?
+
+        let first = activate(l, home)?
+        assert !first.known()
+        assert first.description() == "the previous configuration"
+        assert singswitch.profile.active_name(l)? == .Some("home")
+        assert std.sys.Fs.read_link(l.active_config_path)? == home
+
+        let second = activate(l, work)?
+        assert second.known() && second.description() == "home"
+        assert singswitch.profile.active_name(l)? == .Some("work")
+        assert !std.sys.Fs.exists("${l.active_config_path}.singswitch-staging")?
+
+        second.rollback()?
+        assert singswitch.profile.active_name(l)? == .Some("home")
+        let none = try first.rollback()
+        if none is .Err(e) { assert e.code == .Service } else { assert false }
+
+        clear(l)?
+        clear(l)?
+        assert singswitch.profile.active_name(l)?.is_none()
+        assert std.sys.Fs.exists(home)?
+    }
+}
+
+test "activate refuses anything that is not a profile in the store" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-activate-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        let _ = singswitch.profile.create_from_skeleton(l.profiles_dir, "home")?
+        let outside = t.join("outside.json")?
+        std.sys.Fs.write(outside, std.bytes.of_str("{}"))?
+
+        assert refusal(l, outside).starts_with("refusing to activate")
+        assert refusal(l, std.path.join(l.profiles_dir, "../outside.json")).starts_with("refusing to activate")
+        assert refusal(l, "profiles/home.json").starts_with("refusing to activate")
+        assert refusal(l, std.path.join(l.profiles_dir, "-x.json")).starts_with("refusing to activate")
+        assert refusal(l, std.path.join(l.profiles_dir, "nope.json")) == "there is no profile named \"nope\""
+
+        // A profile that is itself a symlink must resolve inside the store.
+        std.sys.Fs.symlink(outside, std.path.join(l.profiles_dir, "escape.json"))?
+        assert refusal(l, std.path.join(l.profiles_dir, "escape.json")).ends_with("it links outside ${l.profiles_dir}")
+        std.sys.Fs.symlink("home.json", std.path.join(l.profiles_dir, "alias.json"))?
+        let _ = activate(l, std.path.join(l.profiles_dir, "alias.json"))?
+        assert singswitch.profile.active_name(l)? == .Some("alias")
+        std.sys.Fs.make_dir_all(std.path.join(l.profiles_dir, "dir.json"))?
+        assert refusal(l, std.path.join(l.profiles_dir, "dir.json")).ends_with("it is not a regular file")
+    }
+}
+
+test "exclusive writes never clobber or follow a planted link" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-activate-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("new.json")?
+        write_new_file_exclusive(p, std.bytes.of_str("one"), 0o644u32)?
+        let again = try write_new_file_exclusive(p, std.bytes.of_str("two"), 0o644u32)
+        if again is .Err(e) { assert e.kind is .Exists } else { assert false }
+        assert std.sys.Fs.read_text(p)? == "one"
+        let victim = t.join("victim")?
+        std.sys.Fs.write(victim, std.bytes.of_str("keep"))?
+        let planted = t.join("planted.json")?
+        std.sys.Fs.symlink(victim, planted)?
+        assert (try write_new_file_exclusive(planted, std.bytes.of_str("x"), 0o644u32)).is_err()
+        assert std.sys.Fs.read_text(victim)? == "keep"
+        let st = std.sys.Fs.stat(p)?
+        assert (st.mode.to_u64() & 0o777) == 0o644
+    }
+}
+
+test "atomic writes replace the file and leave no temp files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-activate-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("sub/file.json")?
+        write_file_atomic(p, std.bytes.of_str("a"), 0o644u32)?
+        write_file_atomic(p, std.bytes.of_str("b"), 0o644u32)?
+        assert std.sys.Fs.read_text(p)? == "b"
+        let names = [e.name.clone() for e in std.sys.Fs.list(t.join("sub")?)?]
+        assert names == ["file.json"]
+    }
+}

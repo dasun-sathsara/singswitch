@@ -1,0 +1,112 @@
+/// What a profile still needs before it can connect.
+///
+/// Readiness is a predicate over the parsed document, conditioned on the outbound type and the
+/// TLS/Reality switches. An older design scanned the raw text for `TODO_*` sentinels: it
+/// false-flagged a password containing `TODO_`, treated an unreadable file as ready, and could
+/// only say "replace TODO_ markers" instead of naming a field. `sing-box check` stays the
+/// separate, authoritative answer to "is this valid".
+namespace singswitch.readiness
+
+/// A field the guided form can fill, used to report what is missing.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Server
+    Uuid
+    Password
+    ServerName
+    RealityPublicKey
+    RealityShortId
+}
+
+/// Stable machine name, matching the `--set` key, so a script can map a missing field straight
+/// back to the command that fills it.
+pub fn Field.key(f: Field) -> str {
+    match f {
+        .Server => "server"
+        .Uuid => "uuid"
+        .Password => "password"
+        .ServerName => "server_name"
+        .RealityPublicKey => "public_key"
+        .RealityShortId => "short_id"
+    }
+}
+
+/// Human label for banners and the editor strip.
+pub fn Field.label(f: Field) -> str {
+    match f {
+        .Server => "server address"
+        .Uuid => "UUID"
+        .Password => "password"
+        .ServerName => "TLS server name"
+        .RealityPublicKey => "Reality public key"
+        .RealityShortId => "Reality short ID"
+    }
+}
+
+/// Values older builds wrote into a new profile. They count as "not filled in", so existing
+/// profiles read correctly without any file being rewritten behind the user's back.
+pub const LEGACY_SENTINELS: [str; 5] = [
+    "TODO_SERVER_IP_OR_HOST",
+    "TODO_UUID",
+    "TODO_SNI_HOSTNAME",
+    "TODO_REALITY_PUBLIC_KEY",
+    "TODO_SHORT_ID",
+]
+
+/// Whether a value counts as filled in.
+pub fn is_set(value: str) -> bool {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return false }
+    for s in LEGACY_SENTINELS {
+        if s == trimmed { return false }
+    }
+    true
+}
+
+/// Fields this outbound type needs, in display order. Unknown types need only a server: an
+/// imported config is not second-guessed here, and `sing-box check` covers the rest.
+pub fn required(outbound_type: str) -> Vec<Field> {
+    match outbound_type {
+        "vless" | "vmess" | "tuic" => [.Server, .Uuid]
+        "trojan" | "hysteria2" | "anytls" | "shadowsocks" => [.Server, .Password]
+        _ => [.Server]
+    }
+}
+
+/// TLS-level fields that are required only while their switch is on. Turning TLS or Reality off
+/// used to leave a valid config permanently unready.
+pub fn required_tls(m: singswitch.form.Model) -> Vec<Field> {
+    let fields: Vec<Field> = []
+    if m.tls_enabled { fields.push(.ServerName) }
+    // Not RealityShortId: an empty short id is a legal Reality server configuration, and
+    // demanding it made such links import into a profile that could never be ready.
+    if m.reality_enabled { fields.push(.RealityPublicKey) }
+    fields
+}
+
+/// The labels of `fields`, the shape `singswitch.Error.profile_incomplete` takes.
+pub fn labels(fields: [Field]) -> Vec<str> { [f.label() for f in fields] }
+
+/// The labels for a sentence: `A`, `A and B`, or `A, B and C`.
+pub fn join_labels(fields: [Field]) -> str { singswitch.join_and(labels(fields)) }
+
+/// Warns when a declared TUN inbound routes nothing or can leak.
+///
+/// `auto_route` off means sing-box creates the interface but installs no routes, so nothing
+/// goes through it; `strict_route` off means traffic uses the tunnel but a stray socket can
+/// still find another interface. Different failures, different sentences. `.None` when there is
+/// no TUN inbound to be wrong about, or both switches are on. A file that omits both keys counts
+/// as off: sing-box defaults them to false.
+pub fn tun_advisory(m: singswitch.form.Model) -> Option<str> {
+    if !m.has_tun_inbound { return .None }
+    if !m.tun_auto_route {
+        if m.tun_route_keys_present {
+            return .Some("auto_route is off: this profile does not install routes, so traffic bypasses the tunnel")
+        }
+        return .Some("the tun inbound sets no routes: sing-box defaults auto_route off, so traffic bypasses the tunnel")
+    }
+    if !m.tun_strict_route {
+        return .Some("strict_route is off: some traffic can leak around the tunnel while it runs")
+    }
+    .None
+}

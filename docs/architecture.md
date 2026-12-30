@@ -138,3 +138,29 @@ Entry points the CLI and the controller call. Every one fails `singswitch.Error`
   `active_groups_from_disk`, `fetch_groups(controller, secret)`, `merge_live`,
   `select_group_member(controller, secret, group, member)`, `api_url`.
 - **`singswitch.fmt`**: `debug_str`, `debug_char` (Rust `{:?}` quoting for messages).
+
+## Core API (profile modules)
+
+All failures are `singswitch.Error` unless noted. Paths are strings; `l` is a `singswitch.Layout`.
+
+- `singswitch.readiness`: `Field` (`.key()` is the `--set` name, `.label()` the human one),
+  `is_set(value)`, `required(outbound_type)`, `required_tls(model)`, `labels(fields)` (the input
+  of `Error.profile_incomplete`), `join_labels(fields)`, `tun_advisory(model) -> Option<str>`.
+- `singswitch.form`: `Model` (field defaults describe a new profile), `Model.from_json_str`,
+  `Model.from_value`, `Model.missing()`, `Model.set_field(key, value)`,
+  `Model.apply_to_value(mut root) -> Vec<str>` (skipped sections), `Model.apply_to_json_str(raw)
+  -> Applied { text, skipped }`, `apply_set(name, content, pairs)` (what `edit --set` writes),
+  `is_managed_outbound`, `tun_index`, `outbound_index`.
+- `singswitch.profile`: `validate_name`, `is_valid_name`, `path_for`, `name_for`, `Profile`
+  (`.ready()`), `ConfigFacts` (`.tun_state()`), `extract_config_facts`, `list(profiles_dir)`
+  (sorted, ghosts skipped), `find(profiles, name)`, `read`, `write` (atomic), `create`
+  (exclusive), `create_from_skeleton`, `skeleton()`, `active_path(l)`, `active_name(l)` (only a
+  link to `<profiles_dir>/<valid>.json` names a profile), `is_profile_path`, `quote`.
+- `singswitch.source`: `path_for`, `read`, `write`, `remove`, `sourced(profiles_dir) -> Sourced {
+  names, unreadable }`.
+- `singswitch.activate`: `activate(l, target) -> Rollback` (refuses targets outside the store or
+  linking out of it), `Rollback.rollback()`, `.known()`, `.description()`, `check_target`,
+  `clear(l)`, `swap_link(link, target)`, `write_file_atomic(path, bytes, mode)`,
+  `write_new_file_exclusive(path, bytes, mode)` (fails `std.sys.IoError` so callers see `Exists`).
+- `singswitch.link`: `import(profiles_dir, name, link)` (needs `singswitch.SingBox`),
+  `profile_from_link(link)`, `outbound_from_link(link)`, `decode_base64`, `percent_decode`.
