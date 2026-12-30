@@ -20,6 +20,7 @@ test "shell_quote and applescript_literal escape exactly" {
 }
 
 test "an escaped literal never closes the AppleScript string early" {
+    let quotes: u64 = 0
     for h in HOSTILE {
         let lit = applescript_literal("printf %s ${shell_quote(h)}")
         // Every quote in the literal is escaped by an odd run of backslashes.
@@ -29,10 +30,12 @@ test "an escaped literal never closes the AppleScript string early" {
                 let run: u64 = 0
                 while run < i && lit.byte(i - run - 1) == '\\' { run += 1 }
                 assert run % 2 == 1
+                quotes += 1
             }
             i += 1
         }
     }
+    assert quotes == 4
 }
 
 @target(os: "macos")

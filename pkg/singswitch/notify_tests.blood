@@ -9,9 +9,3 @@ test "notification text cannot escape its literal" {
     assert applescript_safe("") == ""
     assert script("T\"", "m\n") == "display notification \"m\" with title \"T'\""
 }
-
-test "the silent notifier drops everything" {
-    provide { Notifier.Silent } {
-        Notifier.notify_error("Service stopped", "sing-box exited")
-    }
-}

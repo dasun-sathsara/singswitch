@@ -1,11 +1,11 @@
 namespace singswitch.ip
 
 test "location drops repeats and a redundant country code" {
-    assert IpInfo { city: "Singapore", r#region: "Singapore", country: "SG" }.formatted_location() == "Singapore"
-    assert IpInfo { city: "Colombo", r#region: "Western Province", country: "LK" }.formatted_location() == "Colombo, Western Province"
-    assert IpInfo { country: "LK" }.formatted_location() == "LK"
-    assert IpInfo { city: " Tokyo ", r#region: "tokyo", country: "Japan" }.formatted_location() == "Tokyo, Japan"
-    assert IpInfo {}.formatted_location() == ""
+    assert Info { city: "Singapore", r#region: "Singapore", country: "SG" }.formatted_location() == "Singapore"
+    assert Info { city: "Colombo", r#region: "Western Province", country: "LK" }.formatted_location() == "Colombo, Western Province"
+    assert Info { country: "LK" }.formatted_location() == "LK"
+    assert Info { city: " Tokyo ", r#region: "tokyo", country: "Japan" }.formatted_location() == "Tokyo, Japan"
+    assert Info {}.formatted_location() == ""
 }
 
 test "ipinfo bodies parse with defaults and reject junk" {

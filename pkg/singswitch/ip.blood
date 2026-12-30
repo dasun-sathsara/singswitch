@@ -9,7 +9,7 @@ pub const IP_LOOKUP_TIMEOUT_S: u64 = 10u64
 /// What ipinfo reports. Missing fields are empty. The CLI JSON names `location` `loc` and
 /// `network` `org`, as ipinfo does.
 @derive(Eq, Show)
-pub struct IpInfo {
+pub struct Info {
     pub ip: str = ""
     pub city: str = ""
     pub r#region: str = ""
@@ -24,7 +24,7 @@ pub struct IpInfo {
 ///
 /// ipinfo often repeats city and region (Singapore, Singapore), and the country code repeats the
 /// name, so duplicates are dropped and a trailing two-letter code goes when a name precedes it.
-pub fn IpInfo.formatted_location(i: IpInfo) -> str {
+pub fn Info.formatted_location(i: Info) -> str {
     let parts: Vec<str> = []
     for value in [i.city.trim(), i.r#region.trim(), i.country.trim()] {
         if value.is_empty() { continue }
@@ -36,7 +36,7 @@ pub fn IpInfo.formatted_location(i: IpInfo) -> str {
 }
 
 /// Fetches the public IP details from `url`, or `IP_INFO_URL`.
-pub fn fetch_ip_info(url: Option<str>) -> IpInfo needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+pub fn fetch_ip_info(url: Option<str>) -> Info needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
     let target = url ?? IP_INFO_URL
     let options = singswitch.net.GetOptions { max_bytes: MAX_IP_INFO_BYTES, timeout_s: IP_LOOKUP_TIMEOUT_S, accept: "application/json" }
     let r = singswitch.net.get(target, options) catch { e => fail unreachable("${e.message}", e.cause) }
@@ -45,10 +45,10 @@ pub fn fetch_ip_info(url: Option<str>) -> IpInfo needs { std.sys.Process, std.sy
 }
 
 /// Parses an ipinfo body. A field present with a non-string value makes the body unreadable.
-pub fn parse_ip_info(body: [u8]) -> IpInfo fails { singswitch.Error } {
+pub fn parse_ip_info(body: [u8]) -> Info fails { singswitch.Error } {
     let v = std.json.Value.parse_bytes(body) catch { e => fail unreadable("$e") }
     if !v.is_object() { fail unreadable("not a JSON object") }
-    IpInfo {
+    Info {
         ip: text(v, "ip")?
         city: text(v, "city")?
         r#region: text(v, "region")?
