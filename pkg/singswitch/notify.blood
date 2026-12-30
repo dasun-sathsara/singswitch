@@ -1,0 +1,65 @@
+/// Failure-only desktop notifications.
+///
+/// The UI rules reserve desktop notifications for failures the user cannot see while the window
+/// is hidden (an unexpected service drop, a failed activation). Routine state changes are never
+/// notified: the window, tray, and tooltip carry them. So the API takes a title naming the
+/// failure, never a bare message. Settings turn notifications off by providing
+/// `Notifier.Silent` instead of `Notifier.AppleScript`.
+namespace singswitch.notify
+
+/// Where failure notifications go.
+pub service Notifier {
+    /// Reports a failure the user may not be looking at. `title` names it.
+    fn notify_error(title: str, message: str)
+    /// Reports an actionable non-error event, such as a security update.
+    fn notify_info(title: str, message: str)
+}
+
+/// The macOS notification centre, through `osascript`. Best effort: a notification that cannot
+/// be shown is not worth failing the operation that raised it.
+pub layer Notifier.AppleScript: Notifier needs { std.sys.Process } {
+    fn notify_error(title: str, message: str) { let _ = send(title, message) }
+    fn notify_info(title: str, message: str) { let _ = send(title, message) }
+}
+
+/// Drops every notification.
+pub layer Notifier.Silent: Notifier {
+    fn notify_error(_title: str, _message: str) {}
+    fn notify_info(_title: str, _message: str) {}
+}
+
+priv const NOTIFY_TIMEOUT_NS: u64 = 5_000_000_000u64
+
+/// Shows one notification and reports whether osascript accepted it.
+pub fn send(title: str, message: str) -> bool needs { std.sys.Process } {
+    let o = singswitch.exec.run(singswitch.elevation.OSASCRIPT_BIN, ["-e", script(title, message)], NOTIFY_TIMEOUT_NS) catch {
+        singswitch.Error { .. } => return false
+    }
+    o.ok
+}
+
+/// The AppleScript for one notification.
+pub fn script(title: str, message: str) -> str {
+    "display notification \"${applescript_safe(message)}\" with title \"${applescript_safe(title)}\""
+}
+
+/// Text that cannot leave an AppleScript string literal: backslashes, control characters, and
+/// anything non-ASCII become spaces, double quotes become single quotes, and runs of whitespace
+/// collapse to one space.
+pub fn applescript_safe(message: str) -> str {
+    let mapped = std.bytes.Bytes.with_capacity(message.len())
+    for c in message.chars() {
+        let u: u32 = c
+        if u >= 0x80u32 || u < 0x20u32 || u == 0x7fu32 || u == 0x5cu32 {
+            mapped.push_byte(' ')
+        } else if u == 0x22u32 {
+            mapped.push_byte('\'')
+        } else {
+            mapped.push_byte(u.to_u8())
+        }
+    }
+    let text = std.text.from_utf8_lossy(mapped.view_of())
+    let words: Vec<str> = []
+    for w in text.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
