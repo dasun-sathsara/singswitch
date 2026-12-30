@@ -1,0 +1,156 @@
+/// In-memory `Tray` for tests (`Tray.Memory`) and its control service (`MemoryTrayControl`).
+///
+/// Each `provide { singswitch.mac.Tray.Memory }` starts fresh. It runs the same validation and
+/// serialization as `Tray.Live` and keeps the same rules: calls before `open` fail `NotOpen`,
+/// the event FIFO drops its oldest entry when full.
+namespace singswitch.mac
+
+/// The fd `Tray.Memory` hands out. Never readable; tests deliver events with `push_event`.
+pub const MEMORY_TRAY_FD: i32 = 1000i32
+
+priv struct MemoryTrayState {
+    priv open: bool,
+    priv opens: u64,
+    priv visual: Visual,
+    priv spinning: bool,
+    priv tooltip: str,
+    priv menu: Vec<MenuItem>,
+    priv model: str,
+    priv events: Vec<Event>,
+    priv dropped: u64,
+}
+
+priv fn empty_tray_state() -> MemoryTrayState {
+    MemoryTrayState {
+        open: false,
+        opens: 0u64,
+        visual: .Disconnected,
+        spinning: false,
+        tooltip: "",
+        menu: [],
+        model: "",
+        events: [],
+        dropped: 0u64,
+    }
+}
+
+/// Inspection and event injection paired with `Tray.Memory`.
+pub service MemoryTrayControl {
+    /// Whether the fake status item exists.
+    fn is_open() -> bool
+    /// How many times `open` created the status item (idempotent reopens don't count).
+    fn open_count() -> u64
+    /// Last visual set.
+    fn visual() -> Visual
+    /// Whether the last `set_visual` asked to spin (only kept for `Transitioning`, as in the shim).
+    fn spinning() -> bool
+    /// Last tooltip set.
+    fn tooltip() -> str
+    /// Last menu set.
+    fn menu() -> Vec<MenuItem>
+    /// The wire text `Tray.Live` would have sent for the last menu.
+    fn menu_model() -> str
+    /// Queues an event as the native side would (dropping the oldest past `EVENT_QUEUE_CAP`).
+    fn push_event(e: Event)
+}
+
+pub layer Tray.Memory: Tray, MemoryTrayControl {
+    let state: Shared<Mutex<MemoryTrayState>> = Shared.new_mutex(empty_tray_state())
+
+    fn open() -> i32 fails { Error } {
+        state.with_mutex { mut st =>
+            if !st.open {
+                st.open = true
+                st.opens += 1u64
+                st.dropped = 0u64
+            }
+        }
+        MEMORY_TRAY_FD
+    }
+
+    fn close() {
+        state.with_mutex { mut st =>
+            st.open = false
+            st.events.clear()
+        }
+    }
+
+    fn set_visual(v: Visual, spinning: bool) fails { Error } {
+        state.with_mutex { mut st =>
+            if !st.open { fail Error.NotOpen }
+            st.visual = v
+            st.spinning = spinning && v == Visual.Transitioning
+        }
+    }
+
+    fn set_tooltip(text: str) fails { Error } {
+        check_tooltip(text)?
+        state.with_mutex { mut st =>
+            if !st.open { fail Error.NotOpen }
+            st.tooltip = text.clone()
+        }
+    }
+
+    fn set_menu(items: [MenuItem]) fails { Error } {
+        let model: str = encode_menu(items)?
+        state.with_mutex { mut st =>
+            if !st.open { fail Error.NotOpen }
+            st.menu = items.to_vec()
+            st.model = model.clone()
+        }
+    }
+
+    fn next_event() -> Option<Event> {
+        state.with_mutex { mut st =>
+            if !st.open || st.events.is_empty() {
+                Option<Event>.None
+            } else {
+                let ev: Event = st.events[0]
+                st.events.drop_front(1u64)
+                .Some(ev)
+            }
+        }
+    }
+
+    fn dropped_events() -> u64 {
+        state.with_mutex { mut st => st.dropped }
+    }
+
+    fn is_open() -> bool {
+        state.with_mutex { mut st => st.open }
+    }
+
+    fn open_count() -> u64 {
+        state.with_mutex { mut st => st.opens }
+    }
+
+    fn visual() -> Visual {
+        state.with_mutex { mut st => st.visual }
+    }
+
+    fn spinning() -> bool {
+        state.with_mutex { mut st => st.spinning }
+    }
+
+    fn tooltip() -> str {
+        state.with_mutex { mut st => st.tooltip.clone() }
+    }
+
+    fn menu() -> Vec<MenuItem> {
+        state.with_mutex { mut st => st.menu.clone() }
+    }
+
+    fn menu_model() -> str {
+        state.with_mutex { mut st => st.model.clone() }
+    }
+
+    fn push_event(e: Event) {
+        state.with_mutex { mut st =>
+            if st.events.len() >= EVENT_QUEUE_CAP {
+                st.events.drop_front(1u64)
+                st.dropped += 1u64
+            }
+            st.events.push(e)
+        }
+    }
+}
