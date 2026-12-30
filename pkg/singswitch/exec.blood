@@ -1,0 +1,224 @@
+/// Bounded child-process runs: a deadline, capped capture, and the `sudo -n` wrapper.
+///
+/// Every external command SingSwitch runs (`launchctl`, `curl`, `sing-box`, `osascript`,
+/// `shasum`, `tar`) goes through `run_with`, so the timeout and capture rules cannot drift
+/// between callers. A missing binary or a spawn failure is an `Error`; a nonzero exit or a
+/// timeout is an `Outcome` the caller judges.
+namespace singswitch.exec
+
+/// Default budget for a privileged or helper command, so a hung `launchctl` cannot wedge a
+/// switch.
+pub const DEFAULT_TIMEOUT_NS: u64 = 30_000_000_000u64
+
+/// Bytes kept per stream. The rest is still read and dropped: closing a pipe at the limit would
+/// hand the child a broken pipe and change its exit status.
+pub const MAX_CAPTURE_BYTES: u64 = 65_536u64
+
+/// `sudo`, named by absolute path: a user-writable `PATH` entry must never choose what runs
+/// with root's authority.
+pub const SUDO_BIN: str = "/usr/bin/sudo"
+
+/// How long one pipe wait blocks before the deadline is looked at again.
+priv const SLICE_NS: u64 = 50_000_000u64
+
+/// What a finished (or killed) child produced.
+@derive(Eq, Show)
+pub struct Outcome {
+    /// The child exited with status 0.
+    pub ok: bool
+    /// The exit code, or `.None` when a signal ended it (including the timeout kill).
+    pub code: Option<u8>
+    /// Captured stdout, at most `max_capture_bytes`, decoded lossily so a diagnostic around
+    /// invalid UTF-8 survives.
+    pub stdout: str
+    /// Captured stderr, bounded and decoded the same way.
+    pub stderr: str
+    /// The deadline passed and the child (and its process group) was killed.
+    pub timed_out: bool = false
+    /// Every stdout byte the child wrote, including those past the capture cap.
+    pub stdout_len: u64 = 0
+}
+
+/// Stdout and stderr as one string: both trimmed and joined by a newline when both have text,
+/// else whichever has text, untouched.
+pub fn Outcome.combined(o: Outcome) -> str {
+    let out = o.stdout.trim()
+    let err = o.stderr.trim()
+    if !out.is_empty() && !err.is_empty() { return "$out\n$err" }
+    if !out.is_empty() { return o.stdout.clone() }
+    if !err.is_empty() { return o.stderr.clone() }
+    ""
+}
+
+/// Fails `err` when `o` timed out, with the child's last output appended to the message: the
+/// app shows `message` and `hints`, and a wedged child's last words are the only clue.
+pub fn Outcome.or_timeout(move o: Outcome, move err: singswitch.Error) -> Outcome fails { singswitch.Error } {
+    if !o.timed_out { return o }
+    let tail = o.combined()
+    if tail.is_empty() { fail err }
+    let msg = "${err.message}:\n$tail"
+    fail err.with_message(msg)
+}
+
+/// Knobs for `run_with`.
+pub struct Options {
+    /// Written to the child's stdin, which is then closed. Empty means stdin is `/dev/null`.
+    pub stdin: Vec<u8> = []
+    /// Wall budget from spawn; `0` means none.
+    pub timeout_ns: u64 = DEFAULT_TIMEOUT_NS
+    /// Bytes kept per stream.
+    pub max_capture_bytes: u64 = MAX_CAPTURE_BYTES
+}
+
+/// Runs `program` with `args` under `timeout_ns`, capturing both streams.
+pub fn run(program: str, args: [str], timeout_ns: u64) -> Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    run_with(program, args, Options { timeout_ns })?
+}
+
+/// `run`, failing with the standard timeout error (`<program> timed out after Ns`) instead of
+/// returning a timed-out `Outcome`.
+pub fn run_bounded(program: str, args: [str], timeout_ns: u64) -> Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    run(program, args, timeout_ns)?.or_timeout(timeout_error(program, timeout_ns))?
+}
+
+/// The error a timed-out helper command reports.
+pub fn timeout_error(program: str, timeout_ns: u64) -> singswitch.Error {
+    singswitch.Error.service("$program timed out after ${timeout_ns / 1_000_000_000u64}s")
+        .with_hint("check the command is not waiting on stdin")
+}
+
+/// Runs `program` under `options`. The child leads its own process group, so a timeout kills
+/// whatever it started too.
+pub fn run_with(program: str, args: [str], options: Options) -> Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let piped = !options.stdin.is_empty()
+    let spawn = std.sys.SpawnOptions {
+        stdin: if piped { .Pipe } else { .Null }
+        stdout: .Capture
+        stderr: .Capture
+        own_group: true
+        reset_sigpipe: true
+    }
+    let started = std.perf.now_ns()
+    let io = std.sys.spawn_io(cmd, spawn) catch {
+        e => fail singswitch.Error.general("could not run $program: $e").with_cause("$e")
+    }
+    let deadline = if options.timeout_ns == 0u64 { std.u64.MAX } else { started + options.timeout_ns }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_len: u64 = 0
+    let end = if piped { feed(mut io, options.stdin) } else { PumpEnd.Done }
+    if end is .Done {
+        end = pump(mut io, mut out, mut err, mut out_len, deadline, options.max_capture_bytes)
+    }
+    match end {
+        .Done => {
+            let exit = io.close_exit() catch { e => fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e") }
+            let code: Option<u8> = if exit is .Code { code } { .Some(code) } else { .None }
+            Outcome {
+                ok: code == .Some(0u8)
+                code
+                stdout: std.text.from_utf8_lossy(out.view_of())
+                stderr: std.text.from_utf8_lossy(err.view_of())
+                stdout_len: out_len
+            }
+        }
+        .TimedOut => {
+            io.abort()
+            Outcome {
+                ok: false
+                code: .None
+                stdout: std.text.from_utf8_lossy(out.view_of())
+                stderr: std.text.from_utf8_lossy(err.view_of())
+                timed_out: true
+                stdout_len: out_len
+            }
+        }
+        .Failed(e) => {
+            io.abort()
+            fail singswitch.Error.general("could not read the output of $program: $e").with_cause("$e")
+        }
+    }
+}
+
+/// Runs `program` through `sudo -n`. `-n` makes sudo refuse instead of prompting, so a GUI or
+/// background process never hangs on a password it cannot type; a refusal becomes
+/// `Error.sudo_not_configured`.
+pub fn sudo(program: str, args: [str], timeout_ns: u64) -> Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    let full = sudo_argv(program, args)
+    let o = run_bounded(SUDO_BIN, full, timeout_ns)?
+    if !o.ok {
+        let text = o.combined()
+        if singswitch.service.is_sudo_refusal(text) { fail singswitch.Error.sudo_not_configured(text) }
+    }
+    o
+}
+
+/// The argument list `sudo` receives: `-n`, the program, then its arguments.
+pub fn sudo_argv(program: str, args: [str]) -> Vec<str> {
+    let full: Vec<str> = ["-n", program.clone()]
+    for a in args { full.push(a.clone()) }
+    full
+}
+
+priv enum PumpEnd {
+    Done
+    TimedOut
+    Failed(std.sys.IoError)
+}
+
+/// Writes `input` to the child's stdin, then closes it so the child sees EOF.
+priv fn feed(mut io: std.sys.IoChild, input: [u8]) -> PumpEnd needs { std.sys.Process } {
+    let r = try io.write_all(input)
+    io.close_stdin()
+    match r {
+        .Ok(_) => .Done
+        // The child stopped reading early (it may have failed on its own); its output says why.
+        .Err(std.sys.IoError { kind: .BrokenPipe, .. }) => .Done
+        .Err(e) => .Failed(e)
+    }
+}
+
+/// Reads both streams until each reaches EOF or the deadline passes.
+priv fn pump(mut io: std.sys.IoChild, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes, mut out_len: u64, deadline: u64, cap: u64) -> PumpEnd {
+    let scratch = std.bytes.Bytes.new()
+    let out_open = true
+    let err_open = true
+    while out_open || err_open {
+        let now = std.perf.now_ns()
+        if now >= deadline { return .TimedOut }
+        let wait = std.num.min(deadline - now, SLICE_NS)
+        if out_open {
+            scratch.clear()
+            let r = try io.read_stdout_within(mut scratch, wait)
+            match move r {
+                .Ok(0) => out_open = false
+                .Ok(n) => {
+                    out_len += n
+                    keep(mut out, scratch.view_of(), cap)
+                }
+                .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
+            }
+        }
+        if err_open {
+            scratch.clear()
+            // While stdout is open its wait already blocked; stderr is only polled.
+            let w = if out_open { 0u64 } else { wait }
+            let r = try io.read_stderr_within(mut scratch, w)
+            match move r {
+                .Ok(0) => err_open = false
+                .Ok(_) => keep(mut err, scratch.view_of(), cap)
+                .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
+            }
+        }
+    }
+    .Done
+}
+
+/// Appends as much of `chunk` as fits under `cap`.
+priv fn keep(mut into: std.bytes.Bytes, chunk: [u8], cap: u64) {
+    if into.len() >= cap { return }
+    let room = cap - into.len()
+    if chunk.len() <= room { into.push_bytes(chunk) } else { into.push_bytes(chunk[0..room]) }
+}

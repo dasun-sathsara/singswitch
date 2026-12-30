@@ -1,0 +1,42 @@
+/// Text formatting shared by messages that quote untrusted input.
+namespace singswitch.fmt
+
+/// `s` in double quotes with quotes, backslashes, and control characters escaped, the way Rust's
+/// `{:?}` writes a string. Messages quote names and URLs this way so a stray newline or quote in
+/// untrusted input stays visible instead of reshaping the message.
+pub fn debug_str(s: str) -> str {
+    let out = "\""
+    for c in s.chars() { push_escaped(mut out, c, '"') }
+    out.push("\"")
+    out
+}
+
+/// `c` in single quotes, escaped like `debug_str`.
+pub fn debug_char(c: std.text.Char) -> str {
+    let out = "'"
+    push_escaped(mut out, c, '\'')
+    out.push("'")
+    out
+}
+
+priv fn push_escaped(mut out: str, c: std.text.Char, quote: u8) {
+    let u: u32 = c
+    if u == quote.to_u32() || u == 0x5cu32 {
+        out.push("\\")
+        std.text.push_char(mut out, c)
+    } else if u == 0x0au32 {
+        out.push("\\n")
+    } else if u == 0x0du32 {
+        out.push("\\r")
+    } else if u == 0x09u32 {
+        out.push("\\t")
+    } else if u == 0u32 {
+        out.push("\\0")
+    } else if u < 0x20u32 || u == 0x7fu32 {
+        out.push("\\u{")
+        std.text.push_hex_u64(mut out, u.to_u64(), 0u64)
+        out.push("}")
+    } else {
+        std.text.push_char(mut out, c)
+    }
+}

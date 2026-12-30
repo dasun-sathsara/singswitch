@@ -1,0 +1,68 @@
+/// The privileged commands SingSwitch runs through `sudo -n`, as one table.
+///
+/// The generated `/etc/sudoers.d/singswitch` rules and the argument lists `singswitch.service`
+/// runs both come from `argv`, so the grant and the call cannot drift apart: sudo matches the
+/// whole argv as one string, and a mismatch is a password prompt `-n` turns into a refusal.
+namespace singswitch.sudoers
+
+/// One granted command.
+///
+/// There is no rule for swapping the active profile symlink: the installer hands the config
+/// directory to the user, who already writes the profiles it points at. The old
+/// `ln -sfn <profiles>/*.json <config>` grant let the `*` cross `/`, which covered `../`
+/// traversal to any file on the machine.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    /// `launchctl print <target>`
+    Print
+    /// `launchctl kickstart -k <target>`
+    Kickstart
+    /// `launchctl bootout <target>`
+    Bootout
+    /// `launchctl bootstrap system <plist>`
+    Bootstrap
+}
+
+/// Every rule, in sudoers order.
+pub const RULES: [Rule; 4] = [Rule.Print, Rule.Kickstart, Rule.Bootout, Rule.Bootstrap]
+
+/// The exact argv for `rule` on `l`, program first.
+pub fn argv(l: singswitch.Layout, rule: Rule) -> Vec<str> {
+    match rule {
+        .Print => [l.ctl_bin.clone(), "print", l.launchd_target.clone()]
+        .Kickstart => [l.ctl_bin.clone(), "kickstart", "-k", l.launchd_target.clone()]
+        .Bootout => [l.ctl_bin.clone(), "bootout", l.launchd_target.clone()]
+        .Bootstrap => [l.ctl_bin.clone(), "bootstrap", "system", l.plist_path.clone()]
+    }
+}
+
+/// The command as a sudoers rule writes it.
+pub fn rule_command(l: singswitch.Layout, rule: Rule) -> str { std.text.join(argv(l, rule), " ") }
+
+/// The complete `/etc/sudoers.d/singswitch` file for `user`.
+pub fn render(l: singswitch.Layout, user: str) -> str fails { singswitch.Error } {
+    validate_user(user)?
+    let out = "# Managed by singswitch. Do not edit by hand.\n"
+    out.push("# Regenerate with: singswitch print-sudoers --user $user\n")
+    out.push("#\n")
+    out.push("# Each rule is scoped to one exact command so that a compromised\n")
+    out.push("# user account cannot use these grants to run arbitrary code as root.\n")
+    for rule in RULES {
+        out.push("$user ALL=(root) NOPASSWD: ${rule_command(l, rule)}\n")
+    }
+    out
+}
+
+/// Rejects user names that could inject sudoers directives or whitespace: 1 to 32 bytes of
+/// ASCII letters, digits, `_`, `-`, and `.`.
+pub fn validate_user(user: str) fails { singswitch.Error } {
+    if user.is_empty() { fail singswitch.Error.general("sudoers user must not be empty") }
+    if user.len() > 32 { fail singswitch.Error.general("sudoers user ${singswitch.fmt.debug_str(user)} is too long") }
+    for c in user.chars() {
+        let u: u32 = c
+        let ok = u < 128u32 && (std.text.is_ascii_alnum(u.to_u8()) || u == 0x5fu32 || u == 0x2du32 || u == 0x2eu32)
+        if !ok {
+            fail singswitch.Error.general("sudoers user ${singswitch.fmt.debug_str(user)} contains an unsupported character ${singswitch.fmt.debug_char(c)}")
+        }
+    }
+}

@@ -1,0 +1,385 @@
+/// The sing-box daemon as a service: run state, health samples, and launchd control.
+///
+/// Code that restarts, stops, or probes the daemon asks `needs { Daemon }`. `main` provides
+/// `Daemon.Launchd(layout)`, which drives the system LaunchDaemon through the scoped sudo rules
+/// in `sudoers.blood`; tests provide `Daemon.Memory` and script it through
+/// `Daemon.MemoryControl`. Windows service control (`winsw`, the RPC agent) is not ported.
+namespace singswitch.service
+
+/// Coarse operational state of the daemon.
+@derive(Copy, Eq, Show)
+pub enum RunState {
+    Running
+    Stopped
+    Error
+}
+
+/// The lowercase word the CLI JSON contract uses.
+pub fn RunState.as_str(s: RunState) -> str {
+    match s {
+        .Running => "running"
+        .Stopped => "stopped"
+        .Error => "error"
+    }
+}
+
+/// One liveness sample of the daemon.
+///
+/// Comparing two post-restart samples separated by a settle delay tells a healthy start from a
+/// KeepAlive crash loop, where `launchctl print` still says `running` while the process cycles
+/// underneath.
+@derive(Eq, Show)
+pub struct Health {
+    pub state: RunState
+    pub pid: Option<u32> = .None
+    /// launchd's `runs` counter.
+    pub restarts: Option<u64> = .None
+    pub last_exit: Option<str> = .None
+    pub detail: str = ""
+}
+
+/// A sample that knows only the state.
+pub fn Health.unknown(state: RunState) -> Health { Health { state } }
+
+/// Why `h` shows the daemon died or restarted since `baseline`, or `.None` when it looks
+/// healthy.
+///
+/// Both samples must be taken after the intentional restart, so the restart itself is not
+/// counted against the run and restart counters.
+pub fn Health.crashed_since(h: Health, baseline: Health) -> Option<str> {
+    if h.state != .Running { return .Some("service is ${h.state.as_str()}") }
+    match (baseline.restarts, h.restarts) {
+        (.Some(base_r), .Some(curr_r)) if curr_r > base_r => {
+            let count = curr_r - base_r
+            let noun = if count == 1u64 { "time" } else { "times" }
+            return .Some("service restarted $count $noun while starting up")
+        }
+        _ => {}
+    }
+    match (baseline.pid, h.pid) {
+        (.Some(base_pid), .Some(curr_pid)) if base_pid > 0u32 && curr_pid > 0u32 && curr_pid != base_pid => {
+            return .Some("service was replaced by a new process (pid $base_pid became $curr_pid)")
+        }
+        _ => {}
+    }
+    if h.last_exit is .Some(curr_exit) {
+        if !curr_exit.is_empty() && baseline.last_exit != .Some(curr_exit.clone()) {
+            return .Some("service exited with $curr_exit")
+        }
+    }
+    .None
+}
+
+/// Lifecycle control over the daemon.
+pub service Daemon {
+    /// Restarts the daemon, loading it first when launchd does not know it.
+    fn restart() fails { singswitch.Error }
+    /// Stops and unloads the daemon. Stopping a daemon that is not loaded succeeds.
+    fn stop() fails { singswitch.Error }
+    /// Samples the daemon's state.
+    fn probe() -> Health fails { singswitch.Error }
+}
+
+/// Whether command output shows `sudo -n` declined for lack of a NOPASSWD rule.
+pub fn is_sudo_refusal(output: str) -> bool {
+    let lowered = std.text.ascii_lower_str(output)
+    for marker in ["a password is required", "a terminal is required", "no tty present", "sudo: a password", "is not allowed to execute", "may not run"] {
+        if lowered.contains(marker) { return true }
+    }
+    false
+}
+
+/// The next step for every launchctl failure: the sudo rules are the usual culprit.
+pub const REPAIR_HINT: str = "repair the scoped sudo rules with: sudo bash scripts/install-macos.sh"
+
+/// Whether launchctl output says the service is not loaded.
+pub fn launchd_not_loaded(output: str) -> bool {
+    let lowered = std.text.ascii_lower_str(output)
+    for marker in ["could not find service", "could not find specified service", "no such process", "service is not loaded", "not find service"] {
+        if lowered.contains(marker) { return true }
+    }
+    false
+}
+
+/// Extracts a `Health` sample from `launchctl print` output. Each field comes from the first line
+/// that names it; anything unparsable stays unknown.
+pub fn parse_launchd_print(text: str) -> Health {
+    let h = Health.unknown(.Stopped)
+    let seen_state = false
+    let seen_pid = false
+    let seen_runs = false
+    let seen_exit = false
+    for line in text.lines() {
+        let t = line.trim_start()
+        if !seen_state {
+            if assignment(t, "state") is .Some(rest) {
+                let raw = first_word(rest)
+                if !raw.is_empty() {
+                    seen_state = true
+                    // Only `running` is Running. `exited` stays Stopped: with KeepAlive, launchd
+                    // respawns through an `exited` window, and calling that an error would flash
+                    // "service failed" on every normal restart.
+                    h.state = if std.text.eq_ignore_ascii_case(raw, "running") { .Running } else { .Stopped }
+                    h.detail = "state = $raw"
+                }
+            }
+        }
+        if !seen_pid {
+            if assignment(t, "pid") is .Some(rest) {
+                let digits = leading_digits(rest)
+                if !digits.is_empty() {
+                    seen_pid = true
+                    h.pid = parse_u32(digits)
+                }
+            }
+        }
+        if !seen_runs {
+            if assignment(t, "runs") is .Some(rest) {
+                let digits = leading_digits(rest)
+                if !digits.is_empty() {
+                    seen_runs = true
+                    h.restarts = parse_u64(digits)
+                }
+            }
+        }
+        if !seen_exit {
+            let code = assignment(t, "last exit code")
+            let rest = if code.is_some() { code } else { assignment(t, "last exit status") }
+            if rest is .Some(r) {
+                if !r.is_empty() {
+                    seen_exit = true
+                    let value = r.trim()
+                    if !value.contains("never exited") && value != "0" { h.last_exit = .Some(value.clone()) }
+                }
+            }
+        }
+    }
+    h
+}
+
+/// For `key = value` (spaces optional around `=`), the text after `=` with leading spaces
+/// dropped.
+priv fn assignment(line: str, key: str) -> Option<str> {
+    if !line.starts_with(key) { return .None }
+    let rest = line[key.len()..line.len()].trim_start()
+    if !rest.starts_with("=") { return .None }
+    .Some(rest[1..rest.len()].trim_start())
+}
+
+priv fn first_word(s: str) -> str {
+    let end: u64 = 0
+    while end < s.len() && !std.text.is_ascii_space(s.byte(end)) { end += 1 }
+    s[0..end].clone()
+}
+
+priv fn leading_digits(s: str) -> str {
+    let end: u64 = 0
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    s[0..end].clone()
+}
+
+priv fn parse_u64(digits: str) -> Option<u64> {
+    let n = std.num.parse_u64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(n)
+}
+
+priv fn parse_u32(digits: str) -> Option<u32> {
+    let .Some(n) = parse_u64(digits) else { return .None }
+    if n > 4294967295u64 { .None } else { .Some(n.to_u32()) }
+}
+
+// ---------------------------------------------------------------------------
+// launchd
+// ---------------------------------------------------------------------------
+
+/// Drives the system LaunchDaemon with `sudo -n launchctl`, running exactly the argument lists
+/// `singswitch.sudoers` grants.
+pub layer Daemon.Launchd(move layout: singswitch.Layout): Daemon needs { std.sys.Process } {
+    fn restart() fails { singswitch.Error } { launchd_restart(layout)? }
+    fn stop() fails { singswitch.Error } { launchd_stop(layout)? }
+    fn probe() -> Health fails { singswitch.Error } { launchd_probe(layout)? }
+}
+
+priv fn ctl(l: singswitch.Layout, rule: singswitch.sudoers.Rule) -> singswitch.exec.Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    let argv = singswitch.sudoers.argv(l, rule)
+    singswitch.exec.sudo(argv[0], argv.view_of()[1..argv.len()], singswitch.exec.DEFAULT_TIMEOUT_NS)?
+}
+
+priv fn launchd_probe(l: singswitch.Layout) -> Health needs { std.sys.Process } fails { singswitch.Error } {
+    probe_result(ctl(l, .Print)?)?
+}
+
+priv fn launchd_stop(l: singswitch.Layout) needs { std.sys.Process } fails { singswitch.Error } {
+    stop_result(ctl(l, .Bootout)?)?
+}
+
+/// `kickstart -k`, falling back to bootout + bootstrap.
+///
+/// There is no "is it loaded" probe first: a kickstart of an unloaded service fails into the
+/// fallback, whose bootout leg is a no-op when nothing is loaded, and the bootstrap leg is the
+/// only way to start an unloaded service. That saves a `sudo launchctl print` per restart.
+priv fn launchd_restart(l: singswitch.Layout) needs { std.sys.Process } fails { singswitch.Error } {
+    let kick = try run_ctl(l, .Kickstart)
+    let .Err(kick_err) = move kick else { return }
+    // A refused sudo refuses the fallback too; more prompts would only bury the cause.
+    if kick_err.is_permission() { fail kick_err }
+    let reload = try {
+        launchd_stop(l)?
+        run_ctl(l, .Bootstrap)?
+    }
+    if move reload is .Err(reload_err) {
+        if reload_err.is_permission() { fail reload_err }
+        fail singswitch.Error.service("${kick_err.message} (reload fallback also failed: ${reload_err.message})")
+    }
+}
+
+priv fn run_ctl(l: singswitch.Layout, rule: singswitch.sudoers.Rule) needs { std.sys.Process } fails { singswitch.Error } {
+    let argv = singswitch.sudoers.argv(l, rule)
+    let o = ctl(l, rule)?
+    ctl_result(argv.view_of()[1..argv.len()], o)?
+}
+
+/// Judges a `launchctl <args>` run that must succeed.
+pub fn ctl_result(args: [str], o: singswitch.exec.Outcome) fails { singswitch.Error } {
+    if o.ok { return }
+    let joined = std.text.join([a.clone() for a in args], " ")
+    fail singswitch.Error.service("launchctl $joined failed: ${singswitch.first_line(o.combined().trim())}").with_hint(REPAIR_HINT)
+}
+
+/// Judges a `launchctl print` run: not loaded reads as stopped.
+pub fn probe_result(o: singswitch.exec.Outcome) -> Health fails { singswitch.Error } {
+    let text = o.combined()
+    if o.ok { return parse_launchd_print(text) }
+    if launchd_not_loaded(text) { return Health.unknown(.Stopped) }
+    fail singswitch.Error.service("could not read the launchd service state: ${singswitch.first_line(text.trim())}").with_hint(REPAIR_HINT)
+}
+
+/// Judges a `launchctl bootout` run: a service that is not loaded is already stopped.
+pub fn stop_result(o: singswitch.exec.Outcome) fails { singswitch.Error } {
+    let text = o.combined()
+    if o.ok || launchd_not_loaded(text) { return }
+    fail singswitch.Error.service("could not stop the sing-box service: ${singswitch.first_line(text.trim())}").with_hint(REPAIR_HINT)
+}
+
+// ---------------------------------------------------------------------------
+// In-memory daemon for tests
+// ---------------------------------------------------------------------------
+
+/// One call the in-memory daemon received.
+@derive(Copy, Eq, Show)
+pub enum Call {
+    Restart
+    Stop
+    Probe
+}
+
+/// A scripted `probe` answer.
+@derive(Eq, Show)
+pub enum Sample {
+    Ok(Health)
+    Fail(singswitch.Error)
+}
+
+priv struct MemoryState {
+    /// Answers for the next probes, oldest first. When empty, probe reports `live`.
+    samples: std.VecDeque<Sample> = std.VecDeque.new<Sample>()
+    /// Failures for the next restarts and stops, oldest first.
+    restart_failures: std.VecDeque<singswitch.Error> = std.VecDeque.new<singswitch.Error>()
+    stop_failures: std.VecDeque<singswitch.Error> = std.VecDeque.new<singswitch.Error>()
+    /// What an unscripted probe reports: a well-behaved daemon, running after a successful
+    /// restart and stopped after a successful stop.
+    live: Health
+    calls: Vec<Call> = []
+    started: u32 = 0
+}
+
+/// Drives `Daemon.Memory`. Call the `Daemon.Memory.*` helpers rather than these ops.
+pub service Daemon.MemoryControl {
+    fn push_sample(move s: Sample)
+    fn fail_restart(move e: singswitch.Error)
+    fn fail_stop(move e: singswitch.Error)
+    fn set_live(move h: Health)
+    fn calls() -> Vec<Call>
+}
+
+/// A daemon that lives in memory. Each `provide` starts stopped, with nothing scripted. A
+/// successful restart makes unscripted probes report running with a fresh pid (100, 101, ...),
+/// so a test scripts only the samples it cares about (a crash loop, a dead start).
+pub layer Daemon.Memory: Daemon, Daemon.MemoryControl {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryState>> =
+        std.sync.Shared.new_mutex<MemoryState>(MemoryState { live: Health.unknown(.Stopped) })
+    fn restart() fails { singswitch.Error } {
+        let failure: Option<singswitch.Error> = .None
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.calls.push(.Restart)
+            failure = st.restart_failures.pop_front()
+            if failure.is_none() {
+                st.started += 1u32
+                st.live = Health { state: .Running, pid: .Some(99u32 + st.started), restarts: .Some(st.started.to_u64()), detail: "state = running" }
+            }
+        })
+        if move failure is .Some(e) { fail e }
+    }
+    fn stop() fails { singswitch.Error } {
+        let failure: Option<singswitch.Error> = .None
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.calls.push(.Stop)
+            failure = st.stop_failures.pop_front()
+            if failure.is_none() { st.live = Health.unknown(.Stopped) }
+        })
+        if move failure is .Some(e) { fail e }
+    }
+    fn probe() -> Health fails { singswitch.Error } {
+        let answer: Sample = .Ok(Health.unknown(.Stopped))
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.calls.push(.Probe)
+            answer = st.samples.pop_front() ?? Sample.Ok(st.live.clone())
+        })
+        match move answer {
+            .Ok(h) => h
+            .Fail(e) => fail e
+        }
+    }
+    fn push_sample(move s: Sample) {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| { st.samples.push_back(move s) })
+    }
+    fn fail_restart(move e: singswitch.Error) {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| { st.restart_failures.push_back(move e) })
+    }
+    fn fail_stop(move e: singswitch.Error) {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| { st.stop_failures.push_back(move e) })
+    }
+    fn set_live(move h: Health) {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| { st.live = move h })
+    }
+    fn calls() -> Vec<Call> {
+        let out: Vec<Call> = []
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| { out = st.calls.clone() })
+        out
+    }
+}
+
+/// Queues `h` as the answer to the next unanswered probe.
+pub fn Daemon.Memory.push_health(move h: Health) needs { Daemon.MemoryControl } { Daemon.MemoryControl.push_sample(.Ok(h)) }
+
+/// Queues a probe failure.
+pub fn Daemon.Memory.push_probe_error(move e: singswitch.Error) needs { Daemon.MemoryControl } { Daemon.MemoryControl.push_sample(.Fail(e)) }
+
+/// Makes the next restart that is not already scripted fail with `e`.
+pub fn Daemon.Memory.fail_next_restart(move e: singswitch.Error) needs { Daemon.MemoryControl } { Daemon.MemoryControl.fail_restart(e) }
+
+/// Makes the next stop that is not already scripted fail with `e`.
+pub fn Daemon.Memory.fail_next_stop(move e: singswitch.Error) needs { Daemon.MemoryControl } { Daemon.MemoryControl.fail_stop(e) }
+
+/// Sets what unscripted probes report until the next restart or stop.
+pub fn Daemon.Memory.set_live(move h: Health) needs { Daemon.MemoryControl } { Daemon.MemoryControl.set_live(h) }
+
+/// Every call received so far, in order.
+pub fn Daemon.Memory.calls() -> Vec<Call> needs { Daemon.MemoryControl } { Daemon.MemoryControl.calls() }
+
+/// How many times `call` was received.
+pub fn Daemon.Memory.count(call: Call) -> u64 needs { Daemon.MemoryControl } {
+    let n: u64 = 0
+    for c in Daemon.MemoryControl.calls() { if c == call { n += 1 } }
+    n
+}

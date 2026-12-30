@@ -1,0 +1,64 @@
+namespace singswitch.exec
+
+test "a nonzero exit is an outcome with both streams" {
+    provide { std.sys.Host } {
+        let o = run("/bin/sh", ["-c", "echo out; echo err >&2; exit 3"], DEFAULT_TIMEOUT_NS)?
+        assert !o.ok
+        assert o.code == .Some(3u8)
+        assert o.stdout == "out\n"
+        assert o.stderr == "err\n"
+        assert o.combined() == "out\nerr"
+        assert !o.timed_out
+    }
+}
+
+test "combined keeps a lone stream untouched" {
+    let o = Outcome { ok: true, code: .Some(0u8), stdout: " a \n", stderr: "  " }
+    assert o.combined() == " a \n"
+    let e = Outcome { ok: true, code: .Some(0u8), stdout: "", stderr: "b\n" }
+    assert e.combined() == "b\n"
+}
+
+test "a missing binary is an error" {
+    provide { std.sys.Host } {
+        let r = try run("/nonexistent/singswitch-test-binary", [], DEFAULT_TIMEOUT_NS)
+        assert r.is_err()
+    }
+}
+
+test "a timeout kills the child and keeps what it said" {
+    provide { std.sys.Host } {
+        let o = run("/bin/sh", ["-c", "echo partial; exec sleep 5"], 300_000_000u64)?
+        assert o.timed_out
+        assert !o.ok
+        assert o.code == .None
+        assert o.stdout == "partial\n"
+        let r = try run_bounded("/bin/sh", ["-c", "echo partial; exec sleep 5"], 300_000_000u64)
+        if r is .Err(e) {
+            assert e.code == .Service
+            assert e.message == "/bin/sh timed out after 0s:\npartial\n"
+            assert e.hints[0] == "check the command is not waiting on stdin"
+        } else { assert false }
+    }
+}
+
+test "stdin is fed and closed" {
+    provide { std.sys.Host } {
+        let o = run_with("/bin/cat", [], Options { stdin: std.bytes.of_str("hello\nworld") })?
+        assert o.ok
+        assert o.stdout == "hello\nworld"
+    }
+}
+
+test "capture is capped but every byte is counted" {
+    provide { std.sys.Host } {
+        let o = run_with("/bin/sh", ["-c", "/usr/bin/head -c 200000 /dev/zero"], Options { max_capture_bytes: 1000u64 })?
+        assert o.ok
+        assert o.stdout.len() == 1000
+        assert o.stdout_len == 200000
+    }
+}
+
+test "sudo runs -n with the program first" {
+    assert sudo_argv("/bin/launchctl", ["print", "system/x"]) == ["-n", "/bin/launchctl", "print", "system/x"]
+}
