@@ -1,0 +1,304 @@
+/// Verified sing-box release discovery, download, and staging.
+///
+/// This stops before replacing the root-owned binary: the controller owns that step, because it
+/// must stop and restart the daemon around it, and does it through
+/// `singswitch.elevation.install_singbox`. What it gets from here is a staged executable that
+/// matched the release's SHA-256 digest, came out of the archive by an ordinary relative path,
+/// and answered `version` with the expected version.
+///
+/// Hashing uses `/usr/bin/shasum -a 256` and extraction `/usr/bin/tar`: std has no audited
+/// SHA-256, and the system tools are fixed absolute paths.
+namespace singswitch.update
+
+pub const RELEASE_API: str = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+pub const MAX_RELEASE_JSON_BYTES: u64 = 2_097_152u64
+pub const MAX_ARCHIVE_BYTES: u64 = 268_435_456u64
+pub const UPDATE_TIMEOUT_S: u64 = 30u64
+pub const SHASUM_BIN: str = "/usr/bin/shasum"
+pub const TAR_BIN: str = "/usr/bin/tar"
+
+/// The release asset this build installs. The Rust build shipped Apple silicon only; an Intel
+/// Mac would need `darwin-amd64` here.
+pub const TARGET_PLATFORM: str = "darwin-arm64"
+pub const TARGET_EXTENSION: str = "tar.gz"
+
+priv const TOOL_TIMEOUT_NS: u64 = 60_000_000_000u64
+priv const VERSION_TIMEOUT_NS: u64 = 20_000_000_000u64
+
+/// A stable release asset for this platform.
+@derive(Eq, Show)
+pub struct BinaryUpdate {
+    pub version: str
+    pub asset_name: str
+    pub asset_url: str
+    /// Lowercase hex.
+    pub sha256: str
+    pub size: u64
+}
+
+/// The latest stable release when it is newer than `current_version`, else `.None`.
+pub fn check_latest(current_version: str) -> Option<BinaryUpdate> needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let current = parse_version(current_version)?
+    let options = singswitch.net.GetOptions { max_bytes: MAX_RELEASE_JSON_BYTES, timeout_s: UPDATE_TIMEOUT_S, user_agent: "singswitch-updater", accept: "application/vnd.github+json" }
+    let r = singswitch.net.get(RELEASE_API, options) catch {
+        e => {
+            if e.kind is .TooLarge { .. } { fail singswitch.Error.general("sing-box update metadata exceeded the safety limit") }
+            fail singswitch.Error.general("could not check sing-box updates: ${e.message}").with_cause(e.cause)
+        }
+    }
+    if r.status >= 400u16 { fail singswitch.Error.general("could not check sing-box updates: server replied HTTP ${r.status}") }
+    select_update(r.body.view_of(), current)?
+}
+
+/// Picks the update out of a GitHub release document, checking every field the download will
+/// trust: the exact asset name, a well-formed `sha256:` digest, a github.com URL, and a sane
+/// size. Drafts, prereleases, and versions not newer than `current` give `.None`.
+pub fn select_update(body: [u8], current: semver.Version) -> Option<BinaryUpdate> fails { singswitch.Error } {
+    let v = std.json.Value.parse_bytes(body) catch { e => fail bad_metadata("$e") }
+    let tag = singswitch.json.str_field(v, "tag_name") ?? fail bad_metadata("missing tag_name")
+    let draft = singswitch.json.bool_field(v, "draft") ?? fail bad_metadata("missing draft")
+    let prerelease = singswitch.json.bool_field(v, "prerelease") ?? fail bad_metadata("missing prerelease")
+    let .Some(assets) = v.get_view("assets") else { fail bad_metadata("missing assets") }
+    if !assets.is_array() { fail bad_metadata("assets is not a list") }
+    if draft || prerelease { return .None }
+    let version = strip_v(tag)
+    let latest = parse_version(version)?
+    if !(latest.cmp_precedence(current) is .Greater) { return .None }
+    let expected = "sing-box-$version-$TARGET_PLATFORM.$TARGET_EXTENSION"
+    let found: Option<std.json.Value> = .None
+    for a in singswitch.json.items(assets) {
+        if singswitch.json.str_field(a, "name") == .Some(expected.clone()) { found = .Some(a.clone()); break }
+    }
+    let .Some(asset) = found else { fail singswitch.Error.general("sing-box $version has no $TARGET_PLATFORM release asset") }
+    let url = singswitch.json.str_field(asset, "browser_download_url") ?? fail bad_metadata("asset without browser_download_url")
+    let size = singswitch.json.u64_field(asset, "size") ?? fail bad_metadata("asset without size")
+    let .Some(digest) = singswitch.json.str_field(asset, "digest") else {
+        fail singswitch.Error.general("sing-box asset $expected has no SHA-256 digest")
+    }
+    if !digest.starts_with("sha256:") { fail singswitch.Error.general("sing-box asset $expected has an unsupported digest") }
+    let sha = digest[7..digest.len()].clone()
+    if !is_sha256_hex(sha) { fail singswitch.Error.general("sing-box asset $expected has an invalid SHA-256 digest") }
+    if !url.starts_with("https://github.com/") {
+        fail singswitch.Error.general("sing-box release asset URL was outside the trusted GitHub host")
+    }
+    if size == 0 || size > MAX_ARCHIVE_BYTES { fail singswitch.Error.general("sing-box release asset has an unsafe size") }
+    .Some(BinaryUpdate { version: version.clone(), asset_name: expected, asset_url: url, sha256: std.text.ascii_lower_str(sha), size })
+}
+
+/// Parses `v1.2.3` or `1.2.3` (surrounding space allowed).
+pub fn parse_version(raw: str) -> semver.Version fails { singswitch.Error } {
+    semver.Version.parse(strip_v(raw.trim())) catch {
+        e => fail singswitch.Error.general("invalid sing-box version ${singswitch.fmt.debug_str(raw)}: $e")
+    }
+}
+
+priv fn strip_v(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == 'v' { i += 1 }
+    s[i..s.len()].clone()
+}
+
+priv fn is_sha256_hex(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return false } }
+    true
+}
+
+priv fn bad_metadata(detail: str) -> singswitch.Error {
+    singswitch.Error.general("invalid sing-box update metadata: $detail")
+}
+
+/// A verified, extracted update in a private `0700` directory, ready for the elevated install.
+@derive(Eq, Show)
+pub struct Staged {
+    /// The private directory; remove it with `Staged.remove` when done.
+    pub dir: str
+    /// The downloaded archive, for the controller's re-check right before the install.
+    pub archive: str
+    /// The extracted sing-box, mode 755.
+    pub executable: str
+    pub version: str
+}
+
+/// Downloads `u`, verifies its digest, extracts the executable, and checks that it reports
+/// `u.version`.
+pub fn stage(u: BinaryUpdate) -> Staged needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let dir = private_dir("singswitch-sing-box-")?
+    errdefer { let _ = remove_dir(dir) }
+    let archive = std.path.join(dir, "sing-box.$TARGET_EXTENSION")
+    download_to(u, archive)?
+    verify_archive(archive, u.sha256)?
+    let executable = extract_archive(archive, std.path.join(dir, "bin"))?
+    verify_executable(executable, u.version)?
+    Staged { dir, archive, executable, version: u.version.clone() }
+}
+
+/// Removes the staging directory. Best effort: a leftover private temp dir is harmless.
+pub fn Staged.remove(s: Staged) -> bool needs { std.sys.Fs } { remove_dir(s.dir) }
+
+priv fn remove_dir(dir: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Downloads the asset straight to `path`, refusing more than `MAX_ARCHIVE_BYTES`.
+pub fn download_to(u: BinaryUpdate, path: str) needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let options = singswitch.net.GetOptions { max_bytes: MAX_ARCHIVE_BYTES, timeout_s: UPDATE_TIMEOUT_S, user_agent: "singswitch-updater", accept: "application/octet-stream", output: path.clone() }
+    let r = singswitch.net.get(u.asset_url, options) catch {
+        e => {
+            if e.kind is .TooLarge { .. } { fail singswitch.Error.general("sing-box download exceeded the safety limit") }
+            fail singswitch.Error.general("could not download sing-box: ${e.message}").with_cause(e.cause)
+        }
+    }
+    if r.status >= 400u16 { fail singswitch.Error.general("could not download sing-box: server replied HTTP ${r.status}") }
+}
+
+/// Checks the SHA-256 of `archive` against `expected_sha256`. The controller calls this again
+/// right before the elevated install, closing the gap between downloading as the user and
+/// replacing a root-owned binary after the prompt.
+pub fn verify_archive(archive: str, expected_sha256: str) needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let st = std.sys.Fs.stat(archive) catch { e => fail singswitch.Error.general("could not read update archive: $e") }
+    if st.len > MAX_ARCHIVE_BYTES { fail singswitch.Error.general("sing-box download exceeded the safety limit") }
+    let expected = std.text.ascii_lower_str(expected_sha256.trim())
+    let actual = sha256_file(archive)?
+    if expected.len() != 64 || actual != expected {
+        fail singswitch.Error.general("sing-box download checksum mismatch: expected $expected, got $actual")
+    }
+}
+
+/// The lowercase hex SHA-256 of `path`, from `shasum -a 256`.
+pub fn sha256_file(path: str) -> str needs { std.sys.Process } fails { singswitch.Error } {
+    // `--` keeps a path starting with `-` from reading as an option.
+    let o = singswitch.exec.run_bounded(SHASUM_BIN, ["-a", "256", "--", path.clone()], TOOL_TIMEOUT_NS)?
+    if !o.ok { fail singswitch.Error.general("could not hash the update archive: ${singswitch.first_line(o.combined().trim())}") }
+    let out = o.stdout.trim()
+    let hex = if out.len() >= 64 { std.text.ascii_lower_str(out[0..64].clone()) } else { "" }
+    if !is_sha256_hex(hex) || (out.len() > 64 && out.byte(64) != ' ') {
+        fail singswitch.Error.general("shasum printed something unexpected: ${singswitch.first_line(out)}")
+    }
+    hex
+}
+
+/// One archive entry as `tar -tv` lists it.
+@derive(Eq, Show)
+pub struct Entry {
+    /// `-` file, `d` directory, `l` symlink, `h` hardlink, others for devices and FIFOs.
+    pub kind: u8
+    pub path: str
+}
+
+/// Rejects the archive unless every entry is a regular file or directory at an ordinary relative
+/// path. This runs on the listing, before anything is extracted, so a malicious release cannot
+/// plant a symlink or write outside the staging directory.
+pub fn check_entries(entries: [Entry]) fails { singswitch.Error } {
+    for e in entries {
+        if !safe_archive_path(e.path) { fail singswitch.Error.general("sing-box archive has an unsafe path: ${singswitch.fmt.debug_str(e.path)}") }
+        if e.kind == 'l' || e.kind == 'h' { fail singswitch.Error.general("sing-box archive contains a link: ${singswitch.fmt.debug_str(e.path)}") }
+        if e.kind != '-' && e.kind != 'd' { fail singswitch.Error.general("sing-box archive contains a special file: ${singswitch.fmt.debug_str(e.path)}") }
+    }
+}
+
+/// A relative path with at least one ordinary component and no `..`.
+pub fn safe_archive_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") { return false }
+    let normal: u64 = 0
+    for part in path.split("/") {
+        if part == ".." { return false }
+        if !part.is_empty() && part != "." { normal += 1 }
+    }
+    normal > 0
+}
+
+/// Pairs `tar -tf` names with the type column of `tar -tvf`, line by line. Differing counts (a
+/// name with a newline in it) fail rather than guess.
+pub fn parse_listing(names: str, verbose: str) -> Vec<Entry> fails { singswitch.Error } {
+    let ns = non_empty_lines(names)
+    let vs = non_empty_lines(verbose)
+    if ns.len() != vs.len() { fail singswitch.Error.general("sing-box archive listing is inconsistent") }
+    let out: Vec<Entry> = []
+    for i in 0..ns.len() { out.push(Entry { kind: vs[i].byte(0), path: ns[i].clone() }) }
+    out
+}
+
+priv fn non_empty_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.lines() { if !l.is_empty() { out.push(l.clone()) } }
+    out
+}
+
+/// Extracts the `sing-box` executable from a `.tar.gz` into `staging` and returns its path.
+pub fn extract_archive(archive: str, staging: str) -> str needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    std.sys.Fs.create_dir_mode(staging, 0o700u32) catch { e => fail singswitch.Error.general("could not create update staging directory: $e") }
+    let names = tar(["-tzf", archive.clone()])?
+    let verbose = tar(["-tvzf", archive.clone()])?
+    let entries = parse_listing(names, verbose)?
+    check_entries(entries.view_of())?
+    // The last regular file named `sing-box` wins, as in the Rust build.
+    let member: Option<str> = .None
+    for e in entries {
+        if e.kind == '-' && leaf(e.path) == "sing-box" { member = .Some(e.path.clone()) }
+    }
+    let .Some(m) = member else { fail singswitch.Error.general("sing-box archive did not contain its executable") }
+    // tar reads member operands as patterns; a name with pattern characters could select more.
+    if m.contains("*") || m.contains("?") || m.contains("[") || m.contains("\\") {
+        fail singswitch.Error.general("sing-box archive has an unsafe path: ${singswitch.fmt.debug_str(m)}")
+    }
+    let _ = tar(["-xzf", archive.clone(), "-C", staging.clone(), "--", m.clone()])?
+    let extracted = std.path.join(staging, m)
+    let st = std.sys.Fs.lstat(extracted) catch { e => fail singswitch.Error.general("could not extract sing-box: $e") }
+    if !(st.kind is .File) { fail singswitch.Error.general("sing-box archive did not contain its executable") }
+    let target = std.path.join(staging, "sing-box")
+    if extracted != target {
+        std.sys.Fs.rename(extracted, target) catch { e => fail singswitch.Error.general("could not stage sing-box: $e") }
+    }
+    let mode = singswitch.exec.run_bounded("/bin/chmod", ["755", target.clone()], TOOL_TIMEOUT_NS)?
+    if !mode.ok { fail singswitch.Error.general("could not mark sing-box executable: ${singswitch.first_line(mode.combined().trim())}") }
+    target
+}
+
+priv fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].is_empty() { return parts[i].clone() }
+    }
+    ""
+}
+
+priv fn tar(args: [str]) -> str needs { std.sys.Process } fails { singswitch.Error } {
+    let o = singswitch.exec.run_with(TAR_BIN, args, singswitch.exec.Options { timeout_ns: TOOL_TIMEOUT_NS, max_capture_bytes: 4_194_304u64 })?
+        .or_timeout(singswitch.exec.timeout_error(TAR_BIN, TOOL_TIMEOUT_NS))?
+    if !o.ok { fail singswitch.Error.general("could not read sing-box archive: ${singswitch.first_line(o.combined().trim())}") }
+    o.stdout
+}
+
+/// Runs the extracted binary's `version` and checks it names `expected_version`.
+pub fn verify_executable(path: str, expected_version: str) needs { std.sys.Process } fails { singswitch.Error } {
+    let o = singswitch.exec.run(path, ["version"], VERSION_TIMEOUT_NS) catch {
+        e => fail singswitch.Error.service("the downloaded sing-box could not run: ${e.message}")
+    }
+    if o.timed_out { fail singswitch.Error.service("the downloaded sing-box did not answer its version command") }
+    let out = o.combined()
+    if !o.ok || !out.contains(expected_version) {
+        fail singswitch.Error.service("the downloaded sing-box reported an unexpected version: ${singswitch.first_line(out.trim())}")
+    }
+}
+
+/// A fresh `0700` directory under the system temp dir.
+priv fn private_dir(prefix: str) -> str needs { std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let base = std.sys.temp_dir()
+    let (pid, nonce) = std.sys.Fs.temp_seed(prefix)
+    let attempt: u64 = 0
+    loop {
+        let dir = std.path.join(base, "$prefix$pid-${nonce + attempt}")
+        let made = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+        match move made {
+            .Ok(_) => return dir
+            .Err(e) => {
+                if e.kind is .Exists && attempt < 16 { attempt += 1; continue }
+                fail singswitch.Error.general("could not create update staging directory: $e")
+            }
+        }
+    }
+}
