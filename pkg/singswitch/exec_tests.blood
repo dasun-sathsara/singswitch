@@ -22,7 +22,7 @@ test "combined keeps a lone stream untouched" {
 test "a missing binary is an error" {
     provide { std.sys.Host } {
         let r = try run("/nonexistent/singswitch-test-binary", [], DEFAULT_TIMEOUT_NS)
-        assert r.is_err()
+        if r is .Err(e) { assert e.kind == .ProgramMissing { program: "/nonexistent/singswitch-test-binary" } } else { assert false }
     }
 }
 

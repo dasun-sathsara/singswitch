@@ -106,7 +106,11 @@ pub fn run_with(program: str, args: [str], options: Options) -> Outcome needs { 
     }
     let started = std.perf.now_ns()
     let io = std.sys.spawn_io(cmd, spawn) catch {
-        e => fail singswitch.Error.general("could not run $program: $e").with_cause("$e")
+        e => {
+            let base = singswitch.Error.general("could not run $program: $e").with_cause("$e")
+            if e.kind is .NotFound { fail base.with_kind(.ProgramMissing { program: program.clone() }) }
+            fail base
+        }
     }
     let deadline = if options.timeout_ns == 0u64 { std.u64.MAX } else { started + options.timeout_ns }
     let out = std.bytes.Bytes.new()

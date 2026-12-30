@@ -49,6 +49,8 @@ pub enum Kind {
     TooLarge { limit: u64 }
     /// An HTTP request never got a response (DNS, connect, TLS, timeout).
     Network
+    /// A helper program could not be started because it does not exist.
+    ProgramMissing { program: str }
 }
 
 /// The core's failure value. Build one with the constructors below and grow it with `with_*`.

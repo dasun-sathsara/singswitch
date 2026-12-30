@@ -1,0 +1,187 @@
+/// The real sing-box binary: config checks, version, and latency and speed probes.
+///
+/// `SingBox.Exec(bin)` is the `singswitch.SingBox` layer `main` provides, with `bin` from
+/// `singswitch.resolve_singbox_binary`. The probes are plain functions over the same binary;
+/// they never touch the profile file or the running daemon.
+namespace singswitch.check
+
+/// Budget for `sing-box check` and `version`, so a hung child cannot wedge validation.
+pub const CHECK_TIMEOUT_NS: u64 = 20_000_000_000u64
+
+/// A latency probe is one round trip. The check budget would make an unreachable server look
+/// like a hang rather than the answer "unreachable".
+pub const LATENCY_TIMEOUT_NS: u64 = 5_000_000_000u64
+
+/// A speed probe moves a bounded body, so it gets more time than a round trip.
+pub const SPEED_TIMEOUT_NS: u64 = 20_000_000_000u64
+
+/// A 204 with no body, so the measured time is the round trip and not a download.
+pub const DEFAULT_LATENCY_PROBE_URL: str = "https://www.gstatic.com/generate_204"
+
+/// Cloudflare's deterministic download endpoint; the caller replaces `{bytes}` so the sample
+/// size is explicit.
+pub const DEFAULT_SPEED_TEST_URL: str = "https://speed.cloudflare.com/__down?bytes={bytes}"
+
+pub const MIN_SPEED_BYTES: u64 = 262_144u64
+pub const MAX_SPEED_BYTES: u64 = 67_108_864u64
+
+/// How much of sing-box's complaint a probe error keeps. `tools fetch` prints the fetched body
+/// first, so the useful line is at the end.
+priv const PROBE_ERROR_TAIL_CHARS: u64 = 400u64
+
+/// Runs the sing-box at `bin`. An empty `bin` (nothing resolved) or a missing file fails
+/// `Error.sing_box_missing`.
+pub layer singswitch.SingBox.Exec(move bin: str): singswitch.SingBox needs { std.sys.Process } {
+    fn check(path: str) fails { singswitch.Error } {
+        let o = run_singbox(bin, ["check", "-c", path.clone()], CHECK_TIMEOUT_NS)?
+        if !o.ok { fail singswitch.Error.invalid_config(path, o.combined()) }
+    }
+    fn version() -> str fails { singswitch.Error } {
+        let o = run_singbox(bin, ["version"], CHECK_TIMEOUT_NS)?
+        if !o.ok { fail singswitch.Error.general("sing-box version failed: ${o.combined().trim()}") }
+        parse_version(o.combined())
+    }
+}
+
+/// The version word from `sing-box version` output (`sing-box version 1.12.4` -> `1.12.4`), or
+/// the whole first line when it has another shape.
+pub fn parse_version(output: str) -> str {
+    let lines = output.lines()
+    let first = if lines.is_empty() { "" } else { lines[0].trim() }
+    let parts: Vec<str> = []
+    for w in first.split(" ") {
+        let t = w.trim()
+        if !t.is_empty() { parts.push(t.clone()) }
+    }
+    if parts.len() >= 3 && parts[1] == "version" { parts[2].clone() } else { first.clone() }
+}
+
+/// Runs sing-box with a deadline, failing on a timeout with its last output.
+priv fn run_singbox(bin: str, args: [str], timeout_ns: u64) -> singswitch.exec.Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    run_singbox_with(bin, args, singswitch.exec.Options { timeout_ns })?
+}
+
+priv fn run_singbox_with(bin: str, args: [str], options: singswitch.exec.Options) -> singswitch.exec.Outcome needs { std.sys.Process } fails { singswitch.Error } {
+    if bin.is_empty() { fail singswitch.Error.sing_box_missing() }
+    let timeout_ns = options.timeout_ns
+    let o = singswitch.exec.run_with(bin, args, options) catch {
+        e => { if e.kind is .ProgramMissing { .. } { fail singswitch.Error.sing_box_missing() } else { fail e } }
+    }
+    o.or_timeout(singswitch.Error.general("sing-box timed out after ${timeout_ns / 1_000_000_000u64}s").with_hint("check that the profile's server is reachable"))?
+}
+
+/// One bounded download through an outbound.
+@derive(Copy, Eq, Show)
+pub struct SpeedMeasurement {
+    pub bytes: u64
+    pub elapsed_ns: u64
+}
+
+/// Decimal megabits per second, the convention speed-test tools use.
+pub fn SpeedMeasurement.megabits_per_second(m: SpeedMeasurement) -> f64 {
+    if m.elapsed_ns == 0 { return 0.0 }
+    let seconds = m.elapsed_ns.to_f64() / 1_000_000_000.0
+    m.bytes.to_f64() * 8.0 / seconds / 1_000_000.0
+}
+
+/// Times one round trip to `url` through `outbound_tag`, without activating the profile.
+/// Returns the elapsed nanoseconds.
+///
+/// `sing-box tools fetch` builds the box and runs `PreStart()` only: no inbounds, so no TUN
+/// device, no listening ports, and no root. The document (the editor's buffer, not the last
+/// save) goes to a private temp copy with its writing keys removed (`neutralise_side_effects`).
+pub fn probe_latency_bytes(bin: str, config: [u8], outbound_tag: str, url: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let tag = require_tag(outbound_tag)?
+    let inert = neutralise_side_effects(config)?
+    let temp = singswitch.TempFile.write("singswitch-latency-", inert.view_of())?
+    defer { let _ = temp.remove() }
+    let started = std.perf.now_ns()
+    let o = run_singbox(bin, ["tools", "fetch", "-c", temp.path.clone(), "-o", tag.clone(), url.clone()], LATENCY_TIMEOUT_NS) catch {
+        e => fail e.with_hint("the latency test needs sing-box 1.14 or newer and a reachable server")
+    }
+    if o.ok { return std.perf.now_ns() - started }
+    fail probe_failed("latency", tag, o.combined())
+}
+
+/// Downloads `bytes` from `url` through `outbound_tag` and times it. `url` must return exactly
+/// `bytes` of content; `DEFAULT_SPEED_TEST_URL` does.
+pub fn probe_download_speed_bytes(bin: str, config: [u8], outbound_tag: str, url: str, bytes: u64) -> SpeedMeasurement needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let tag = require_tag(outbound_tag)?
+    if bytes < MIN_SPEED_BYTES || bytes > MAX_SPEED_BYTES { fail singswitch.Error.validation("speed-test size must be between 256 KiB and 64 MiB") }
+    let inert = neutralise_side_effects(config)?
+    let temp = singswitch.TempFile.write("singswitch-speed-", inert.view_of())?
+    defer { let _ = temp.remove() }
+    let started = std.perf.now_ns()
+    // fetch copies the body to stdout: count it, keep none of it.
+    let o = run_singbox_with(bin, ["tools", "fetch", "-c", temp.path.clone(), "-o", tag.clone(), url.clone()], singswitch.exec.Options { timeout_ns: SPEED_TIMEOUT_NS, raw_stdout: true, max_capture_bytes: singswitch.exec.MAX_CAPTURE_BYTES }) catch {
+        e => fail e.with_hint("the speed test needs sing-box 1.14 or newer and a reachable server")
+    }
+    let elapsed = std.num.max(std.perf.now_ns() - started, 1_000u64)
+    // One byte over the request is enough to know the endpoint ignored the size.
+    let received = std.num.min(o.stdout_len, bytes + 1)
+    if received > bytes {
+        fail singswitch.Error.general("the speed endpoint returned more than the requested $bytes bytes").with_hint("use an endpoint that honors the requested sample size")
+    }
+    if o.ok {
+        if received < bytes {
+            fail singswitch.Error.general("the speed endpoint returned $received of $bytes requested bytes").with_hint("check the endpoint and its sample size parameter")
+        }
+        return SpeedMeasurement { bytes: received, elapsed_ns: elapsed }
+    }
+    fail probe_failed("speed", tag, o.stderr)
+}
+
+priv fn require_tag(outbound_tag: str) -> str fails { singswitch.Error } {
+    let tag = outbound_tag.trim()
+    if tag.is_empty() {
+        fail singswitch.Error.validation("this profile has no outbound tag to test").with_hint("give the outbound a tag in the JSON tab")
+    }
+    tag.clone()
+}
+
+priv fn probe_failed(kind: str, tag: str, output: str) -> singswitch.Error {
+    let tail = tail_chars(singswitch.strip_ansi(output).trim(), PROBE_ERROR_TAIL_CHARS)
+    singswitch.Error.general("$kind test through $tag failed: ${tail.trim()}")
+        .with_hint("check the outbound's server and that it is reachable from this machine")
+}
+
+/// The last `n` characters of `s`, cut on a character boundary.
+priv fn tail_chars(s: str, n: u64) -> str {
+    let count = std.text.char_count(s)
+    if count <= n { return s.clone() }
+    let skip = count - n
+    let at: u64 = 0
+    let seen: u64 = 0
+    while seen < skip {
+        at += 1
+        while at < s.len() && !s.is_char_boundary(at) { at += 1 }
+        seen += 1
+    }
+    s[at..s.len()].clone()
+}
+
+/// Removes every key that makes sing-box write: `log.output` (it then logs to stderr, which
+/// the probe discards) and `experimental.cache_file` (a probe shares nothing with the running
+/// daemon, least of all its cache database).
+///
+/// A probe on a profile whose log points at another profile's JSON would append log lines to
+/// it, and one sharing a cache file with the daemon deadlocks on the file lock. Everything else
+/// passes through, including keys this sing-box does not know. When neither quoted key name
+/// appears the document is already inert and is copied without a parse.
+pub fn neutralise_side_effects(config: [u8]) -> Vec<u8> fails { singswitch.Error } {
+    if !contains_bytes(config, "\"output\"") && !contains_bytes(config, "\"cache_file\"") { return config.to_vec() }
+    let root = singswitch.json.parse_bytes(config)?
+    let _ = singswitch.json.with_field(mut root, "log", { mut log => let _ = singswitch.json.remove(mut log, "output") })
+    let _ = singswitch.json.with_field(mut root, "experimental", { mut x => let _ = singswitch.json.remove(mut x, "cache_file") })
+    std.bytes.of_str(singswitch.json.compact(root))
+}
+
+priv fn contains_bytes(hay: [u8], needle: str) -> bool {
+    let n = needle.len()
+    if n > hay.len() { return false }
+    for i in 0..hay.len() - n + 1 {
+        let hit = for j in 0..n { if hay[i + j] != needle.byte(j) { break false } } else { true }
+        if hit { return true }
+    }
+    false
+}
