@@ -1,0 +1,68 @@
+/// Remote profiles: fetch a sing-box config over HTTP(S) and validate it before it is stored.
+namespace singswitch.remote
+
+/// The download cap, so an accidental HTML or binary URL cannot exhaust memory.
+pub const MAX_REMOTE_PROFILE_BYTES: u64 = 8_388_608u64
+
+/// The whole request: connect, TLS, and body.
+pub const FETCH_TIMEOUT_S: u64 = 30u64
+
+priv const RAW_FILE_HINT: str = "check the URL points at the raw file, not a preview page"
+
+/// Accepts an absolute `http://` or `https://` URL with a host and returns it trimmed. Only the
+/// shape is checked; fetching is the caller's job.
+pub fn normalise_profile_url(raw_url: str) -> str fails { singswitch.Error } {
+    let trimmed = raw_url.trim()
+    let lower = std.text.ascii_lower_str(trimmed)
+    let skip: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
+    if skip == 0 { fail invalid_url(trimmed) }
+    // ASCII lowercasing keeps byte offsets, so the scheme length indexes the original too.
+    let rest = trimmed[skip..trimmed.len()]
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let host = rest[0..end]
+    let spaced = for i in 0..host.len() { if std.text.is_ascii_space(host.byte(i)) { break true } } else { false }
+    if host.is_empty() || spaced { fail invalid_url(trimmed) }
+    trimmed.clone()
+}
+
+priv fn invalid_url(trimmed: str) -> singswitch.Error {
+    singswitch.Error.general("${singswitch.fmt.debug_str(trimmed)} is not a valid http(s) profile URL")
+        .with_hint("use the full https:// address of the raw configuration file")
+}
+
+/// Downloads a remote profile, enforcing the size cap and timeout, and refuses an empty body.
+pub fn fetch_remote_profile(raw_url: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
+    let url = normalise_profile_url(raw_url)?
+    let options = singswitch.net.GetOptions { max_bytes: MAX_REMOTE_PROFILE_BYTES, timeout_s: FETCH_TIMEOUT_S, accept: "application/json, */*" }
+    let r = singswitch.net.get(url, options) catch {
+        e => {
+            if e.kind is .TooLarge { .. } {
+                fail singswitch.Error.general("refusing $url: larger than ${MAX_REMOTE_PROFILE_BYTES / 1_048_576u64} MiB, not a sing-box profile").with_hint(RAW_FILE_HINT)
+            }
+            fail singswitch.Error.general("could not download $url: ${e.message}")
+                .with_hint("check the URL and that this machine is online")
+                .with_cause(e.cause)
+        }
+    }
+    if r.status >= 400u16 {
+        fail singswitch.Error.general("could not download $url: server replied HTTP ${r.status}").with_hint(RAW_FILE_HINT)
+    }
+    let blank = for b in r.body { if !std.text.is_ascii_space(b) { break false } } else { true }
+    if blank { fail singswitch.Error.general("refusing $url: the server returned an empty file").with_hint(RAW_FILE_HINT) }
+    r.body
+}
+
+/// Validates downloaded bytes as JSON and with `sing-box check` on a private temp copy, without
+/// touching the profile directory.
+pub fn validate_remote_body(body: [u8]) needs { singswitch.SingBox, std.sys.Fs, std.sys.Env } fails { singswitch.Error } {
+    let checked = try {
+        let _ = singswitch.json.parse_bytes(body)?
+        singswitch.check_temp_bytes("singswitch-remote-", body)?
+    }
+    if move checked is .Err(e) {
+        fail singswitch.Error.validation("the downloaded file is not a valid sing-box configuration")
+            .with_cause(e.message)
+            .with_hint(RAW_FILE_HINT)
+    }
+}
