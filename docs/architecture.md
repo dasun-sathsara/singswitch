@@ -51,6 +51,7 @@ The app's main thread runs `ui.app.Runner`, which pumps AppKit. It never blocks.
 | `error.blood` | `singswitch` | `error.rs` | `Error`, `ExitCode`, `Kind`, text helpers |
 | `layout.blood` | `singswitch` | `layout.rs` | `Layout`, binary resolution |
 | `json.blood` | `singswitch.json` | (serde_json use) | order-preserving `Value` edits |
+| `fmt.blood` | `singswitch.fmt` | (Rust `{:?}`) | debug quoting for messages |
 | `singbox.blood` | `singswitch` | `checker.rs` (trait) | `SingBox` service, `TempFile`, `check_temp_bytes` |
 | `check.blood` | `singswitch.check` | `checker.rs` | `SingBox.Exec`, latency and speed probes |
 | `exec.blood` | `singswitch.exec` | `runner.rs` | bounded process runs, sudo wrapper |
@@ -89,3 +90,51 @@ Windows UI is experimental and has no tray; this port is macOS only.
 `blood test` runs everything. Core tests provide `std.sys.MemFs` or a `TempDir`, plus fake
 layers for `SingBox` and `Daemon`, and assert on the public functions. App tests drive `draw`
 and `update` headlessly with `ui.FakeShell`. `make snap` renders the main screens to PNG.
+
+## Core API (system modules)
+
+Entry points the CLI and the controller call. Every one fails `singswitch.Error` unless noted.
+
+- **`singswitch.exec`**: `run(program, args, timeout_ns) -> Outcome`, `run_bounded` (fails on
+  timeout with the child's last output), `run_with(program, args, Options { stdin, timeout_ns,
+  max_capture_bytes, raw_stdout })`, `sudo(program, args, timeout_ns)` (`/usr/bin/sudo -n`; a
+  refusal fails `Error.sudo_not_configured`), `Outcome.combined()`, `Outcome.or_timeout(err)`.
+  A missing program fails with `Kind.ProgramMissing`; a nonzero exit or timeout is an `Outcome`.
+- **`singswitch.service`**: `RunState`, `Health` (`crashed_since`), `parse_launchd_print`,
+  `is_sudo_refusal`, and `service Daemon { restart, stop, probe }`. Layers:
+  `Daemon.Launchd(layout)` for the host; `Daemon.Memory` for tests, scripted with
+  `Daemon.Memory.push_health`, `push_probe_error`, `fail_next_restart`, `fail_next_stop`,
+  `set_live`, and inspected with `calls()` and `count(call)`. An unscripted memory daemon acts
+  healthy: running with a fresh pid after each restart, stopped after a stop.
+- **`singswitch.sudoers`**: `Rule` (`Print`, `Kickstart`, `Bootout`, `Bootstrap`), `RULES`,
+  `argv(layout, rule)`, `render(layout, user)` (the sudoers file), `validate_user(user)`.
+- **`singswitch.lock`**: `acquire(layout, timeout_ns) -> StoreLock` (linear; `defer
+  lock.release()`), `acquire_path`, `busy()`. A timeout fails with `Kind.Busy`.
+- **`singswitch.logs`**: `classify(line) -> LogLevel`, `contains_ignore_ascii_case`,
+  `read_tail_lines(path, max_lines) -> Tail`, `read_appended_lines(path, offset) -> Appended`,
+  `Follower { path, offset, id }.poll()` (rotation via dev, inode, and a head fingerprint),
+  `file_id`, `append_bounded`, `LogCounts.sync`. Readers fail `std.sys.IoError` so a follower
+  can skip a briefly missing file.
+- **`singswitch.net`**: `get(url, GetOptions) -> Response`, `request(method, url, body, headers,
+  options)`, `Response.is_success()`, `Response.text()`, `wrap(err, context)`. Transport
+  failures carry `Kind.Network`, oversize bodies `Kind.TooLarge`; any HTTP status is a
+  `Response`.
+- **`singswitch.ip`**: `fetch_ip_info(url) -> Info`, `parse_ip_info`, `Info.formatted_location()`.
+- **`singswitch.update`**: `check_latest(current) -> Option<BinaryUpdate>`, `stage(update) ->
+  Staged` (download, verify, extract, version check), `verify_archive(archive, sha256)` (re-check
+  before the install), `Staged.remove()`; pieces: `select_update`, `sha256_file`,
+  `extract_archive`, `verify_executable`.
+- **`singswitch.elevation`**: `shell_quote`, `applescript_literal`, `run_admin(script,
+  timeout_ns)`, `is_cancelled(outcome)`, `singbox_install_script(layout, staged, was_running)`,
+  `install_singbox(layout, staged, was_running)`.
+- **`singswitch.notify`**: `service Notifier { notify_error, notify_info }` with
+  `Notifier.AppleScript` and `Notifier.Silent`; `applescript_safe`.
+- **`singswitch.check`**: layer `singswitch.SingBox.Exec(bin)`, `parse_version`,
+  `neutralise_side_effects`, `probe_latency_bytes(bin, config, tag, url) -> u64` (ns),
+  `probe_download_speed_bytes(bin, config, tag, url, bytes) -> SpeedMeasurement`.
+- **`singswitch.remote`**: `normalise_profile_url`, `fetch_remote_profile(url) -> Vec<u8>`,
+  `validate_remote_body(body)` (needs `SingBox`).
+- **`singswitch.clash`**: `Endpoint.from_config`, `find_groups`, `read_config`,
+  `active_groups_from_disk`, `fetch_groups(controller, secret)`, `merge_live`,
+  `select_group_member(controller, secret, group, member)`, `api_url`.
+- **`singswitch.fmt`**: `debug_str`, `debug_char` (Rust `{:?}` quoting for messages).
