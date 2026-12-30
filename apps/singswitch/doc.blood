@@ -1,0 +1,310 @@
+/// JSON documents: one builder per command, all pure, so tests read the exact output.
+///
+/// Every document is an object that starts with `"schema": 1`. Field names and types are the
+/// contract in `docs/cli-json.md`; a new field is fine, a changed one bumps `SCHEMA`.
+namespace singswitch_cli
+
+pub const SCHEMA: u64 = 1u64
+
+/// An object holding only `schema`.
+pub fn doc() -> std.json.Value {
+    let d = singswitch.json.empty_object()
+    put(mut d, "schema", ju64(SCHEMA))
+    d
+}
+
+pub fn put(mut d: std.json.Value, key: str, move v: std.json.Value) { let _ = singswitch.json.set(mut d, key, move v) }
+
+pub fn jstr(s: str) -> std.json.Value { singswitch.json.str_value(s) }
+pub fn jbool(b: bool) -> std.json.Value { singswitch.json.bool_value(b) }
+pub fn ju64(n: u64) -> std.json.Value { singswitch.json.u64_value(n) }
+pub fn jf64(x: f64) -> std.json.Value { std.json.Value.from_f64(x) }
+pub fn jnull() -> std.json.Value { std.json.Value.Null }
+pub fn jopt(o: Option<str>) -> std.json.Value { if o is .Some(s) { jstr(s) } else { jnull() } }
+pub fn jstrs(xs: [str]) -> std.json.Value { singswitch.json.list_value([jstr(x) for x in xs]) }
+
+/// `x` rounded to `places` decimals, for durations and rates people read.
+pub fn round_to(x: f64, places: u64) -> f64 {
+    let scale: f64 = if places == 1 { 10.0 } else if places == 2 { 100.0 } else { 1.0 }
+    std.f64.round(x * scale) / scale
+}
+
+/// A document as `stdout` carries it: pretty with a trailing newline, or one compact line in a
+/// JSON Lines stream (`use --progress`, `logs --follow`).
+pub fn render_doc(d: std.json.Value, line: bool) -> str {
+    if line {
+        let s = singswitch.json.compact(d)
+        s.push("\n")
+        s
+    } else {
+        singswitch.json.pretty(d)
+    }
+}
+
+/// Field keys (the `--set` names) of what a profile still needs.
+pub fn field_keys(fields: [singswitch.readiness.Field]) -> Vec<str> { [f.key() for f in fields] }
+
+/// The failure document: `error`, `code`, and `hints` when there are any.
+pub fn error_doc(e: singswitch.Error) -> std.json.Value {
+    let d = doc()
+    put(mut d, "error", jstr(e.message))
+    put(mut d, "code", ju64(e.code.as_u8().to_u64()))
+    if !e.hints.is_empty() { put(mut d, "hints", jstrs(e.hints.view_of())) }
+    d
+}
+
+pub fn list_doc(snap: singswitch.controller.Snapshot) -> std.json.Value {
+    let entries: Vec<std.json.Value> = []
+    for p in snap.profiles {
+        let configured = snap.active == .Some(p.name.clone())
+        let e = singswitch.json.empty_object()
+        put(mut e, "name", jstr(p.name))
+        put(mut e, "active", jbool(configured && snap.running))
+        put(mut e, "configured", jbool(configured))
+        put(mut e, "ready", jbool(p.ready()))
+        put(mut e, "missing", jstrs(field_keys(p.missing.view_of()).view_of()))
+        put(mut e, "server", jopt(p.facts.endpoint))
+        put(mut e, "tun", jopt(p.facts.tun_interface))
+        put(mut e, "source_url", jopt(p.source_url))
+        entries.push(e)
+    }
+    let d = doc()
+    put(mut d, "profiles", singswitch.json.list_value(entries))
+    d
+}
+
+pub fn status_doc(v: singswitch.controller.StatusView) -> std.json.Value {
+    let d = doc()
+    put(mut d, "state", jstr(v.state.as_str()))
+    put(mut d, "profile", jopt(v.profile))
+    put(mut d, "running", jbool(v.running))
+    put(mut d, "tun", jopt(v.tun))
+    put(mut d, "server", jopt(v.server))
+    put(mut d, "missing", jstrs(field_keys(v.missing.view_of()).view_of()))
+    if v.pid is .Some(pid) { put(mut d, "pid", ju64(pid.to_u64())) }
+    if v.broken is .Some(b) { put(mut d, "broken", jstr(b)) }
+    d
+}
+
+pub fn phase_line(p: singswitch.controller.Phase) -> std.json.Value {
+    let d = singswitch.json.empty_object()
+    put(mut d, "phase", jstr(p.key()))
+    d
+}
+
+pub fn use_doc(name: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "state", jstr("running"))
+    d
+}
+
+pub fn off_doc() -> std.json.Value {
+    let d = doc()
+    put(mut d, "state", jstr("stopped"))
+    d
+}
+
+pub fn log_lines_doc(lines: [str]) -> std.json.Value {
+    let d = doc()
+    put(mut d, "lines", jstrs(lines))
+    d
+}
+
+pub fn log_line(line: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "line", jstr(line))
+    d
+}
+
+pub fn log_gap() -> std.json.Value {
+    let d = doc()
+    put(mut d, "gap", jstr("log rotated or truncated"))
+    d
+}
+
+pub fn profile_path_doc(name: str, path: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "path", jstr(path))
+    d
+}
+
+/// `edit`: `valid` is false only for a draft saved with `--allow-invalid`, whose `message` is
+/// what the checker said.
+priv fn edit_doc(name: str, reloaded: bool, ready: bool, missing: [singswitch.readiness.Field], invalid: Option<str>) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "reloaded", jbool(reloaded))
+    put(mut d, "ready", jbool(ready))
+    put(mut d, "missing", jstrs(field_keys(missing).view_of()))
+    put(mut d, "valid", jbool(invalid.is_none()))
+    if invalid is .Some(m) { put(mut d, "message", jstr(m)) }
+    d
+}
+
+pub fn pull_doc(p: singswitch.profile.Profile) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(p.name))
+    put(mut d, "url", jopt(p.source_url))
+    put(mut d, "missing", jstrs(field_keys(p.missing.view_of()).view_of()))
+    d
+}
+
+pub fn sync_one_doc(name: str, reloaded: bool) -> std.json.Value {
+    let d = doc()
+    put(mut d, "synced", jstrs([name.clone()]))
+    put(mut d, "reloaded", jbool(reloaded))
+    d
+}
+
+pub fn sync_all_doc(r: singswitch.controller.SyncReport) -> std.json.Value {
+    let failed: Vec<std.json.Value> = []
+    for f in r.failed {
+        let e = singswitch.json.empty_object()
+        put(mut e, "name", jstr(f.name))
+        put(mut e, "error", jstr(f.error))
+        failed.push(e)
+    }
+    let d = doc()
+    put(mut d, "synced", jstrs(r.synced.view_of()))
+    put(mut d, "failed", singswitch.json.list_value(failed))
+    d
+}
+
+pub fn rm_doc(name: str, was_active: bool) -> std.json.Value {
+    let d = doc()
+    put(mut d, "deleted", jstr(name))
+    put(mut d, "was_active", jbool(was_active))
+    d
+}
+
+pub fn check_ok_doc(name: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "valid", jbool(true))
+    put(mut d, "missing", jstrs([]))
+    d
+}
+
+/// A failed check is an error document too, with the verdict alongside `code` and `hints`.
+pub fn check_failed_doc(name: str, e: singswitch.Error) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "valid", jbool(false))
+    put(mut d, "error", jstr(e.message))
+    put(mut d, "code", ju64(e.code.as_u8().to_u64()))
+    if !e.hints.is_empty() { put(mut d, "hints", jstrs(e.hints.view_of())) }
+    d
+}
+
+pub fn latency_doc(name: str, outbound: str, latency_ns: u64) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "outbound", jstr(outbound))
+    put(mut d, "latency_ms", jf64(round_to(latency_ns.to_f64() / 1_000_000.0, 1u64)))
+    d
+}
+
+pub fn speed_doc(name: str, outbound: str, m: singswitch.check.SpeedMeasurement) -> std.json.Value {
+    let d = doc()
+    put(mut d, "profile", jstr(name))
+    put(mut d, "outbound", jstr(outbound))
+    put(mut d, "bytes", ju64(m.bytes))
+    put(mut d, "elapsed_ms", jf64(round_to(m.elapsed_ns.to_f64() / 1_000_000.0, 1u64)))
+    put(mut d, "mbps", jf64(round_to(m.megabits_per_second(), 2u64)))
+    d
+}
+
+pub fn group_kind(k: singswitch.clash.GroupKind) -> str {
+    match k {
+        .Selector => "selector"
+        .Urltest => "urltest"
+    }
+}
+
+pub fn groups_doc(g: singswitch.controller.Groups) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for gi in g.groups {
+        let e = singswitch.json.empty_object()
+        put(mut e, "tag", jstr(gi.tag))
+        put(mut e, "kind", jstr(group_kind(gi.kind)))
+        put(mut e, "selected", jopt(gi.selected))
+        put(mut e, "members", jstrs(gi.members.view_of()))
+        items.push(e)
+    }
+    let d = doc()
+    put(mut d, "profile", jopt(g.profile))
+    put(mut d, "running", jbool(g.running))
+    put(mut d, "live", jbool(g.live))
+    put(mut d, "error", jopt(g.error))
+    put(mut d, "groups", singswitch.json.list_value(items))
+    d
+}
+
+pub fn select_doc(group: str, member: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "group", jstr(group))
+    put(mut d, "selected", jstr(member))
+    d
+}
+
+/// `latest` is the installed version when no newer stable release exists.
+pub fn update_check_doc(u: singswitch.controller.UpdateCheck) -> std.json.Value {
+    let d = doc()
+    put(mut d, "current", jstr(u.current))
+    let latest = if u.update is .Some(b) { b.version.clone() } else { u.current.clone() }
+    put(mut d, "latest", jstr(latest))
+    put(mut d, "available", jbool(u.update.is_some()))
+    d
+}
+
+/// `updated` is false when the installed sing-box was already the latest release.
+priv fn update_apply_doc(installed: str, restarted: bool, updated: bool) -> std.json.Value {
+    let d = doc()
+    put(mut d, "installed", jstr(installed))
+    put(mut d, "restarted", jbool(restarted))
+    put(mut d, "updated", jbool(updated))
+    d
+}
+
+pub fn doctor_doc(r: singswitch.doctor.Report) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for c in r.checks {
+        let e = singswitch.json.empty_object()
+        put(mut e, "name", jstr(c.name))
+        put(mut e, "ok", jbool(c.ok))
+        put(mut e, "detail", jstr(c.detail))
+        put(mut e, "hint", jopt(c.hint))
+        items.push(e)
+    }
+    let d = doc()
+    put(mut d, "ok", jbool(r.ok))
+    put(mut d, "checks", singswitch.json.list_value(items))
+    d
+}
+
+/// ipinfo's own field names (`loc`, `org`), as the Rust CLI serialised them.
+pub fn ip_doc(i: singswitch.ip.Info) -> std.json.Value {
+    let d = doc()
+    put(mut d, "ip", jstr(i.ip))
+    put(mut d, "city", jstr(i.city))
+    put(mut d, "region", jstr(i.r#region))
+    put(mut d, "country", jstr(i.country))
+    put(mut d, "loc", jstr(i.location))
+    put(mut d, "org", jstr(i.network))
+    put(mut d, "postal", jstr(i.postal))
+    put(mut d, "timezone", jstr(i.timezone))
+    d
+}
+
+pub fn version_doc(sing_box: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "version", jstr(VERSION))
+    put(mut d, "sing_box", jstr(sing_box))
+    put(mut d, "platform", jstr(PLATFORM))
+    d
+}
+
+/// The only target this build supports (`update` installs `darwin-arm64` releases).
+pub const PLATFORM: str = "macos/aarch64"

@@ -28,6 +28,9 @@ No command prompts when stdin is not a terminal. `add` and `edit` open `$EDITOR`
 is a terminal and neither `--from` nor `--set` was given. A script can call them without passing
 a flag to suppress the editor.
 
+With `--json` the CLI shows no desktop notifications: the program driving it decides which
+failures deserve one.
+
 ## Readiness
 
 `list` and `status` report `ready` plus a `missing` list naming the fields still to fill. That
@@ -43,7 +46,9 @@ rotates or truncates mid-stream it emits a marker line:
 {"gap": "log rotated or truncated"}
 ```
 
-The marker separates a quiet service from a lost tail.
+The marker separates a quiet service from a lost tail. Every line, the marker included, also
+carries `"schema": 1`. Without `--follow`, `logs --json` prints one document:
+`{"schema": 1, "lines": ["..."]}`.
 
 ## `--set`
 
@@ -74,13 +79,21 @@ With `--json`, writes one JSON Lines event per activation phase before the final
 ```
 
 `rolling_back` appears only when the daemon failed the health window. The last line is the
-normal `use` document or the error document.
+normal `use` document or the error document, written as one compact line. Phase lines carry no
+`schema`. Without `--json`, `--progress` prints the phase labels on stderr.
 
 ### `edit <name> --from - --allow-invalid`
 
-Saves the document read from stdin even when `sing-box check` rejects it, and reports
-`"valid": false` with the checker's message instead of failing. Without `--allow-invalid` a
-rejected document is not written and the command exits 2.
+Saves the document read from stdin even when `sing-box check` rejects it (or it is not JSON, or
+required fields are empty), and reports `"valid": false` with the checker's text in `message`
+instead of failing. Without `--allow-invalid` a rejected document is not written and the command
+exits 2. The active profile cannot be saved as a draft.
+
+```json
+{"schema": 1, "profile": "home", "reloaded": false, "ready": false, "missing": ["uuid"], "valid": false, "message": "home needs UUID before it can connect"}
+```
+
+Every `edit --json` document has `valid`; `message` is present only when it is false.
 
 ### `import <name> <link>`
 
@@ -97,6 +110,10 @@ an inert temporary copy. `--from` measures an unsaved document instead of the fi
 {"schema": 1, "profile": "home", "outbound": "proxy", "bytes": 10485760, "elapsed_ms": 2210.0, "mbps": 37.96}
 ```
 
+`latency_ms` and `elapsed_ms` are rounded to 0.1, `mbps` to 0.01. `--bytes` defaults to 4194304
+and must lie in 262144..=67108864; a `{bytes}` in a speed `--url` is replaced with it. A failed
+probe is an error document (exit 1, or 2 for a profile with no outbound to test).
+
 ### `groups`
 
 Selector and URL-test groups of the active profile, merged with the live Clash API state when
@@ -107,7 +124,9 @@ the daemon runs and the profile enables `experimental.clash_api`:
  "groups": [{"tag": "proxy", "kind": "selector", "selected": "hk-1", "members": ["hk-1", "sg-1"]}]}
 ```
 
-`error` explains why live state is missing (API disabled, unreachable, refused).
+`error` explains why live state is missing (no active profile, API disabled, not running,
+unreachable, refused) and is `null` when `live` is true. `profile` is `null` when nothing is
+active. `kind` is `selector` or `urltest`; `selected` is `null` until the daemon reports one.
 
 ### `select <group> <member>`
 
@@ -118,9 +137,14 @@ Switches a selector group through the Clash API: `{"schema": 1, "group": "proxy"
 `check` compares the managed sing-box with the latest stable release:
 `{"schema": 1, "current": "1.12.4", "latest": "1.12.5", "available": true}`.
 `apply` downloads, verifies the SHA-256 digest, stages, asks for administrator approval,
-installs, and restarts the daemon if it was running: `{"schema": 1, "installed": "1.12.5", "restarted": true}`.
-A declined prompt exits 4.
+installs, and restarts the daemon if it was running: `{"schema": 1, "installed": "1.12.5", "restarted": true, "updated": true}`.
+A declined prompt exits 4. When nothing newer exists, `check` reports `latest` equal to `current`
+and `apply` exits 0 with `"updated": false` and the installed version.
 
 ### `doctor`
 
 Installation diagnostics: `{"schema": 1, "ok": false, "checks": [{"name": "sudoers", "ok": false, "detail": "...", "hint": "..."}]}`.
+
+Checks, in order: `sing-box`, `daemon_binary`, `daemon`, `sudoers`, `profiles`, `config_dir`,
+`active_profile`, `logs`. `hint` is `null` on a passing check. The command exits 1 when any check
+fails, after printing the document.

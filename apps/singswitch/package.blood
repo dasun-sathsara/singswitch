@@ -1,0 +1,13 @@
+/// `singswitch-cli`: the `singswitch` command. Every operation the app performs runs through it
+/// (`singswitch --json <command>`), so its JSON documents (`docs/cli-json.md`) are a public
+/// contract.
+Package {
+    name: "singswitch-cli"
+    src: "."
+    entry: "singswitch_cli.main"
+    caps: [.Fs, .Process, .Env, .Clock, .Random, .Stdio, .Tty]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Random, .Stdio, .Tty]
+    deps: [
+        Dep { name: "singswitch", caps: [.Fs, .Process, .Env, .Clock, .Random] }
+    ]
+}

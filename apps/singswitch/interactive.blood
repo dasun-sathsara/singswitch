@@ -1,0 +1,117 @@
+/// Terminal-only paths: reading an answer, and the `$EDITOR` loop for `add` and `edit`.
+///
+/// Callers reach these only when `Context.interactive()` (or, for the editor, a terminal on both
+/// ends) holds: no command prompts when stdin is not a terminal.
+namespace singswitch_cli
+
+priv const MAX_ANSWER_BYTES: u64 = 4096u64
+
+/// One line from stdin without its newline. End of input reads as an empty answer; use
+/// `read_answer` where "no answer" must differ from pressing Enter.
+pub fn read_line() -> str needs { std.sys.Stdio } fails { singswitch.Error } {
+    read_answer()? ?? ""
+}
+
+/// One line from stdin, or `.None` at end of input.
+pub fn read_answer() -> Option<str> needs { std.sys.Stdio } fails { singswitch.Error } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut chunk) catch { e => fail singswitch.Error.from_io(e) }
+        if n == 0 { break }
+        buf.push_bytes(chunk.view_of())
+        let has_newline = for b in chunk.view_of() { if b == '\n' { break true } } else { false }
+        if has_newline || buf.len() > MAX_ANSWER_BYTES { break }
+    }
+    if buf.is_empty() { return .None }
+    .Some(singswitch.first_line(std.text.from_utf8_lossy(buf.view_of())))
+}
+
+/// How to undo an edit the user discards.
+pub enum Discard {
+    /// The profile was just created: remove it.
+    Remove
+    /// Put these bytes back.
+    Restore(str)
+}
+
+/// What the editor left behind. A discarded edit and a kept-but-invalid one both fail the
+/// check, but they mean opposite things on disk, so the caller must know which happened.
+@derive(Copy, Eq, Show)
+pub enum EditOutcome {
+    Valid
+    /// Checked invalid, then discarded: the previous state is back.
+    Discarded
+    /// Checked invalid, then kept because the user said so.
+    KeptInvalid
+}
+
+/// Opens the editor on `path` until the file validates or the user gives up on it.
+pub fn edit_loop(ctx: Context, path: str, discard: Discard) -> EditOutcome needs { singswitch.SingBox, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    loop {
+        launch_editor(path)?
+        let checked = try singswitch.SingBox.check(path)
+        let .Err(e) = move checked else { return .Valid }
+        if !ctx.stdin_tty || !ctx.stdout_tty { fail e }
+        std.sys.Stdio.eprintln(std.text.trim_end(ctx.theme.render_error(e)))
+        out("Validation failed: [r]etry, [d]iscard, or [k]eep as-is? ")?
+        // End of input (Ctrl-D) would otherwise read as Enter and reopen the editor forever.
+        let .Some(raw) = read_answer()? else {
+            std.sys.Stdio.eprintln(ctx.theme.warn("no answer; keeping the file as it is"))
+            return .KeptInvalid
+        }
+        let answer = std.text.ascii_lower_str(raw.trim())
+        if answer == "" || answer == "r" || answer == "retry" { continue }
+        if answer == "d" || answer == "discard" {
+            // A failed restore must not be reported as discarded: the rejected edit would stay.
+            undo(path, discard) catch { err => fail singswitch.Error.general("could not restore $path: $err") }
+            say(ctx.theme.ok("changes discarded"))?
+            return .Discarded
+        }
+        if answer == "k" || answer == "keep" {
+            std.sys.Stdio.eprintln(ctx.theme.warn("keeping an invalid configuration; it cannot be activated until it validates"))
+            return .KeptInvalid
+        }
+        fail singswitch.Error.general("unrecognised choice ${singswitch.fmt.debug_str(answer)}")
+    }
+}
+
+priv fn undo(path: str, discard: Discard) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match discard {
+        .Remove => std.sys.Fs.remove(path) catch { std.sys.IoError { kind, path: p } => {
+            // Already gone is discarded too.
+            if !(kind is .NotFound) { fail std.sys.IoError { kind, path: p } }
+        } }
+        .Restore(original) => std.sys.write_text(path, original)?
+    }
+}
+
+/// Runs `$VISUAL`, else `$EDITOR`, else `nano`, on `path` with this terminal's stdio. The value
+/// may carry arguments (`code --wait`); it is split on whitespace, not run through a shell.
+pub fn launch_editor(path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { singswitch.Error } {
+    let editor = std.sys.Env.var_non_empty("VISUAL") ?? std.sys.Env.var_non_empty("EDITOR") ?? "nano"
+    let words: Vec<str> = []
+    for w in editor.split(" ") { if !w.trim().is_empty() { words.push(w.trim().clone()) } }
+    if words.is_empty() { fail singswitch.Error.general("EDITOR is empty") }
+    let prog = words[0].clone()
+    let resolved: Option<str> = if prog.contains("/") { .Some(prog.clone()) } else { singswitch.find_in_path(prog) }
+    let .Some(exe) = resolved else {
+        fail singswitch.Error.general("could not open editor ${singswitch.fmt.debug_str(prog)}: it is not on PATH").with_hint("set $$EDITOR to an installed editor")
+    }
+    let argv: Vec<std.bytes.Bytes> = [bytes_of(exe)]
+    for i in 1..words.len() { argv.push(bytes_of(words[i])) }
+    argv.push(bytes_of(path))
+    let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let status = std.sys.run_raw_inherit(std.sys.RawCommand.new(argv), opts) catch {
+        e => fail singswitch.Error.general("could not open editor ${singswitch.fmt.debug_str(prog)}: $e").with_hint("set $$EDITOR to an installed editor")
+    }
+    if !(status == std.sys.Exit.Code { code: 0u8 }) {
+        fail singswitch.Error.general("editor ${singswitch.fmt.debug_str(prog)} exited with status $status")
+    }
+}
+
+priv fn bytes_of(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b
+}

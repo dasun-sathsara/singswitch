@@ -1,0 +1,37 @@
+namespace singswitch_cli
+
+priv fn theme(plain: bool, color: bool) -> Theme { Theme { options: RenderOptions { plain, color } } }
+
+test "glyphs follow the look" {
+    assert theme(false, false).ok("done") == "✓ done"
+    assert theme(true, false).ok("done") == "[ok] done"
+    assert theme(false, true).ok("done") == "\u{1b}[32m✓\u{1b}[0m done"
+    assert theme(true, false).hint("next") == "  -> next"
+    assert theme(false, false).fail("bad") == "✗ bad"
+}
+
+test "visible width skips escapes and counts characters" {
+    assert visible_width("\u{1b}[32m✓\u{1b}[0m ok") == 4
+    assert visible_width("╭─") == 2
+}
+
+test "the status box frames every line at one width" {
+    let v = singswitch.controller.StatusView { state: .Running, profile: .Some("home"), running: true, server: .Some("1.2.3.4:443"), pid: .Some(42u32) }
+    let boxed = theme(false, false).render_status(v)
+    assert boxed == "╭─ SingSwitch ───────────╮\n│  state    ● running    │\n│  profile  home         │\n│  server   1.2.3.4:443  │\n│  pid      42           │\n╰────────────────────────╯\n"
+    let plain = theme(true, false).render_status(singswitch.controller.StatusView { state: .Stopped, profile: .Some("home"), running: false })
+    assert plain == "state    stopped\nprofile  home  (configured, not running)\n"
+}
+
+test "the profile list marks readiness and the active profile" {
+    let ready = singswitch.profile.Profile { name: "home", path: "/p/home.json", raw: .None, missing: [], source_url: .None, config_parsed: true, facts: singswitch.profile.ConfigFacts {} }
+    let draft = singswitch.profile.Profile { name: "draft", missing: [.Server], ..ready.clone() }
+    let other = singswitch.profile.Profile { name: "office", ..ready.clone() }
+    let out = theme(true, false).render_profile_list([ready, draft, other], .Some("home"), true)
+    assert out == "* home    active\n! draft   placeholders\n- office\n"
+}
+
+test "errors list their hints" {
+    let e = singswitch.Error.general("nope").with_hint("try this")
+    assert theme(true, false).render_error(e) == "[err] nope\n  -> try this\n"
+}

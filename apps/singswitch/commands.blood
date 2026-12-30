@@ -1,0 +1,485 @@
+/// One function per command. Each prints either one JSON document or human text, never both,
+/// and fails `singswitch.Error` for `report_error` to word.
+namespace singswitch_cli
+
+/// The speed sample the app defaults to, 4 MiB.
+pub const DEFAULT_SPEED_BYTES: u64 = 4_194_304u64
+
+/// The cap on a document read from stdin or `--from`, the same as a downloaded profile.
+priv const MAX_DOCUMENT_BYTES: u64 = 8_388_608u64
+
+priv const LOG_POLL_MS: i64 = 350
+
+// ---------------------------------------------------------------------------
+// Status and the interactive picker
+// ---------------------------------------------------------------------------
+
+pub fn cmd_root(ctx: Context) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let snap = ctx.ctrl.snapshot()?
+    if snap.profiles.is_empty() || !ctx.interactive() {
+        return print_status_view(ctx, snap.status_view, snap.profiles.is_empty())?
+    }
+    out(ctx.theme.render_status(snap.status_view))?
+    say("Profiles:")?
+    let i: u64 = 0
+    for p in snap.profiles {
+        i += 1
+        let is_active = snap.active == .Some(p.name.clone())
+        let marker = if !p.ready() { "missing" } else if is_active && snap.running { "active" } else if is_active { "configured" } else { "" }
+        let suffix = if marker.is_empty() { "" } else { " ($marker)" }
+        say("  [$i] ${p.name}$suffix")?
+    }
+    say("  [0] Turn off sing-box")?
+    out("Select number (Enter to cancel): ")?
+    let answer = read_line()?.trim().clone()
+    if answer.is_empty() || std.text.eq_ignore_ascii_case(answer, "q") { return }
+    let choice = std.num.parse_u64(answer) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail singswitch.Error.general("invalid selection ${singswitch.fmt.debug_str(answer)}")
+    }
+    if choice == 0 { return cmd_off(ctx)? }
+    if choice > snap.profiles.len() {
+        fail singswitch.Error.general("$choice is not one of the listed profiles").with_hint("pick a number from the list, or 0 to turn sing-box off")
+    }
+    cmd_use(ctx, snap.profiles[choice - 1].name, false)?
+}
+
+pub fn cmd_list(ctx: Context) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+    let snap = ctx.ctrl.snapshot()?
+    if ctx.json { return emit(ctx, list_doc(snap))? }
+    if ctx.quiet { return }
+    if snap.profiles.is_empty() {
+        say(ctx.theme.muted("There are no profiles yet."))?
+        return say(ctx.theme.hint("create one with: singswitch add <name>"))?
+    }
+    out(ctx.theme.render_profile_list(snap.profiles.view_of(), snap.active, snap.running))?
+    if snap.broken is .Some(b) { warn_err(ctx.theme.warn(b)) }
+}
+
+pub fn cmd_status(ctx: Context) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+    let snap = ctx.ctrl.snapshot()?
+    print_status_view(ctx, snap.status_view, false)?
+}
+
+priv fn print_status_view(ctx: Context, v: singswitch.controller.StatusView, empty_hint: bool) needs { std.sys.Stdio } fails { singswitch.Error } {
+    if ctx.json { return emit(ctx, status_doc(v))? }
+    if ctx.quiet { return }
+    out(ctx.theme.render_status(v))?
+    if v.broken.is_some() { say(ctx.theme.hint("choose a working profile with: singswitch use <name>"))? }
+    if empty_hint {
+        say("\n${ctx.theme.muted("There are no profiles yet.")}")?
+        say(ctx.theme.hint("create one with: singswitch add <name>"))?
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Switching
+// ---------------------------------------------------------------------------
+
+/// `progress` without `--json` prints each phase label on stderr, for a person watching.
+pub fn cmd_use(ctx: Context, name: str, progress: bool) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let streaming = ctx.stream
+    let failed_write: Option<singswitch.Error> = .None
+    ctx.ctrl.activate(name, { p =>
+        if streaming {
+            let wrote = try emit_line(phase_line(p))
+            if move wrote is .Err(e) { failed_write = .Some(e) }
+        } else if progress && !ctx.json && !ctx.quiet {
+            warn_err(ctx.theme.muted(p.label()))
+        }
+    })?
+    if move failed_write is .Some(e) { fail e }
+    if ctx.json { return emit(ctx, use_doc(name))? }
+    if !ctx.quiet { say(ctx.theme.ok("now using $name"))? }
+}
+
+pub fn cmd_off(ctx: Context) needs { singswitch.service.Daemon, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    ctx.ctrl.stop()?
+    if ctx.json { return emit(ctx, off_doc())? }
+    if !ctx.quiet { say(ctx.theme.ok("sing-box stopped"))? }
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------
+
+pub fn cmd_logs(ctx: Context, lines: u64, follow: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { singswitch.Error } {
+    let path = ctx.ctrl.layout.error_log_path
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+        fail singswitch.Error.general("there is no log file at $path yet")
+            .with_hint("sing-box writes it once it has run; start it with: singswitch use <name>")
+            .with_hint("check the service state with: singswitch status")
+    }
+    // `-n 0` asks for no history: start at the current end, so nothing prints and `--follow`
+    // begins from now (a tail of zero lines would otherwise read from byte 0).
+    let initial: Vec<str> = []
+    let offset: u64 = 0
+    if lines == 0 {
+        let st = std.sys.Fs.stat(path) catch { e => fail log_error(path, e) }
+        offset = st.len
+    } else {
+        let t = singswitch.logs.read_tail_lines(path, lines) catch { e => fail log_error(path, e) }
+        offset = t.offset
+        initial = t.lines
+    }
+    if ctx.json && !follow { return emit(ctx, log_lines_doc(initial.view_of()))? }
+    // Following is unbounded, so JSON goes out as JSON Lines: one complete object per line.
+    for l in initial { if ctx.json { emit_line(log_line(l))? } else { say(l)? } }
+    if !follow { return }
+    let f = singswitch.logs.Follower { path: path.clone(), offset, id: singswitch.logs.file_id(path) }
+    loop {
+        std.sys.Clock.sleep(std.time.millis(LOG_POLL_MS))
+        // A follow must survive rotation (newsyslog recreates the file): a missing file is
+        // retried on the next poll, and the follower reports the gap once it reappears.
+        let polled = try f.poll()
+        let got = match move polled {
+            .Ok(a) => a
+            .Err(e) => {
+                if e.kind is .NotFound { continue }
+                fail log_error(path, e).with_hint("check that the log directory is readable; singswitch logs will pick up where it left off")
+            }
+        }
+        if got.truncated {
+            if ctx.json { emit_line(log_gap())? } else { warn_err("-- log rotated or truncated; earlier lines were skipped --") }
+        }
+        for l in got.lines { if ctx.json { emit_line(log_line(l))? } else { say(l)? } }
+    }
+}
+
+priv fn log_error(path: str, e: std.sys.IoError) -> singswitch.Error {
+    singswitch.Error.general("could not read the log at $path: $e")
+}
+
+// ---------------------------------------------------------------------------
+// Creating and editing
+// ---------------------------------------------------------------------------
+
+pub fn cmd_add(ctx: Context, name: str) needs { singswitch.SingBox, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let path = ctx.ctrl.create_from_skeleton(name)?
+    // `--json` and a missing terminal both mean "no editor", and machine output comes first.
+    if ctx.json || !ctx.stdin_tty || !ctx.stdout_tty {
+        if ctx.json { return emit(ctx, profile_path_doc(name, path))? }
+        if !ctx.quiet {
+            say(ctx.theme.ok("created $name"))?
+            say(ctx.theme.hint("edit it at $path"))?
+        }
+        return
+    }
+    let outcome = edit_loop(ctx, path, .Remove)?
+    match outcome {
+        .Valid => {}
+        .Discarded => fail singswitch.Error.validation("$name was not created because it is not valid")
+        // The bytes stayed on disk, so "was not created" would be false.
+        .KeptInvalid => fail singswitch.Error.validation("$name was created but is not a valid configuration").with_hint("fix it with: singswitch edit $name")
+    }
+    if !ctx.quiet {
+        say(ctx.theme.ok("created $name"))?
+        let missing = missing_of(ctx, name)
+        print_readiness(ctx, name, missing.view_of())?
+    }
+}
+
+priv fn missing_of(ctx: Context, name: str) -> Vec<singswitch.readiness.Field> needs { std.sys.Fs } {
+    let ps = singswitch.profile.list(ctx.ctrl.layout.profiles_dir) catch { singswitch.Error { .. } => return [] }
+    for p in ps { if p.name == name { return p.missing.clone() } }
+    []
+}
+
+/// The "what is left to do" tail shared by `add`, `pull` and `import`.
+priv fn print_readiness(ctx: Context, name: str, missing: [singswitch.readiness.Field]) needs { std.sys.Stdio } fails { singswitch.Error } {
+    if missing.is_empty() { return say(ctx.theme.hint("activate it with: singswitch use $name"))? }
+    say(ctx.theme.warn("it still needs: ${singswitch.readiness.join_labels(missing)}"))?
+    say(ctx.theme.hint("fill them in with: singswitch edit $name"))?
+}
+
+pub fn cmd_edit(ctx: Context, name: str, from: Option<str>, set: [str], allow_invalid: bool) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    singswitch.profile.validate_name(name)?
+    let dir = ctx.ctrl.layout.profiles_dir
+    let profiles = singswitch.profile.list(dir)?
+    let _ = singswitch.profile.find(profiles.view_of(), name)?
+    let original = singswitch.profile.read(dir, name)?
+
+    // Non-interactive: the whole document, or field values against the existing one.
+    if from.is_some() || !set.is_empty() {
+        let content = edited_content(name, original, from, set)?
+        let invalid: Option<str> = .None
+        if allow_invalid {
+            let checked = try singswitch.controller.check_json_content(name, content)
+            if move checked is .Err(e) {
+                if e.code != .Validation { fail e }
+                invalid = .Some(e.message.clone())
+            }
+        }
+        let reloaded = ctx.ctrl.save_profile(name, content, invalid.is_some())?
+        if ctx.json {
+            let missing = missing_of(ctx, name)
+            let parsed = singswitch.profile.list(dir)?
+            let ready = for p in parsed { if p.name == name { break p.ready() } } else { false }
+            return emit(ctx, edit_doc(name, reloaded, ready, missing.view_of(), invalid))?
+        }
+        if invalid is .Some(m) {
+            if !ctx.quiet {
+                warn_err(ctx.theme.warn("saved $name as a draft; sing-box rejects it:"))
+                warn_err(singswitch.indent(m, "  "))
+            }
+            return
+        }
+        return report_saved(ctx, name, reloaded)?
+    }
+
+    // Without a terminal there is nobody to drive an editor: name the flags instead.
+    if ctx.json || !ctx.stdin_tty {
+        let why = if ctx.json { "--json is used" } else { "stdin is not a terminal" }
+        fail singswitch.Error.validation("edit needs --from or --set when $why")
+            .with_hint("write the whole document with --from -, or fields with --set key=value")
+    }
+    let path = singswitch.profile.path_for(dir, name)
+    let outcome = edit_loop(ctx, path, .Restore(original))?
+    if !(outcome is .Valid) { fail singswitch.Error.validation("$name is not a valid configuration") }
+    let updated = singswitch.profile.read(dir, name)?
+    let reloaded = ctx.ctrl.save_profile(name, updated, false)?
+    report_saved(ctx, name, reloaded)?
+}
+
+/// The text an `edit --from`/`--set` run writes.
+priv fn edited_content(name: str, original: str, from: Option<str>, set: [str]) -> str needs { std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+    let content = if from is .Some(src) { read_document(src)? } else { original.clone() }
+    singswitch.form.apply_set(name, content, set)?
+}
+
+/// The document at `src`, or stdin for `-`.
+pub fn read_document(src: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+    if src == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(MAX_DOCUMENT_BYTES) catch { e => fail singswitch.Error.from_io(e) }
+        return raw.to_str() catch { std.Malformed { .. } => fail singswitch.Error.validation("the document on stdin is not UTF-8 text") }
+    }
+    std.sys.Fs.read_text(src) catch {
+        std.sys.IoError { kind, path } => fail singswitch.Error.from_io(std.sys.IoError { kind, path })
+        std.Malformed { .. } => fail singswitch.Error.validation("$src is not UTF-8 text")
+    }
+}
+
+priv fn report_saved(ctx: Context, name: str, reloaded: bool) needs { std.sys.Stdio } fails { singswitch.Error } {
+    if ctx.quiet { return }
+    say(ctx.theme.ok("$name is valid"))?
+    if reloaded { say(ctx.theme.ok("reloaded sing-box with the updated $name"))? }
+}
+
+pub fn cmd_import(ctx: Context, name: str, link: str) needs { singswitch.SingBox, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { singswitch.Error } {
+    let path = ctx.ctrl.import_link(name, link)?
+    if ctx.json { return emit(ctx, profile_path_doc(name, path))? }
+    if !ctx.quiet {
+        say(ctx.theme.ok("imported $name"))?
+        print_readiness(ctx, name, missing_of(ctx, name).view_of())?
+    }
+}
+
+pub fn cmd_pull(ctx: Context, name: str, url: str) needs { singswitch.SingBox, singswitch.controller.Remote, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let p = ctx.ctrl.pull_profile(name, url)?
+    if ctx.json { return emit(ctx, pull_doc(p))? }
+    if !ctx.quiet {
+        say(ctx.theme.ok("pulled ${p.name}"))?
+        print_readiness(ctx, p.name, p.missing.view_of())?
+    }
+}
+
+pub fn cmd_sync(ctx: Context, name: Option<str>) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, singswitch.controller.Remote, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    if name is .Some(target) {
+        let reloaded = ctx.ctrl.sync_one(target)?
+        if ctx.json { return emit(ctx, sync_one_doc(target, reloaded))? }
+        if !ctx.quiet { say(ctx.theme.ok("synced $target"))? }
+        return
+    }
+    let report = ctx.ctrl.sync_all()?
+    if ctx.json {
+        emit(ctx, sync_all_doc(report))?
+        if !report.failed.is_empty() { fail reported(.General, "one or more profiles failed to sync") }
+        return
+    }
+    if !ctx.quiet {
+        if report.synced.is_empty() && report.failed.is_empty() {
+            say(ctx.theme.muted("No profiles have a recorded source URL."))?
+            return say(ctx.theme.hint("fetch one first with: singswitch pull <name> <url>"))?
+        }
+        for n in report.synced { say(ctx.theme.ok("synced $n"))? }
+        for f in report.failed { warn_err(ctx.theme.warn("could not sync ${f.name}: ${f.error}")) }
+    }
+    let count = report.failed.len()
+    if count > 0 {
+        let noun = if count == 1 { "profile" } else { "profiles" }
+        fail singswitch.Error.general("$count $noun failed to sync").with_hint("inspect the service output with: singswitch logs")
+    }
+}
+
+pub fn cmd_rm(ctx: Context, name: str, force: bool) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    singswitch.profile.validate_name(name)?
+    if !force {
+        if !ctx.interactive() {
+            fail singswitch.Error.general("deleting a profile needs confirmation, and there is no terminal to ask on")
+                .with_hint("re-run with: singswitch rm $name --force")
+        }
+        out("Delete profile $name? [y/N]: ")?
+        let ans = read_line()?.trim().clone()
+        if !(std.text.eq_ignore_ascii_case(ans, "y") || std.text.eq_ignore_ascii_case(ans, "yes")) {
+            return say(ctx.theme.muted("nothing was deleted"))?
+        }
+    }
+    let was_active = ctx.ctrl.delete_profile(name, force)?
+    if ctx.json { return emit(ctx, rm_doc(name, was_active))? }
+    if !ctx.quiet {
+        say(ctx.theme.ok("deleted $name"))?
+        if was_active {
+            warn_err(ctx.theme.warn("the active configuration still refers to $name, which no longer exists"))
+            say(ctx.theme.hint("point it somewhere valid with: singswitch use <name>"))?
+        }
+    }
+}
+
+pub fn cmd_check(ctx: Context, name: Option<str>) needs { singswitch.SingBox, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+    let r = try ctx.ctrl.check_profile(name)
+    match move r {
+        .Ok(checked) => {
+            if ctx.json { return emit(ctx, check_ok_doc(checked))? }
+            if !ctx.quiet { say(ctx.theme.ok("$checked is a valid configuration"))? }
+        }
+        .Err(e) => {
+            if !ctx.json { fail e }
+            // The exit status is the primary signal; a caller that lost it reads `code` here.
+            emit(ctx, check_failed_doc(name ?? "", e))?
+            fail reported(e.code, e.message)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Probes, groups, updates, diagnostics
+// ---------------------------------------------------------------------------
+
+pub fn cmd_probe(ctx: Context, name: str, from: Option<str>, url: Option<str>, speed: bool, bytes: Option<u64>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    singswitch.profile.validate_name(name)?
+    let content = if from is .Some(src) { read_document(src)? } else { singswitch.profile.read(ctx.ctrl.layout.profiles_dir, name)? }
+    let target = singswitch.controller.probe_target(name, content)?
+    let .Some(bin) = ctx.singbox_bin else { fail singswitch.Error.sing_box_missing() }
+    let config = std.bytes.of_str(target.content)
+    if speed {
+        let n = bytes ?? DEFAULT_SPEED_BYTES
+        let u = (url ?? singswitch.check.DEFAULT_SPEED_TEST_URL).replace("{bytes}", "$n")
+        let m = singswitch.check.probe_download_speed_bytes(bin, config.view_of(), target.outbound, u, n)?
+        if ctx.json { return emit(ctx, speed_doc(name, target.outbound, m))? }
+        if !ctx.quiet {
+            let mbps = round_to(m.megabits_per_second(), 2u64)
+            let secs = round_to(m.elapsed_ns.to_f64() / 1_000_000_000.0, 2u64)
+            say(ctx.theme.ok("$name via ${target.outbound}: $mbps Mbit/s (${m.bytes} bytes in $secs s)"))?
+        }
+        return
+    }
+    let u = url ?? singswitch.check.DEFAULT_LATENCY_PROBE_URL
+    let ns = singswitch.check.probe_latency_bytes(bin, config.view_of(), target.outbound, u)?
+    if ctx.json { return emit(ctx, latency_doc(name, target.outbound, ns))? }
+    if !ctx.quiet { say(ctx.theme.ok("$name via ${target.outbound}: ${round_to(ns.to_f64() / 1_000_000.0, 1u64)} ms"))? }
+}
+
+pub fn cmd_groups(ctx: Context) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let g = ctx.ctrl.groups()
+    if ctx.json { return emit(ctx, groups_doc(g))? }
+    if ctx.quiet { return }
+    if g.groups.is_empty() {
+        say(ctx.theme.muted("The active profile declares no selector or URL-test groups."))?
+    }
+    for gi in g.groups {
+        let selected = gi.selected ?? "-"
+        say("${gi.tag} (${group_kind(gi.kind)}): $selected")?
+        for m in gi.members {
+            let mark = if gi.selected == .Some(m.clone()) { ctx.theme.paint("32", "*") } else { " " }
+            say("  $mark $m")?
+        }
+    }
+    if g.error is .Some(e) { say(ctx.theme.muted(e))? }
+}
+
+pub fn cmd_select(ctx: Context, group: str, member: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    ctx.ctrl.select(group, member)?
+    if ctx.json { return emit(ctx, select_doc(group, member))? }
+    if !ctx.quiet { say(ctx.theme.ok("$group now uses $member"))? }
+}
+
+pub fn cmd_update(ctx: Context, u: UpdateCommand) needs { singswitch.SingBox, singswitch.service.Daemon, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let check = singswitch.controller.check_update()?
+    match u {
+        .Check => {
+            if ctx.json { return emit(ctx, update_check_doc(check))? }
+            if ctx.quiet { return }
+            if check.update is .Some(b) {
+                say(ctx.theme.warn("sing-box ${b.version} is available (installed: ${check.current})"))?
+                say(ctx.theme.hint("install it with: singswitch update apply"))?
+            } else {
+                say(ctx.theme.ok("sing-box ${check.current} is the latest stable release"))?
+            }
+        }
+        .Apply => {
+            let .Some(b) = check.update else {
+                if ctx.json { return emit(ctx, update_apply_doc(check.current, false, false))? }
+                if !ctx.quiet { say(ctx.theme.ok("sing-box ${check.current} is already the latest stable release"))? }
+                return
+            }
+            let restarted = ctx.ctrl.install_update(b)?
+            if ctx.json { return emit(ctx, update_apply_doc(b.version, restarted, true))? }
+            if !ctx.quiet {
+                say(ctx.theme.ok("installed sing-box ${b.version}"))?
+                if restarted { say(ctx.theme.ok("restarted the service on the new binary"))? }
+            }
+        }
+    }
+}
+
+pub fn cmd_doctor(ctx: Context) needs { singswitch.SingBox, singswitch.service.Daemon, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let r = singswitch.doctor.run(ctx.ctrl.layout, ctx.singbox_bin)
+    if ctx.json {
+        emit(ctx, doctor_doc(r))?
+    } else if !ctx.quiet {
+        for c in r.checks {
+            let line = "${c.name}: ${c.detail}"
+            if c.ok { say(ctx.theme.ok(line))? } else {
+                say(ctx.theme.fail(line))?
+                if c.hint is .Some(h) { say(ctx.theme.hint(h))? }
+            }
+        }
+    }
+    if !r.ok {
+        let failed: u64 = 0
+        for c in r.checks { if !c.ok { failed += 1 } }
+        let noun = if failed == 1 { "check" } else { "checks" }
+        fail reported(.General, "$failed $noun failed")
+    }
+}
+
+pub fn cmd_ip(ctx: Context) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let info = singswitch.ip.fetch_ip_info(.None)?
+    if ctx.json { return emit(ctx, ip_doc(info))? }
+    if !ctx.quiet { out(ctx.theme.render_ip(info))? }
+}
+
+pub fn cmd_version(ctx: Context) needs { singswitch.SingBox, std.sys.Stdio } fails { singswitch.Error } {
+    let sing_box = try singswitch.SingBox.version()
+    let reported_version = match move sing_box {
+        .Ok(v) => v
+        .Err(_) => ""
+    }
+    if ctx.json { return emit(ctx, version_doc(reported_version))? }
+    if ctx.quiet { return }
+    let shown = if reported_version.is_empty() { "not installed" } else { reported_version.clone() }
+    out(ctx.theme.kv_block([("singswitch", VERSION.clone()), ("sing-box", shown), ("platform", PLATFORM.clone())]))?
+}
+
+/// Installer plumbing: the rules for the installed layout, whatever `SINGSWITCH_ROOT` says.
+pub fn cmd_print_sudoers(user: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { singswitch.Error } {
+    let target = if user is .Some(u) { u.clone() } else {
+        let sudo_user = std.sys.Env.var_non_empty("SUDO_USER")
+        let found = if sudo_user.is_some() { sudo_user } else { std.sys.Env.var_non_empty("USER") }
+        let .Some(u) = found else {
+            fail singswitch.Error.general("could not determine which user to grant access to")
+                .with_hint("name it explicitly with: singswitch print-sudoers --user <name>")
+        }
+        u
+    }
+    out(singswitch.sudoers.render(singswitch.Layout.darwin(), target)?)?
+}

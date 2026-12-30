@@ -1,0 +1,159 @@
+/// Human output: glyphs, colour, the status box, and the profile list.
+///
+/// Three looks: colour with Unicode symbols on a terminal, Unicode without colour (`--no-color`,
+/// `NO_COLOR`, a pipe), and plain ASCII with no box (`--plain`, `TERM=dumb`).
+namespace singswitch_cli
+
+@derive(Copy, Eq, Show)
+pub struct RenderOptions {
+    pub plain: bool
+    pub color: bool
+}
+
+/// The look for these flags and this environment. Colour needs a terminal on stdout.
+pub fn RenderOptions.resolve(c: Cli) -> RenderOptions needs { std.sys.Env, std.sys.Stdio } {
+    let plain_flag = c.plain
+    let no_color_flag = c.no_color
+    let term_dumb = std.sys.Env.var("TERM") == .Some("dumb")
+    let no_color_env = std.sys.Env.var("NO_COLOR").is_some()
+    let tty = std.sys.Stdio.is_tty(1)
+    RenderOptions { plain: plain_flag || term_dumb, color: !plain_flag && !no_color_flag && !no_color_env && !term_dumb && tty }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Theme {
+    pub options: RenderOptions
+}
+
+pub fn Theme.paint(t: Theme, code: str, text: str) -> str {
+    if t.options.color { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+priv fn Theme.glyph(t: Theme, unicode: str, ascii: str) -> str { if t.options.plain { ascii.clone() } else { unicode.clone() } }
+
+pub fn Theme.ok(t: Theme, msg: str) -> str { "${t.paint("32", t.glyph("✓", "[ok]"))} $msg" }
+pub fn Theme.warn(t: Theme, msg: str) -> str { "${t.paint("33", t.glyph("⚠", "[warn]"))} $msg" }
+pub fn Theme.fail(t: Theme, msg: str) -> str { "${t.paint("31", t.glyph("✗", "[err]"))} $msg" }
+pub fn Theme.hint(t: Theme, msg: str) -> str { t.paint("2", "  ${t.glyph("→", "->")} $msg") }
+pub fn Theme.muted(t: Theme, msg: str) -> str { t.paint("2", msg) }
+
+pub fn Theme.state_badge(t: Theme, s: singswitch.service.RunState) -> str {
+    match s {
+        .Running => t.paint("32", t.glyph("● running", "running"))
+        .Stopped => t.paint("2", t.glyph("○ stopped", "stopped"))
+        .Error => t.paint("31", t.glyph("✗ error", "error"))
+    }
+}
+
+/// `label  value` rows with the labels padded to one width. Empty values are skipped.
+pub fn Theme.kv_block(t: Theme, rows: [(str, str)]) -> str {
+    let width: u64 = 0
+    for r in rows { width = std.num.max(width, r.0.len()) }
+    let out = ""
+    for r in rows {
+        if r.1.is_empty() { continue }
+        let label = r.0.clone()
+        label.push(std.text.repeat(" ", width - r.0.len()))
+        out.push("${t.paint("2", label)}  ${r.1}\n")
+    }
+    out
+}
+
+pub fn Theme.render_status(t: Theme, v: singswitch.controller.StatusView) -> str {
+    let rows: Vec<(str, str)> = [("state", t.state_badge(v.state))]
+    if v.profile is .Some(name) {
+        rows.push(("profile", if v.running { name.clone() } else { "$name  ${t.muted("(configured, not running)")}" }))
+    }
+    if v.server is .Some(s) { rows.push(("server", s.clone())) }
+    if v.tun is .Some(s) { rows.push(("tun", s.clone())) }
+    if v.pid is .Some(pid) {
+        if pid > 0u32 && v.state == .Running { rows.push(("pid", "$pid")) }
+    }
+    let body = t.kv_block(rows.view_of())
+    if !v.missing.is_empty() {
+        body.push(t.warn("active profile still has placeholders: ${singswitch.readiness.join_labels(v.missing.view_of())}"))
+        body.push("\n")
+    }
+    if v.broken is .Some(b) {
+        body.push(t.fail(b))
+        body.push("\n")
+    }
+    if t.options.plain { return body }
+    t.boxed(body)
+}
+
+/// Frames `body` as `╭─ SingSwitch ─╮ │ line │ ╰──╯`. A title wider than the body keeps one rule
+/// cell rather than letting the box open wider than its contents.
+priv fn Theme.boxed(t: Theme, body: str) -> str {
+    let lines = std.text.trim_end(body).lines()
+    let title = "SingSwitch"
+    let inner: u64 = visible_width(title)
+    for l in lines { inner = std.num.max(inner, visible_width(l)) }
+    let rule = std.num.max(inner + 1 - visible_width(title), 1u64)
+    let out = "╭─ ${t.paint("1", title)} ${std.text.repeat("─", rule)}╮\n"
+    for l in lines { out.push("│  $l${std.text.repeat(" ", inner - visible_width(l))}  │\n") }
+    out.push("╰${std.text.repeat("─", inner + 4)}╯\n")
+    out
+}
+
+pub fn Theme.render_profile_list(t: Theme, profiles: [singswitch.profile.Profile], active: Option<str>, running: bool) -> str {
+    if profiles.is_empty() { return "${t.muted("no profiles yet")}\n" }
+    let width: u64 = 0
+    for p in profiles { width = std.num.max(width, p.name.len()) }
+    let out = ""
+    for p in profiles {
+        let is_active = active == .Some(p.name.clone())
+        let (glyph, note, color) = if !p.ready() {
+            (t.glyph("⚠", "!"), "placeholders", "33")
+        } else if is_active && running {
+            (t.glyph("●", "*"), "active", "32")
+        } else if is_active {
+            (t.glyph("●", "*"), "configured, not running", "2")
+        } else {
+            (t.glyph("○", "-"), "", "0")
+        }
+        let lead = if color == "0" { "$glyph ${p.name}" } else { t.paint(color, "$glyph ${p.name}") }
+        if note.is_empty() {
+            out.push("$lead\n")
+        } else {
+            out.push("$lead${std.text.repeat(" ", width - p.name.len() + 2)}${t.muted(note)}\n")
+        }
+    }
+    out
+}
+
+pub fn Theme.render_ip(t: Theme, i: singswitch.ip.Info) -> str {
+    t.kv_block([
+        ("ip", i.ip.clone()),
+        ("network", i.network.clone()),
+        ("location", i.formatted_location()),
+        ("coordinates", i.location.clone()),
+        ("postal", i.postal.clone()),
+        ("timezone", i.timezone.clone()),
+    ])
+}
+
+pub fn Theme.render_error(t: Theme, e: singswitch.Error) -> str {
+    let out = "${t.fail(e.message)}\n"
+    for h in e.hints { out.push("${t.hint(h)}\n") }
+    out
+}
+
+/// Columns `s` takes on a terminal: characters, not counting CSI escape sequences.
+pub fn visible_width(s: str) -> u64 {
+    let b = std.bytes.of_str(s)
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0x1bu8 && i + 1 < b.len() && b[i + 1] == '[' {
+            i += 2
+            while i < b.len() && !std.text.is_ascii_alpha(b[i]) { i += 1 }
+            i += 1
+            continue
+        }
+        // Count lead bytes only, so a multi-byte character is one column.
+        if (b[i] & 0xc0u8) != 0x80u8 { n += 1 }
+        i += 1
+    }
+    n
+}

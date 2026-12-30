@@ -1,0 +1,200 @@
+/// The command line: global flags, every subcommand, and how a refused line is reported.
+///
+/// Parsing is `@derive(cli.Command)`. Root options are accepted after a subcommand too
+/// (`singswitch list --json`), as clap's `global = true` allowed. Usage errors exit 1, not the
+/// parser's 2: this CLI spends 2 on "validation" (`docs/cli-json.md`), and a script must be able
+/// to tell a typo from a rejected config.
+namespace singswitch_cli
+
+pub const VERSION: str = "0.1.0"
+
+@derive(cli.Command)
+@cli.Command(name: "singswitch", about: "Switch sing-box proxy profiles and control the service that runs them", version: "singswitch 0.1.0", after_help: "singswitch manages sing-box client profiles and the privileged launchd service that runs sing-box in TUN mode.\nRun it with no command to see the status or, in a terminal, pick a profile interactively.\nEvery command accepts --json and prints one document (docs/cli-json.md); exit codes: 0 ok, 1 general, 2 validation, 3 service, 4 permission.")
+pub struct Cli {
+    @cli.Command(help: "Emit machine-readable JSON with schema version 1")
+    pub json: bool,
+    @cli.Command(help: "Use ASCII symbols and no borders or colour")
+    pub plain: bool,
+    @cli.Command(help: "Disable colour while keeping Unicode symbols")
+    pub no_color: bool,
+    @cli.Command(short: "q", help: "Suppress informational output; errors still print")
+    pub quiet: bool,
+    @cli.Command(short: "v", help: "Print the decisions and paths singswitch uses")
+    pub verbose: bool,
+    pub cmd: Command,
+}
+
+@derive(cli.Command)
+pub enum Command {
+    /// No command: the status, or an interactive picker in a terminal.
+    @cli.Command(root: true)
+    Root,
+    @cli.Command(alias: "ls", help: "List available profiles")
+    List,
+    @cli.Command(help: "Switch to a profile, verifying the service stays up")
+    Use {
+        @cli.Command(positional: true, value_name: "NAME", help: "Profile name; omit to pick interactively")
+        name: Option<str>,
+        @cli.Command(help: "With --json, write one JSON line per activation phase before the result")
+        progress: bool,
+    },
+    @cli.Command(help: "Stop sing-box")
+    Off,
+    @cli.Command(help: "Show what sing-box is currently doing")
+    Status,
+    @cli.Command(help: "Print or follow sing-box output")
+    Logs {
+        @cli.Command(short: "n", default: "80", value_name: "N", help: "Number of trailing lines to print first")
+        lines: u64,
+        @cli.Command(short: "f", help: "Follow new log lines until interrupted")
+        follow: bool,
+    },
+    @cli.Command(help: "Create a profile from the template and edit it")
+    Add {
+        @cli.Command(positional: true, value_name: "NAME", help: "New profile name")
+        name: str,
+    },
+    @cli.Command(help: "Download a profile from a URL and validate it")
+    Pull {
+        @cli.Command(positional: true, value_name: "NAME", help: "Local profile name")
+        name: str,
+        @cli.Command(positional: true, value_name: "URL", help: "HTTP(S) URL of the raw sing-box JSON config")
+        url: str,
+    },
+    @cli.Command(help: "Re-fetch remote profiles")
+    Sync {
+        @cli.Command(positional: true, value_name: "NAME", help: "Sync only this profile; omit to sync every remote profile")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Edit a profile and validate it")
+    Edit {
+        @cli.Command(positional: true, value_name: "NAME", help: "Profile name")
+        name: str,
+        @cli.Command(value_name: "PATH", help: "Read the new configuration from a file (\"-\" for stdin) instead of opening $$EDITOR")
+        from: Option<str>,
+        @cli.Command(value_name: "KEY=VALUE", help: "Set a field (repeatable): server, port, uuid, password, server_name, public_key, short_id, tun_mtu, ...")
+        set: Vec<str>,
+        @cli.Command(help: "Save even when sing-box rejects the document, reporting \"valid\": false")
+        allow_invalid: bool,
+    },
+    @cli.Command(alias: "remove delete", help: "Delete a profile")
+    Rm {
+        @cli.Command(positional: true, value_name: "NAME", help: "Profile name")
+        name: str,
+        @cli.Command(help: "Delete without asking, stopping sing-box first if the profile is in use")
+        force: bool,
+    },
+    @cli.Command(help: "Validate a profile (or the active one when omitted)")
+    Check {
+        @cli.Command(positional: true, value_name: "NAME", help: "Profile name")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Create a profile from a vless://, vmess://, trojan://, ss:// or hysteria2:// share link")
+    Import {
+        @cli.Command(positional: true, value_name: "NAME", help: "New profile name")
+        name: str,
+        @cli.Command(positional: true, value_name: "LINK", help: "The share link")
+        link: str,
+    },
+    @cli.Command(help: "Measure a profile's latency or download speed without activating it")
+    Probe {
+        @cli.Command(positional: true, value_name: "NAME", help: "Profile name")
+        name: str,
+        @cli.Command(value_name: "PATH", help: "Measure this unsaved document (\"-\" for stdin) instead of the saved file")
+        from: Option<str>,
+        @cli.Command(value_name: "URL", help: "Probe URL (latency default: https://www.gstatic.com/generate_204)")
+        url: Option<str>,
+        @cli.Command(help: "Measure download speed instead of latency")
+        speed: bool,
+        @cli.Command(value_name: "N", help: "Speed sample size in bytes, 262144 to 67108864 (default 4194304)")
+        bytes: Option<u64>,
+    },
+    @cli.Command(help: "List the active profile's selector and URL-test groups")
+    Groups,
+    @cli.Command(help: "Point a selector group at another member through the Clash API")
+    Select {
+        @cli.Command(positional: true, value_name: "GROUP", help: "Selector group tag")
+        group: str,
+        @cli.Command(positional: true, value_name: "MEMBER", help: "Member outbound tag")
+        member: str,
+    },
+    @cli.Command(help: "Check for or install a newer sing-box")
+    Update(UpdateCommand),
+    @cli.Command(help: "Diagnose the installation")
+    Doctor,
+    @cli.Command(help: "Show the public IP address traffic is leaving from")
+    Ip,
+    @cli.Command(help: "Show version information")
+    Version,
+    @cli.Command(help: "Print a shell completion script")
+    Completion {
+        @cli.Command(positional: true, value_name: "SHELL", help: "Target shell")
+        shell: ShellName,
+    },
+    /// Installer plumbing: the scoped sudoers rules.
+    @cli.Command(hidden: true, help: "Print the scoped macOS sudoers rules singswitch requires")
+    PrintSudoers {
+        @cli.Command(value_name: "USER", help: "Account to grant the rules to (default: SUDO_USER, then USER)")
+        user: Option<str>,
+    },
+}
+
+@derive(cli.Command, Copy)
+pub enum UpdateCommand {
+    @cli.Command(help: "Compare the installed sing-box with the latest stable release")
+    Check,
+    @cli.Command(help: "Download, verify, and install the latest release (asks for administrator approval)")
+    Apply,
+}
+
+@derive(cli.Value, Copy, Eq, Show)
+pub enum ShellName {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+pub fn ShellName.shell(s: ShellName) -> cli.Shell {
+    match s {
+        .Bash => cli.Shell.Bash
+        .Zsh => cli.Shell.Zsh
+        .Fish => cli.Shell.Fish
+    }
+}
+
+/// What a command line asked for, or why it stopped before a command.
+pub enum Parsed {
+    Run(Cli)
+    /// Help or version text, printed to stdout with exit 0.
+    Show(str)
+    /// A refused line: the parser's message and whether `--json` was on it.
+    Refused { message: str, json: bool }
+}
+
+/// Parses `args` (without the program name).
+pub fn parse_args(args: Vec<str>) -> Parsed {
+    let json = args.contains("--json")
+    let r = try cli.parse<Cli>(args)
+    match move r {
+        .Ok(c) => .Run(c)
+        .Err(u) => {
+            let code = u.code
+            let text = cli.show(u)
+            if code == 0 { .Show(text) } else { .Refused { message: text.trim_end(), json } }
+        }
+    }
+}
+
+/// The completion script for `shell`, generated from the same spec the parser reads.
+pub fn completion_script(shell: ShellName) -> str {
+    cli.complete(cli.describe<Cli>("singswitch"), shell.shell())
+}
+
+/// The JSON document for a refused line.
+pub fn usage_error_doc(message: str) -> std.json.Value {
+    let d = doc()
+    put(mut d, "error", jstr(message))
+    put(mut d, "code", ju64(1u64))
+    put(mut d, "hints", jstrs(["run `singswitch --help` to see the accepted arguments"]))
+    d
+}

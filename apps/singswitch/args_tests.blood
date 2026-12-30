@@ -1,0 +1,84 @@
+namespace singswitch_cli
+
+priv fn parsed(line: [str]) -> Cli {
+    let args: Vec<str> = [a.clone() for a in line]
+    match move parse_args(args) {
+        .Run(c) => c
+        _ => Cli { json: false, plain: false, no_color: false, quiet: false, verbose: false, cmd: .Doctor }
+    }
+}
+
+test "global flags are accepted before and after the command" {
+    let a = parsed(["--json", "list"])
+    let b = parsed(["ls", "--json", "-q", "-v"])
+    assert a.json && a.cmd is .List
+    assert b.json && b.quiet && b.verbose && b.cmd is .List
+    assert parsed([]).cmd is .Root
+}
+
+test "every command parses with its flags" {
+    assert parsed(["use"]).cmd is .Use { name: .None, progress: false }
+    assert parsed(["use", "home", "--progress"]).cmd is .Use { name: .Some(_), progress: true }
+    let edit = parsed(["edit", "home", "--from", "-", "--set", "server=1.2.3.4", "--set", "port=443", "--allow-invalid"])
+    if edit.cmd is .Edit { name, from, set, allow_invalid } {
+        assert name == "home" && from == .Some("-") && allow_invalid
+        assert set == ["server=1.2.3.4", "port=443"]
+    } else { assert false }
+    assert parsed(["logs", "-n", "5", "-f"]).cmd is .Logs { lines: 5, follow: true }
+    assert parsed(["logs"]).cmd is .Logs { lines: 80, follow: false }
+    assert parsed(["delete", "home", "--force"]).cmd is .Rm { force: true, .. }
+    assert parsed(["remove", "home"]).cmd is .Rm { force: false, .. }
+    let probe = parsed(["probe", "home", "--speed", "--bytes", "1048576", "--url", "https://x/{bytes}"])
+    if probe.cmd is .Probe { name, from, url, speed, bytes } {
+        assert name == "home" && from.is_none() && speed && bytes == .Some(1048576u64)
+        assert url == .Some("https://x/{bytes}")
+    } else { assert false }
+    assert parsed(["update", "check"]).cmd is .Update(.Check)
+    assert parsed(["update", "apply"]).cmd is .Update(.Apply)
+    assert parsed(["select", "proxy", "sg-1"]).cmd is .Select { .. }
+    assert parsed(["import", "home", "vless://x"]).cmd is .Import { .. }
+    assert parsed(["completion", "zsh"]).cmd is .Completion { shell: .Zsh }
+    assert parsed(["print-sudoers", "--user", "bob"]).cmd is .PrintSudoers { user: .Some(_) }
+    assert parsed(["groups"]).cmd is .Groups
+    assert parsed(["doctor"]).cmd is .Doctor
+}
+
+test "help and version are shown, not refused" {
+    match move parse_args(["--help"]) {
+        .Show(text) => {
+            assert text.contains("Usage: singswitch [OPTIONS] [COMMAND]")
+            assert text.contains("rm, remove, delete")
+            assert !text.contains("print-sudoers")
+        }
+        _ => assert false
+    }
+    match move parse_args(["--version"]) {
+        .Show(text) => assert text == "singswitch 0.1.0\n"
+        _ => assert false
+    }
+}
+
+test "a refused line reports in JSON when asked, exit code 1" {
+    match move parse_args(["--json", "bogus"]) {
+        .Refused { message, json } => {
+            assert json
+            assert message.starts_with("error: unexpected argument 'bogus' found")
+            let d = render_doc(usage_error_doc(message), true)
+            assert d.starts_with("{\"schema\":1,\"error\":\"error: unexpected argument 'bogus' found")
+            assert d.ends_with("\"code\":1,\"hints\":[\"run `singswitch --help` to see the accepted arguments\"]}\n")
+        }
+        _ => assert false
+    }
+    match move parse_args(["use", "--frob"]) {
+        .Refused { json, .. } => assert !json
+        _ => assert false
+    }
+}
+
+test "completions cover the command set" {
+    let zsh = completion_script(.Zsh)
+    assert zsh.starts_with("#compdef singswitch")
+    assert zsh.contains("'probe:Measure")
+    assert completion_script(.Bash).contains("-F _singswitch_complete")
+    assert completion_script(.Fish).contains("complete -c 'singswitch'")
+}

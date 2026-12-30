@@ -1,0 +1,168 @@
+/// The `singswitch` entry point: parse, wire the host services, run one command, and turn its
+/// failure into an exit code and (with `--json`) an error document.
+namespace singswitch_cli
+
+/// What every command reads: output flags, the look, the controller, and the terminal facts that
+/// decide whether anything may prompt.
+@derive(Eq, Show)
+pub struct Context {
+    pub json: bool = false
+    pub quiet: bool = false
+    pub verbose: bool = false
+    pub theme: Theme
+    pub ctrl: singswitch.controller.Controller
+    /// The sing-box probes run, `.None` when nothing was found.
+    pub singbox_bin: Option<str> = .None
+    pub stdin_tty: bool = false
+    pub stdout_tty: bool = false
+    /// Documents go out as single JSON lines (`use --progress`).
+    pub stream: bool = false
+}
+
+/// A terminal on both ends and nobody asked for machine output: the only case that prompts.
+pub fn Context.interactive(c: Context) -> bool { !c.json && !c.quiet && c.stdin_tty && c.stdout_tty }
+
+/// Failure notifications from the CLI. Off under `--json`: a program driving the CLI (the app)
+/// decides itself which failures deserve a notification.
+pub layer CliNotifier(move enabled: bool): singswitch.notify.Notifier needs { std.sys.Process } {
+    fn notify_error(title: str, message: str) { if enabled { let _ = singswitch.notify.send(title, message) } }
+    fn notify_info(title: str, message: str) { if enabled { let _ = singswitch.notify.send(title, message) } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let parsed = parse_args(std.os.args())
+        match move parsed {
+            .Show(text) => {
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return 1u8 }
+                0u8
+            }
+            .Refused { message, json } => {
+                if json {
+                    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(render_doc(usage_error_doc(message), false))) catch { std.sys.IoError { .. } => return 1u8 }
+                } else {
+                    std.sys.Stdio.eprintln(message)
+                }
+                1u8
+            }
+            .Run(c) => {
+                let theme = Theme { options: RenderOptions.resolve(c) }
+                let layout = singswitch.Layout.detect()
+                let exe = try std.sys.Process.self_path()
+                let exe_dir: Option<str> = match move exe {
+                    .Ok(p) => {
+                        let dir = std.path.parent(p) ?? ""
+                        if dir.is_empty() { .None } else { .Some(dir) }
+                    }
+                    .Err(_) => .None
+                }
+                let bin = singswitch.resolve_singbox_binary(layout, .None, exe_dir)
+                let ctx = Context {
+                    json: c.json, quiet: c.quiet, verbose: c.verbose, theme,
+                    ctrl: singswitch.controller.Controller.new(layout),
+                    singbox_bin: bin.clone(),
+                    stdin_tty: std.sys.Stdio.is_tty(0), stdout_tty: std.sys.Stdio.is_tty(1),
+                }
+                provide {
+                    singswitch.SingBox.Exec(bin ?? ""),
+                    singswitch.service.Daemon.Launchd(layout.clone()),
+                    CliNotifier(!c.json),
+                    singswitch.controller.Trace.Stderr(c.verbose),
+                    singswitch.controller.Remote.Http,
+                } {
+                    run(ctx, c.cmd)
+                }
+            }
+        }
+    }
+}
+
+/// Runs `cmd` and returns the exit status, reporting a failure on the way out.
+pub fn run(ctx: Context, cmd: Command) -> u8 needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, singswitch.controller.Remote, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let stream = cmd is .Use { progress: true, .. } && ctx.json
+    let c = Context { stream, ..ctx.clone() }
+    let r = try dispatch(c, cmd)
+    match move r {
+        .Ok(_) => 0u8
+        .Err(e) => report_error(c, e)
+    }
+}
+
+/// Prints `e` the way the caller asked for (one JSON document, or the message and hints on
+/// stderr) and returns its exit code.
+pub fn report_error(ctx: Context, e: singswitch.Error) -> u8 needs { std.sys.Stdio } {
+    let code = e.code.as_u8()
+    if e.kind == .Reported { return code }
+    if ctx.json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(render_doc(error_doc(e), ctx.stream))) catch { std.sys.IoError { .. } => return code }
+        return code
+    }
+    std.sys.Stdio.eprintln(std.text.trim_end(ctx.theme.render_error(e)))
+    if ctx.verbose && !e.cause.is_empty() { std.sys.Stdio.eprintln("[debug] cause: ${e.cause}") }
+    code
+}
+
+/// A failure whose document is already on stdout.
+pub fn reported(code: singswitch.ExitCode, message: str) -> singswitch.Error {
+    singswitch.Error.new(code, message).with_kind(.Reported)
+}
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+/// Writes `s` to stdout. A closed pipe or full disk is a failure like any other.
+pub fn out(s: str) needs { std.sys.Stdio } fails { singswitch.Error } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s)) catch { e => fail singswitch.Error.from_io(e) }
+}
+
+/// Writes `s` and a newline to stdout.
+pub fn say(s: str) needs { std.sys.Stdio } fails { singswitch.Error } {
+    let line = s.clone()
+    line.push("\n")
+    out(line)?
+}
+
+/// Writes one JSON document, pretty or as a JSON line when streaming.
+pub fn emit(ctx: Context, d: std.json.Value) needs { std.sys.Stdio } fails { singswitch.Error } {
+    out(render_doc(d, ctx.stream))?
+}
+
+/// Writes one JSON line. `write_out` is unbuffered, so the reader sees it at once.
+pub fn emit_line(d: std.json.Value) needs { std.sys.Stdio } fails { singswitch.Error } {
+    out(render_doc(d, true))?
+}
+
+pub fn warn_err(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+pub fn dispatch(ctx: Context, cmd: Command) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, singswitch.controller.Remote, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    match cmd {
+        .Root => cmd_root(ctx)?
+        .Use { name: .None, .. } => cmd_root(ctx)?
+        .Use { name: .Some(n), progress } => cmd_use(ctx, n, progress)?
+        .List => cmd_list(ctx)?
+        .Off => cmd_off(ctx)?
+        .Status => cmd_status(ctx)?
+        .Logs { lines, follow } => cmd_logs(ctx, lines, follow)?
+        .Add { name } => cmd_add(ctx, name)?
+        .Pull { name, url } => cmd_pull(ctx, name, url)?
+        .Sync { name } => cmd_sync(ctx, name)?
+        .Edit { name, from, set, allow_invalid } => cmd_edit(ctx, name, from, set.view_of(), allow_invalid)?
+        .Rm { name, force } => cmd_rm(ctx, name, force)?
+        .Check { name } => cmd_check(ctx, name)?
+        .Import { name, link } => cmd_import(ctx, name, link)?
+        .Probe { name, from, url, speed, bytes } => cmd_probe(ctx, name, from, url, speed, bytes)?
+        .Groups => cmd_groups(ctx)?
+        .Select { group, member } => cmd_select(ctx, group, member)?
+        .Update(u) => cmd_update(ctx, u)?
+        .Doctor => cmd_doctor(ctx)?
+        .Ip => cmd_ip(ctx)?
+        .Version => cmd_version(ctx)?
+        .Completion { shell } => out(completion_script(shell))?
+        .PrintSudoers { user } => cmd_print_sudoers(user)?
+    }
+}

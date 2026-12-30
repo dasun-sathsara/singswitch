@@ -51,6 +51,9 @@ pub enum Kind {
     Network
     /// A helper program could not be started because it does not exist.
     ProgramMissing { program: str }
+    /// The CLI already printed this failure's document (a `check --json` verdict, a `sync`
+    /// report); only the exit code is left to deliver.
+    Reported
 }
 
 /// The core's failure value. Build one with the constructors below and grow it with `with_*`.
