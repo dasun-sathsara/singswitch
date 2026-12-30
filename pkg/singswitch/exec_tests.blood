@@ -33,10 +33,10 @@ test "a timeout kills the child and keeps what it said" {
         assert !o.ok
         assert o.code == .None
         assert o.stdout == "partial\n"
-        let r = try run_bounded("/bin/sh", ["-c", "echo partial; exec sleep 5"], 300_000_000u64)
+        let r = try run_bounded("/bin/sh", ["-c", "printf '\\033[36mINFO\\033[0m partial\\n'; exec sleep 5"], 300_000_000u64)
         if r is .Err(e) {
             assert e.code == .Service
-            assert e.message == "/bin/sh timed out after 0s:\npartial\n"
+            assert e.message == "/bin/sh timed out after 0s:\nINFO partial"
             assert e.hints[0] == "check the command is not waiting on stdin"
         } else { assert false }
     }

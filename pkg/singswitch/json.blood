@@ -7,7 +7,7 @@ namespace singswitch.json
 
 /// Parses `text`, failing with a validation error that names the position.
 pub fn parse(text: str) -> std.json.Value fails { singswitch.Error } {
-    std.json.Value.parse(text) catch { e => fail singswitch.Error.validation("the config is not valid JSON: ${e}") }
+    std.json.Value.parse(text) catch { e => fail singswitch.Error.validation("the config is not valid JSON: ${e.format_in(std.bytes.of_str(text))}") }
 }
 
 /// Parses raw bytes (validated as UTF-8 first).

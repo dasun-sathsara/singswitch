@@ -53,10 +53,11 @@ pub fn Outcome.combined(o: Outcome) -> str {
 }
 
 /// Fails `err` when `o` timed out, with the child's last output appended to the message: the
-/// app shows `message` and `hints`, and a wedged child's last words are the only clue.
+/// app shows `message` and `hints`, and a wedged child's last words are the only clue. Colour
+/// escapes are stripped (sing-box colours its log), as they corrupt the JSON scripts read.
 pub fn Outcome.or_timeout(move o: Outcome, move err: singswitch.Error) -> Outcome fails { singswitch.Error } {
     if !o.timed_out { return o }
-    let tail = o.combined()
+    let tail = singswitch.strip_ansi(o.combined()).trim().clone()
     if tail.is_empty() { fail err }
     let msg = "${err.message}:\n$tail"
     fail err.with_message(msg)
