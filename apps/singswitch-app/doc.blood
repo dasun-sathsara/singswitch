@@ -26,6 +26,8 @@ pub struct Status {
     pub pid: Option<u64> = .None
     pub missing: Vec<str> = []
     pub broken: Option<str> = .None
+    pub restarts: Option<u64> = .None
+    pub last_exit: Option<str> = .None
 }
 
 /// One row of `list --json`.
@@ -41,6 +43,12 @@ pub struct ProfileRow {
     pub server: Option<str> = .None
     pub tun: Option<str> = .None
     pub source_url: Option<str> = .None
+    /// Whether the profile file parsed as JSON.
+    pub config_parsed: bool = false
+    /// Protocol of the first managed outbound with a server.
+    pub outbound_type: Option<str> = .None
+    /// Whether the config declares a TUN inbound at all (named or OS-assigned).
+    pub has_tun_inbound: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -203,6 +211,8 @@ pub fn parse_status(v: std.json.Value) -> Status fails { singswitch.Error } {
         pid: singswitch.json.u64_field(v, "pid")
         missing: text_list(v, "missing")
         broken: nonempty_field(v, "broken")
+        restarts: singswitch.json.u64_field(v, "restarts")
+        last_exit: nonempty_field(v, "last_exit")
     }
 }
 
@@ -223,9 +233,20 @@ pub fn parse_list(v: std.json.Value) -> Vec<ProfileRow> fails { singswitch.Error
             server: nonempty_field(p, "server")
             tun: nonempty_field(p, "tun")
             source_url: nonempty_field(p, "source_url")
+            config_parsed: flag(p, "config_parsed")
+            outbound_type: nonempty_field(p, "outbound_type")
+            has_tun_inbound: flag(p, "has_tun_inbound")
         })
     }
     rows
+}
+
+/// The display label for a missing-field key, as it appears in `list --json`.
+pub fn missing_label(key: str) -> str {
+    for f in [singswitch.readiness.Field.Server, .Uuid, .Password, .ServerName, .RealityPublicKey, .RealityShortId] {
+        if singswitch.readiness.Field.key(f) == key { return singswitch.readiness.Field.label(f) }
+    }
+    key.clone()
 }
 
 pub fn parse_groups(v: std.json.Value) -> Groups {

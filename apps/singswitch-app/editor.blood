@@ -1,275 +1,522 @@
-/// The profile editor: a guided form over the keys the app manages and a line-by-line JSON tab
-/// for everything else. Validation runs `sing-box check` against the unsaved text; saving uses
-/// the CLI's `edit --from -` so the file on disk is written through the controller's atomic
-/// path and external edits are guarded by the CLI's own checks.
+/// The profile editor panel: disk-change, validation, readiness and advisory strips, the
+/// GUIDED form in three cards, the JSON pane, the save bar and its overflow menu.
 namespace singswitch_app
 
+priv const EDITOR_GAP: f32 = 12.0
+
 pub fn editor_view(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-        if s.editor.loading && !s.editor.loaded {
-            editor_center(t, mut v, "Loading profile…", "Reading the configuration from disk.")
-        } else if s.editor.load_error is .Some(err) {
-            v.col("load_error", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
-                label(mut v, "title", "Could not open the profile", t, 15.0, 1u8, t.fg())
-                let est = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.danger()), text_align: .Some(.Center) })
-                v.text_box("detail", clip(err, 400u64), .Fixed { pt: 460.0 }, .Hug, est)
-                button(mut v, "retry", "Try again", .Secondary, t, true, .ReloadEditor)
-            }
-        } else if !s.editor.loaded {
-            editor_center(t, mut v, "No profile selected", "Pick a profile in Connections to edit it here.")
-        } else {
-            editor_header(s, t, mut v)
-            editor_tabs(s, t, mut v)
-            editor_messages(s, t, mut v)
-            match s.editor.tab {
-                .Guided => guided_form(s, t, mut v)
-                .Json => json_editor(s, t, mut v)
+    let outer = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+    v.col("editor_stage", ui.Box { style: outer, w: .Fill, h: .Fill }) { mut v =>
+        editor_panel(s, t, mut v)
+    }
+}
+
+priv fn editor_centered(mut v: ui.View<Msg>, t: Theme, title: str, subtitle: str, back: bool, reload: bool) {
+    v.col("editor_center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        label(mut v, "title", title, t, 14.0, 1u8, t.fg())
+        if !subtitle.is_empty() {
+            label(mut v, "subtitle", subtitle, t, 14.0, 0u8, t.fg())
+        }
+        if back || reload {
+            v.row("buttons", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if back { button(mut v, "back", "Back to connections", .Ghost, t, true, .EndEdit) }
+                if reload { button(mut v, "reload", "Reload profile", .Primary, t, true, .ReloadEditor) }
             }
         }
     }
 }
 
-priv fn editor_center(t: Theme, mut v: ui.View<Msg>, title: str, detail: str) {
-    let st = card_style(mut v, t, 24.0)
-    v.col("center", ui.Box { style: st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-        label(mut v, "title", title, t, 15.0, 1u8, t.fg())
-        let dst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
-        v.text_box("detail", detail, .Fixed { pt: 460.0 }, .Hug, dst)
+priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
+    if s.editor.load_error is .Some(_) {
+        let name = s.editor.profile ?? ""
+        let title = "Cannot read $name"
+        editor_centered(mut v, t, title, "Reload the profile to continue editing.", true, true)
+        return
+    }
+    let .Some(profile_name) = s.editor.profile.clone() else {
+        editor_centered(mut v, t, "Select or create a profile.", "", false, false)
+        return
+    }
+    if !s.editor.loaded {
+        let title = "Opening $profile_name…"
+        editor_centered(mut v, t, title, "", false, false)
+        return
+    }
+    let is_busy = s.is_busy()
+    let is_active = s.active_name() == .Some(profile_name.clone())
+    let is_active_running = is_active && s.running()
+    let dirty = editor_is_dirty(s)
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: EDITOR_GAP }) { mut v =>
+        if s.editor.external_change { disk_change_banner(t, mut v) }
+        editor_toolbar(s, t, profile_name.clone(), mut v)
+        if s.notice_for(.Editor) is .Some(n) { notice_strip(mut v, "editor_notice", n, t, .DismissNotice) }
+        validation_banner(s, t, profile_name.clone(), is_active, is_busy, mut v)
+        let guided_model: Option<singswitch.form.Model> = if s.editor.tab == .Guided {
+            match editor_model(s) { .Ok(m) => .Some(m), .Err(_) => .None }
+        } else { .None }
+        let form_error: Option<str> = if s.editor.tab == .Guided {
+            match editor_model(s) { .Err(msg) => .Some(msg), .Ok(_) => .None }
+        } else { .None }
+        let live_missing: Vec<str> = if s.editor.tab == .Guided {
+            match editor_model(s) { .Ok(m) => missing_labels(m), .Err(_) => [] }
+        } else if s.editor.syntax_error.is_none() { s.editor.missing.clone() } else { [] }
+        if form_error is .Some(msg) {
+            let st = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.danger()) })
+            v.text_box("form_error", clip(msg, 240u64), .Fill, .Hug, st)
+        }
+        if !live_missing.is_empty() { missing_strip(t, live_missing, mut v) }
+        if s.editor.advisory is .Some(warning) { leak_advisory(t, warning.clone(), mut v) }
+        match s.editor.tab {
+            .Guided => guided_form(s, t, guided_model, is_busy, mut v)
+            .Json => json_pane(s, t, mut v)
+        }
+        if s.menu == .EditorOverflow { overflow_menu(s, t, dirty, is_busy, is_active, mut v) }
+        let can_activate = match s.editor.tab {
+            .Guided => match editor_model(s) { .Ok(m) => m.missing().is_empty(), .Err(_) => false }
+            .Json => s.editor.syntax_error.is_none() && s.editor.missing.is_empty()
+        }
+        save_bar(s, t, dirty, is_busy, is_active, is_active_running, can_activate, mut v)
     }
 }
 
-pub fn editor_profile_name(s: State) -> str {
-    if s.editor.profile is .Some(name) { name.clone() } else { "Profile" }
-}
-
-priv fn editor_header(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let busy = s.editor.saving || s.editor.checking
-    v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            v.row("name_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                label(mut v, "name", editor_profile_name(s), t, 15.0, 1u8, t.fg())
-                if s.editor.dirty { editor_badge(mut v, "unsaved", "Unsaved changes", t.warning(), t) }
-            }
-            let name = editor_profile_name(s)
-            let path_text = "${s.layout.profiles_dir}/$name.json"
-            let st = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg()) })
-            v.text_box("path", clip(path_text, 140u64), .Fill, .Hug, st)
-        }
-        if s.editor.tab == .Json {
-            button(mut v, "format", "Format", .Ghost, t, !busy, .EditorFormat)
-        }
-        button(mut v, "revert", "Revert", .Ghost, t, s.editor.dirty && !busy, .EditorRevert)
-        button(mut v, "check", if s.editor.checking { "Validating…" } else { "Validate" }, .Secondary, t, !busy, .EditorValidate)
-        button(mut v, "save", if s.editor.saving && !s.editor.saving_activate { "Saving…" } else { "Save" }, .Secondary, t, !busy, .EditorSave { activate: false })
-        button(mut v, "save_connect", if s.editor.saving && s.editor.saving_activate { "Saving…" } else { "Save & connect" }, .Primary, t, !busy, .EditorSave { activate: true })
-    }
-}
-
-priv fn editor_badge(mut v: ui.View<Msg>, key: str, text: str, tone: ui.Color, t: Theme) {
+priv fn disk_change_banner(t: Theme, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
-        radius: 6.0
-        bg: .Some(t.tint(tone, 0.14))
-        pad: ui.Insets.xy(7.0, 3.0)
-        font: font(t, 11.0, 1u8)
-        color: .Some(tone)
+        bg: .Some(t.warning().with_alpha(0.08))
+        border_w: 1.0
+        border: .Some(t.warning().with_alpha(0.28))
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 6.0)
     })
-    v.text_box(key, text, .Hug, .Hug, st)
-}
-
-priv fn editor_tabs(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.row("tabs", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        let choice = match s.editor.tab { .Guided => 0u64, .Json => 1u64 }
-        segmented(mut v, "pick", ["Guided", "JSON"], choice, 82.0, t) { i =>
-            .EditorTab { tab: if i == 0u64 { .Guided } else { .Json } }
+    v.row("disk_banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let ist = v.style(ui.Style { color: .Some(t.warning()) })
+            v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.icon("icon", "exclamationmark.triangle", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+            }
+            label(mut v, "message", "Modified on disk outside SingSwitch.", t, 12.0, 1u8, t.fg())
         }
-        let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-        let note = if s.editor.tab == .Guided {
-            "Edits the keys the app manages; other JSON is preserved. Switch to JSON for full control."
-        } else {
-            "The whole file, one line per field. Use Format to pretty-print."
-        }
-        v.text_box("note", note, .Fill, .Hug, st)
+        button_sized(mut v, "reload_disk", "Reload", .Secondary, t, true, 24.0, .ReloadEditor)
     }
 }
 
-priv fn editor_messages(s: State, t: Theme, mut v: ui.View<Msg>) {
-    if s.editor.error is .Some(err) {
-        let st = v.style(ui.Style {
-            radius: 8.0
-            bg: .Some(t.tint(t.danger(), 0.08))
-            border_w: 1.0
-            border: .Some(t.danger().with_alpha(0.35))
-            pad: ui.Insets.xy(12.0, 8.0)
-            font: font(t, 12.0, 0u8)
-            color: .Some(t.danger())
-        })
-        v.text_box("error", clip(err, 600u64), .Fill, .Hug, st)
-    }
-    match s.editor.validation {
-        .Valid => {
-            let st = v.style(ui.Style {
-                radius: 8.0
-                bg: .Some(t.tint(t.success(), 0.10))
-                border_w: 1.0
-                border: .Some(t.success().with_alpha(0.35))
-                pad: ui.Insets.xy(12.0, 8.0)
-                font: font(t, 12.0, 0u8)
-                color: .Some(t.success())
-            })
-            v.text_box("valid", "Valid sing-box configuration.", .Fill, .Hug, st)
+priv fn editor_toolbar(s: State, t: Theme, name: str, mut v: ui.View<Msg>) {
+    v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 8.0, align: .Center }) { mut v =>
+            icon_label_button(mut v, "editor_back", "chevron.left", "Connections", .Ghost, t, true, 28.0, 8.0, 0.0, .EndEdit)
+            let nst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
+            v.text_box("name", clip(name, 46u64), .Hug, .Hug, nst)
         }
-        .Invalid { message } => {
-            let st = v.style(ui.Style {
-                radius: 8.0
-                bg: .Some(t.tint(t.danger(), 0.08))
-                border_w: 1.0
-                border: .Some(t.danger().with_alpha(0.35))
-                pad: ui.Insets.xy(12.0, 8.0)
-                font: font(t, 12.0, 0u8)
-                color: .Some(t.danger())
-            })
-            v.text_box("invalid", "sing-box check: ${clip(message, 500u64)}", .Fill, .Hug, st)
-        }
-        .None => {}
-    }
-    if !s.editor.missing.is_empty() {
-        let st = v.style(ui.Style {
-            radius: 8.0
-            bg: .Some(t.tint(t.warning(), 0.10))
-            border_w: 1.0
-            border: .Some(t.warning().with_alpha(0.35))
-            pad: ui.Insets.xy(12.0, 8.0)
-            font: font(t, 12.0, 0u8)
-            color: .Some(t.fg())
-        })
-        v.text_box("missing", "Still needed before connecting: ${std.text.join(s.editor.missing, ", ")}", .Fill, .Hug, st)
-    }
-}
-
-priv fn guided_form(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let m = s.editor.model.clone()
-    let port_text = s.editor.port_text.clone()
-    let mtu_text = s.editor.mtu_text.clone()
-    v.scroll("guided", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("cards", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 8.0, specified: true } }) { mut v =>
-            editor_section(t, mut v, "outbound", "OUTBOUND") { mut v =>
-                if !m.has_managed_outbound {
-                    editor_note(mut v, "note", "This config has no managed outbound (it may use only endpoints or direct). The guided fields below are not written to it.", t)
-                }
-                v.row("type_tag", ui.Box { gap: 12.0 }) { mut v =>
-                    editor_text_field(mut v, "type", "Type", m.outbound_type.clone(), 150.0, true, t) { move text => .EditorField { field: .OutboundType, text } }
-                    editor_text_field(mut v, "tag", "Tag", m.outbound_tag.clone(), 150.0, false, t) { move text => .EditorField { field: .OutboundTag, text } }
-                }
-                v.row("server_port", ui.Box { gap: 12.0 }) { mut v =>
-                    editor_text_field(mut v, "server", "Server", m.server.clone(), 300.0, false, t) { move text => .EditorField { field: .Server, text } }
-                    editor_text_field(mut v, "port", "Port", port_text.clone(), 90.0, false, t) { move text => .EditorField { field: .ServerPort, text } }
-                }
-                v.row("uuid_flow", ui.Box { gap: 12.0 }) { mut v =>
-                    editor_text_field(mut v, "uuid", "UUID", m.uuid.clone(), 300.0, true, t) { move text => .EditorField { field: .Uuid, text } }
-                    editor_text_field(mut v, "flow", "Flow", m.flow.clone(), 150.0, false, t) { move text => .EditorField { field: .Flow, text } }
-                }
-                editor_text_field(mut v, "password", if m.outbound_type == "trojan" || m.outbound_type == "hysteria2" || m.outbound_type == "shadowsocks" { "Password" } else { "Password (if any)" }, m.password.clone(), 458.0, false, t) { move text => .EditorField { field: .Password, text } }
-            }
-            editor_section(t, mut v, "tls", "TLS AND REALITY") { mut v =>
-                editor_switch(mut v, "tls_on", "TLS", "Encrypt the outbound connection.", m.tls_enabled, t, .EditorBool { field: .Tls, on: !m.tls_enabled })
-                if m.tls_enabled {
-                    editor_text_field(mut v, "sni", "Server name (SNI)", m.server_name.clone(), 458.0, false, t) { move text => .EditorField { field: .ServerName, text } }
-                    hairline(mut v, "r_utls", t)
-                    editor_switch(mut v, "utls_on", "uTLS", "Mimic a browser's TLS fingerprint.", m.utls_enabled, t, .EditorBool { field: .Utls, on: !m.utls_enabled })
-                    if m.utls_enabled {
-                        editor_text_field(mut v, "fingerprint", "Fingerprint", m.utls_fingerprint.clone(), 180.0, false, t) { move text => .EditorField { field: .Fingerprint, text } }
-                    }
-                    hairline(mut v, "r_reality", t)
-                    editor_switch(mut v, "reality_on", "Reality", "Authenticate to the server with a Reality key.", m.reality_enabled, t, .EditorBool { field: .Reality, on: !m.reality_enabled })
-                    if m.reality_enabled {
-                        v.row("reality_keys", ui.Box { gap: 12.0 }) { mut v =>
-                            editor_text_field(mut v, "public_key", "Public key", m.reality_public_key.clone(), 300.0, true, t) { move text => .EditorField { field: .PublicKey, text } }
-                            editor_text_field(mut v, "short_id", "Short ID", m.reality_short_id.clone(), 140.0, true, t) { move text => .EditorField { field: .ShortId, text } }
-                        }
-                    }
-                }
-            }
-            editor_section(t, mut v, "tun", "TUN AND ROUTING") { mut v =>
-                if !m.has_tun_inbound {
-                    editor_note(mut v, "note", "This config has no TUN inbound, so these fields are not written. Add one in the JSON tab if you need it.", t)
-                } else {
-                    v.row("tun_basic", ui.Box { gap: 12.0 }) { mut v =>
-                        editor_text_field(mut v, "iface", "Interface name", m.tun_interface_name.clone(), 180.0, false, t) { move text => .EditorField { field: .TunInterface, text } }
-                        editor_text_field(mut v, "stack", "Stack", m.tun_stack.clone(), 120.0, false, t) { move text => .EditorField { field: .TunStack, text } }
-                        editor_text_field(mut v, "mtu", "MTU", mtu_text.clone(), 90.0, false, t) { move text => .EditorField { field: .TunMtu, text } }
-                    }
-                    if !m.tun_route_keys_present {
-                        editor_note(mut v, "route_note", "auto_route and strict_route are absent from this TUN inbound. Toggling them adds the keys; saving without touching them leaves the file as it is.", t)
-                    }
-                    editor_switch(mut v, "auto_route", "Auto route", "Route system traffic through sing-box.", m.tun_auto_route, t, .EditorBool { field: .AutoRoute, on: !m.tun_auto_route })
-                    editor_switch(mut v, "strict_route", "Strict route", "Reject traffic that would bypass the tunnel.", m.tun_strict_route, t, .EditorBool { field: .StrictRoute, on: !m.tun_strict_route })
-                }
-                editor_switch(mut v, "reject_ipv6", "Reject IPv6", "Add a route rule dropping IPv6 traffic.", m.reject_ipv6, t, .EditorBool { field: .RejectIpv6, on: !m.reject_ipv6 })
-            }
-            editor_section(t, mut v, "advanced", "ADVANCED") { mut v =>
-                editor_text_field(mut v, "log_level", "Log level", m.log_level.clone(), 150.0, false, t) { move text => .EditorField { field: .LogLevel, text } }
-            }
+        let choice = if s.editor.tab == .Guided { 0u64 } else { 1u64 }
+        segmented(mut v, "editor_tabs", ["Form", "JSON"], choice, t) { i =>
+            Msg.EditorTab { tab: if i == 0u64 { .Guided } else { .Json } }
         }
     }
 }
 
-pub fn editor_section<Msg>(t: Theme, mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    let st = card_style(mut v, t, 16.0)
-    v.col(key, ui.Box { style: st, w: .Fill, gap: 10.0 }) { mut v =>
-        caption(mut v, "caption", title, t)
+priv fn validation_banner(s: State, t: Theme, profile_name: str, is_active: bool, is_busy: bool, mut v: ui.View<Msg>) {
+    let (color, symbol, message, invalid): (ui.Color, str, str, bool) = match s.editor.validation.clone() {
+        .None => return,
+        .Validating => (t.border(), "info.circle", "Checking config...", false),
+        .Valid => (t.success_text(), "checkmark.circle", "Config valid.", false),
+        .Invalid { message } => (t.danger(), "xmark.circle", message.clone(), true)
+    }
+    let can_force_draft = invalid && !is_active && !is_busy
+    let st = v.style(ui.Style {
+        bg: .Some(color.with_alpha(0.08))
+        border_w: 1.0
+        border: .Some(color.with_alpha(0.28))
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    v.row("validation_banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("left", ui.Box { w: .Fill, min_w: 80.0, gap: 8.0, align: .Center }) { mut v =>
+            let ist = v.style(ui.Style { color: .Some(color) })
+            v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+            }
+            let mst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.fg()) })
+            v.text_box("message", clip(message, 320u64), .Fill, .Hug, mst)
+        }
+        if can_force_draft {
+            button_sized(mut v, "save_draft", "Save Draft...", .Outline, t, true, 24.0, .SaveDraftFromBanner)
+        }
+    }
+}
+
+priv fn missing_strip(t: Theme, missing: [str], mut v: ui.View<Msg>) {
+    v.row("missing", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        label(mut v, "still_needed", "Still needed:", t, 12.0, 1u8, t.warning())
+        for i in 0u64..missing.len() {
+            warning_tag(mut v, "tag_${i}", missing[i].clone(), t)
+        }
+    }
+}
+
+priv fn leak_advisory(t: Theme, warning: str, mut v: ui.View<Msg>) {
+    v.row("advisory", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        let ist = v.style(ui.Style { color: .Some(t.warning()) })
+        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.icon("icon", "exclamationmark.triangle", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+        }
+        let wst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.fg()) })
+        v.text_box("warning", clip(warning, 360u64), .Fill, .Hug, wst)
+    }
+}
+
+// ---- guided form --------------------------------------------------------------------------
+
+priv fn section_card(t: Theme, title: str, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 10.0
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+    v.col(title.clone(), ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } })
+        v.col("heading", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+            let hst = v.style(ui.Style { font: font(t, 11.0, 1u8), color: .Some(t.muted_fg().with_alpha(0.85)) })
+            v.text("title", title, hst)
+        }
         body(mut v)
     }
 }
 
-priv fn editor_note(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
-    let st = v.style(ui.Style {
-        radius: 7.0
-        bg: .Some(t.tint(t.warning(), 0.08))
-        pad: ui.Insets.xy(10.0, 7.0)
-        font: font(t, 11.5, 0u8)
-        color: .Some(t.muted_fg())
-    })
-    v.text_box(key, text, .Fill, .Hug, st)
-}
-
-priv fn editor_text_field<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: f32, mono: bool, t: Theme, send: |move str| -> Msg) {
-    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 4.0 }) { mut v =>
-        let st = v.style(ui.Style { font: font(t, 11.5, 1u8), color: .Some(t.muted_fg()) })
-        v.text_box("name", name, .Fill, .Hug, st)
-        text_input(mut v, "input", name, value, .Fill, mono, t, send)
+priv fn form_row_2(mut v: ui.View<Msg>, left: |mut ui.View<Msg>| -> (), right: |mut ui.View<Msg>| -> ()) {
+    v.row("row2", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+        v.col("left", ui.Box { w: .Fill, min_w: 180.0, h: .Hug }) { mut v => left(mut v) }
+        v.col("right", ui.Box { w: .Fill, min_w: 180.0, h: .Hug }) { mut v => right(mut v) }
     }
 }
 
-priv fn editor_switch<Msg>(mut v: ui.View<Msg>, key: str, title: str, note: str, on: bool, t: Theme, move msg: Msg) {
-    v.row(key, ui.Box { gap: 16.0, align: .Center }) { mut v =>
-        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            label(mut v, "title", title, t, 12.5, 1u8, t.fg())
-            label(mut v, "note", note, t, 11.5, 0u8, t.muted_fg())
+priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: str, value: str, unavailable: bool, placeholder: str, field: EditorField) {
+    let st = if unavailable {
+        v.style(ui.Style { opacity: 0.55 })
+    } else {
+        v.style(ui.Style {})
+    }
+    v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        let lcolor = if unavailable { t.muted_fg().with_alpha(0.6) } else { t.muted_fg() }
+        let lst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(lcolor) })
+        v.text("label", name, lst)
+        if unavailable {
+            let box_st = v.style(ui.Style {
+                bg: .Some(t.surface())
+                border_w: 1.0
+                border: .Some(t.input())
+                radius: 6.0
+                pad: ui.Insets.xy(9.0, 0.0)
+            })
+            v.row("disabled_input", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                let vst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+                v.text_box("value", clip(value, 60u64), .Fill, .Hug, vst)
+            }
+        } else {
+            text_input_h(mut v, "input", placeholder, value, .Fill, false, 32.0, t) { move text => Msg.EditorField { field: field, text } }
         }
-        toggle(mut v, "switch", title, on, t, msg)
     }
 }
 
-priv fn json_editor(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let lines = s.editor.json_lines.len()
-    v.col("json", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-        let st = card_style(mut v, t, 10.0)
-        v.scroll("json_scroll", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
-            v.col("json_lines", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                for i in 0u64..lines {
-                    let line = s.editor.json_lines[i].clone()
-                    v.row_ix(i, ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                        cell(mut v, "num", "${i + 1u64}", 34.0, t, 11.5, 3u8, t.muted_fg())
-                        text_input(mut v, "line", "Line ${i + 1u64}", line, .Fill, true, t) { move text => .EditorLine { index: i, text } }
-                        icon_button(mut v, "remove", "minus.circle", "Remove line ${i + 1u64}", t, lines > 1u64, t.muted_fg(), .EditorRemoveLine { index: i })
-                    }
+priv fn switch_field(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, field: EditorBool) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        toggle(mut v, "switch", name, on, t, .EditorBool { field: field, on: !on })
+        label(mut v, "label", name, t, 13.0, 0u8, t.fg())
+    }
+}
+
+priv fn guided_form(s: State, t: Theme, model: Option<singswitch.form.Model>, is_busy: bool, mut v: ui.View<Msg>) {
+    let m = match model { .Some(m) => m, .None => s.editor.model.clone() }
+    let tls_live = m.tls_enabled
+    let reality_live = m.reality_enabled
+    let scroll_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } })
+    v.scroll("guided", ui.Box { style: scroll_st, w: .Fill, h: .Fill }) { mut v =>
+        v.col("guided_sections", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            section_card(t, "SERVER", mut v) { mut v =>
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "server", "Server address", m.server.clone(), false, "vpn.example.com", .Server)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "port", "Port", s.editor.port_text.clone(), false, "443", .ServerPort)
+                })
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "protocol", "Protocol", m.outbound_type.clone(), false, "vless", .OutboundType)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "flow", "Flow", m.flow.clone(), false, "xtls-rprx-vision", .Flow)
+                })
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "uuid", "UUID", m.uuid.clone(), false, "UUID", .Uuid)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "password", "Password", m.password.clone(), false, "Password", .Password)
+                })
+            }
+            section_card(t, "TLS AND REALITY", mut v) { mut v =>
+                v.row("tls_switches", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+                    switch_field(mut v, "tls", "TLS", m.tls_enabled, t, .Tls)
+                    switch_field(mut v, "utls", "uTLS", m.utls_enabled, t, .Utls)
+                    switch_field(mut v, "reality", "Reality", m.reality_enabled, t, .Reality)
+                }
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "server_name", "Server name", m.server_name.clone(), !tls_live, "TLS / Reality SNI", .ServerName)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "fingerprint", "uTLS fingerprint", m.utls_fingerprint.clone(), !tls_live, "chrome", .Fingerprint)
+                })
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "public_key", "Reality public key", m.reality_public_key.clone(), !reality_live, "Reality public key", .PublicKey)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "short_id", "Reality short ID", m.reality_short_id.clone(), !reality_live, "Reality short ID", .ShortId)
+                })
+            }
+            section_card(t, "TUNNEL AND ROUTING", mut v) { mut v =>
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "tun_interface", "Interface", m.tun_interface_name.clone(), false, "OS default", .TunInterface)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "tun_stack", "Stack", m.tun_stack.clone(), false, "gvisor", .TunStack)
+                })
+                form_row_2(mut v, { mut v =>
+                    labeled_input(s, t, mut v, "tun_mtu", "MTU", s.editor.mtu_text.clone(), false, "1350", .TunMtu)
+                }, { mut v =>
+                    labeled_input(s, t, mut v, "log_level", "Log level", m.log_level.clone(), false, "info", .LogLevel)
+                })
+                v.row("tun_switches", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+                    switch_field(mut v, "auto_route", "Auto route", m.tun_auto_route, t, .AutoRoute)
+                    switch_field(mut v, "strict_route", "Strict route", m.tun_strict_route, t, .StrictRoute)
+                    switch_field(mut v, "block_ipv6", "Block IPv6", m.reject_ipv6, t, .RejectIpv6)
+                }
+                latency_row(s, t, m, is_busy, mut v)
+            }
+        }
+    }
+}
+
+priv fn latency_row(s: State, t: Theme, m: singswitch.form.Model, is_busy: bool, mut v: ui.View<Msg>) {
+    let enabled = s.settings.latency_testing_enabled
+    let testable = m.has_managed_outbound && !m.server.trim().is_empty() && !m.outbound_tag.trim().is_empty()
+    let can_test = enabled && testable && !is_busy
+    let (message, color, _busy) = editor_latency_readout(s, t, enabled)
+    v.row("latency_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        icon_label_button(mut v, "test_latency", "gauge", "Test latency", .Secondary, t, can_test, 24.0, 8.0, 0.0, .EditorTestLatency)
+        let st = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(color) })
+        v.text_box("latency_readout", clip(message, 80u64), .Fill, .Hug, st)
+    }
+}
+
+/// The readout beside the Guided latency button, pinned to the document revision it measured.
+pub fn editor_latency_readout(s: State, t: Theme, enabled: bool) -> (str, ui.Color, bool) {
+    if !enabled { return ("Disabled in Settings", t.muted_fg(), false) }
+    let revision = s.editor.revision
+    match s.editor.latency.clone() {
+        .Measuring { revision: r } => if r == revision { ("Testing latency…", t.muted_fg(), true) } else { ("Not tested", t.muted_fg().with_alpha(0.7), false) }
+        .Measured { revision: r, value, message } => if r == revision {
+            match value {
+                .Some(ms) => (format_latency_ms(ms), t.muted_fg(), false)
+                .None => {
+                    let msg = if message.is_empty() { "Latency test failed" } else { message.clone() }
+                    (msg, t.danger(), false)
+                }
+            }
+        } else { ("Not tested", t.muted_fg().with_alpha(0.7), false) }
+        .None => ("Not tested", t.muted_fg().with_alpha(0.7), false)
+    }
+}
+
+// ---- JSON pane ----------------------------------------------------------------------------
+
+priv fn json_pane(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let syntax_err = s.editor.syntax_error.clone()
+    let border = if syntax_err.is_some() { t.danger() } else { t.border() }
+    let panel = v.style(ui.Style {
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(border)
+        radius: 10.0
+        clip_children: true
+    })
+    v.col("json_card", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
+        let lines = split_editor_lines(s.editor.json_text)
+        v.scroll("json_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("json_lines", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                for i in 0u64..lines.len() {
+                    json_line(s, t, i, lines[i].clone(), mut v)
                 }
             }
         }
-        v.row("json_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            button(mut v, "add", "Add line", .Secondary, t, lines < 4096u64, .EditorAddLine)
-            let st = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.muted_fg()) })
-            v.text_box("hint", "$lines line(s) · line numbers are for reference only; Format rewrites the document pretty-printed.", .Fill, .Hug, st)
+        let foot_st = v.style(ui.Style {
+            bg: .Some(t.muted().with_alpha(0.4))
+            border_w: 1.0
+            border: .Some(t.border().with_alpha(0.6))
+            pad: ui.Insets.xy(14.0, 6.0)
+        })
+        v.row("json_footer", ui.Box { style: foot_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            if syntax_err is .Some(msg) {
+                v.row("invalid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let ist = v.style(ui.Style { color: .Some(t.danger()) })
+                    v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.icon("icon", "xmark.circle", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+                    }
+                    label(mut v, "error", clip(msg, 70u64), t, 12.0, 1u8, t.danger())
+                }
+            } else {
+                v.row("valid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let ist = v.style(ui.Style { color: .Some(t.success_text()) })
+                    v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.icon("icon", "checkmark.circle", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+                    }
+                    label(mut v, "valid_label", "Valid JSON", t, 12.0, 1u8, t.success_text())
+                }
+            }
+            label(mut v, "hint", "⌘S to save", t, 12.0, 0u8, t.muted_fg())
+        }
+    }
+}
+
+@derive(Eq, Show)
+struct JsonToken {
+    text: str
+    /// 0 plain punctuation, 1 string, 2 keyword, 3 number.
+    tone: u8
+}
+
+/// Splits one JSON line into the token runs a syntax highlighter colours, keeping
+/// every character: the editable field on top is transparent, the runs below are ink.
+priv fn json_tokens(line: str) -> Vec<JsonToken> {
+    let out: Vec<JsonToken> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    let plain_start: u64 = 0u64
+    while i < n {
+        let b = line.byte(i)
+        if b == 34u8 {
+            if plain_start < i { out.push(JsonToken { text: line[plain_start..i].clone(), tone: 0u8 }) }
+            let start = i
+            i += 1u64
+            while i < n {
+                let c = line.byte(i)
+                if c == 92u8 {
+                    if i + 2u64 <= n { i += 2u64 } else { i = n }
+                } else if c == 34u8 {
+                    i += 1u64
+                    break
+                } else {
+                    i += 1u64
+                }
+            }
+            out.push(JsonToken { text: line[start..i].clone(), tone: 1u8 })
+            plain_start = i
+        } else if (b >= 48u8 && b <= 57u8) || b == 45u8 {
+            if plain_start < i { out.push(JsonToken { text: line[plain_start..i].clone(), tone: 0u8 }) }
+            let start = i
+            while i < n {
+                let c = line.byte(i)
+                let part = (c >= 48u8 && c <= 57u8) || c == 46u8 || c == 101u8 || c == 69u8 || c == 43u8 || c == 45u8
+                if !part { break }
+                i += 1u64
+            }
+            out.push(JsonToken { text: line[start..i].clone(), tone: 3u8 })
+            plain_start = i
+        } else {
+            let rest = line[i..n].clone()
+            let kw = if std.text.starts_with(rest, "true") { 4u64 }
+                else if std.text.starts_with(rest, "false") { 5u64 }
+                else if std.text.starts_with(rest, "null") { 4u64 }
+                else { 0u64 }
+            if kw > 0u64 {
+                if plain_start < i { out.push(JsonToken { text: line[plain_start..i].clone(), tone: 0u8 }) }
+                let start = i
+                i += kw
+                out.push(JsonToken { text: line[start..i].clone(), tone: 2u8 })
+                plain_start = i
+            } else {
+                i += 1u64
+            }
+        }
+    }
+    if plain_start < n { out.push(JsonToken { text: line[plain_start..n].clone(), tone: 0u8 }) }
+    out
+}
+
+priv fn json_tone_color(t: Theme, tone: u8) -> ui.Color {
+    if tone == 1u8 {
+        if t.dark { ui.Color.from_rgb(0xA0E09C, 1.0) } else { ui.Color.from_rgb(0x006804, 1.0) }
+    } else if tone == 2u8 {
+        if t.dark { ui.Color.from_rgb(0xCC9C00, 1.0) } else { ui.Color.from_rgb(0xC40408, 1.0) }
+    } else if tone == 3u8 {
+        if t.dark { ui.Color.from_rgb(0xCC9C00, 1.0) } else { ui.Color.from_rgb(0x0430FC, 1.0) }
+    } else {
+        t.fg()
+    }
+}
+
+priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>) {
+    v.row("json_row_${index}", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+        v.row("gutter", ui.Box { style: pad, w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .End }) { mut v =>
+            let nst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg().with_alpha(0.7)), text_align: .Some(.Right) })
+            v.text_box("number", "${index + 1u64}", .Fixed { pt: 28.0 }, .Hug, nst)
+        }
+        v.stack("line_stack", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v =>
+            let tokens = json_tokens(text.clone())
+            if !tokens.is_empty() {
+                v.row("tokens", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                    for ti in 0u64..tokens.len() {
+                        let tk = tokens[ti].clone()
+                        let st = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(json_tone_color(t, tk.tone)) })
+                        v.text_box("tok_${ti}", tk.text, .Hug, .Hug, st)
+                    }
+                }
+            }
+            let lst = v.style(ui.Style {
+                font: font(t, 12.5, 3u8)
+                // Ink comes from the token runs underneath; the field supplies the caret,
+                // selection and editing.
+                color: .Some(ui.Color.clear())
+                bg: .Some(ui.Color.clear())
+                border_w: 0.0
+                pad: ui.Insets.zero()
+                caret_ink: .Some(t.caret())
+            })
+            v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 20.0 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
+        }
+        v.on_key(.Enter, ui.Mods {}, .EditorNewline { index })
+        if text.is_empty() {
+            v.on_key(.Backspace, ui.Mods {}, .EditorMergeLine { index })
+        }
+    }
+}
+
+// ---- overflow + save bar ------------------------------------------------------------------
+
+priv fn overflow_menu(s: State, t: Theme, dirty: bool, is_busy: bool, is_active: bool, mut v: ui.View<Msg>) {
+    v.row("overflow_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+        menu_panel(mut v, "editor_overflow_panel", t, 220.0) { mut v =>
+            menu_item(mut v, "validate", "Validate", "", false, false, !is_busy, t, .EditorValidate)
+            menu_item(mut v, "format", "Format JSON", "", false, false, !is_busy, t, .EditorFormat)
+            menu_separator(mut v, "sep", t)
+            menu_item(mut v, "revert", "Revert changes", "", false, false, dirty && !is_busy, t, .EditorRevert)
+            menu_item(mut v, "draft", "Save as draft…", "", false, false, !is_busy && !is_active, t, .AskSaveDraft)
+        }
+    }
+}
+
+priv fn save_bar(s: State, t: Theme, dirty: bool, is_busy: bool, is_active: bool, is_active_running: bool, can_activate: bool, mut v: ui.View<Msg>) {
+    v.col("save_bar_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        hairline(mut v, "save_rule", t)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
+        v.row("save_bar", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.muted_fg()) })
+            let text = if dirty { "Unsaved changes" } else { "All changes saved" }
+            v.text_box("state", text, .Fill, .Hug, st)
+            icon_button_sized(mut v, "editor_overflow", "ellipsis", "Editor options", t, true, t.fg(), 32.0, .OpenMenu { menu: .EditorOverflow })
+            if !is_active_running {
+                button_sized(mut v, "save", "Save", .Primary, t, !is_busy && dirty, 32.0, .EditorSave { activate: false })
+            }
+            if is_active_running || can_activate {
+                let activation_label = if is_active_running { "Save and reconnect" } else if s.running() { "Save and switch" } else { "Save and connect" }
+                let kind = if is_active_running { ButtonKind.Primary } else { ButtonKind.Secondary }
+                let enabled = !is_busy && can_activate && (!is_active_running || dirty)
+                button_sized(mut v, "save_live", activation_label, kind, t, enabled, 32.0, .EditorSave { activate: true })
+            }
+            let _ = is_active
         }
     }
 }

@@ -62,6 +62,10 @@ pub enum Event {
     AppearanceChanged { dark: bool }
     /// The Reduce Motion setting changed; the shim already switched the spin off or on.
     ReduceMotionChanged { reduce: bool }
+    /// A SingSwitch app-menu command (id from the native menu bar).
+    AppMenu { action: u32 }
+    /// A watched profile/config/log path changed.
+    FsChanged { config: bool, logs: bool }
 }
 
 /// Decodes one `ssw_tray_next_event` record. Unknown kinds give `.None` so a newer shim cannot
@@ -77,6 +81,10 @@ pub fn decode_event(kind: u32, tag: u32) -> Option<Event> {
         .Some(.AppearanceChanged { dark: tag != 0u32 })
     } else if kind == 5u32 {
         .Some(.ReduceMotionChanged { reduce: tag != 0u32 })
+    } else if kind == 6u32 {
+        .Some(.AppMenu { action: tag })
+    } else if kind == 7u32 {
+        .Some(.FsChanged { config: (tag & 1u32) != 0u32, logs: (tag & 2u32) != 0u32 })
     } else {
         .None
     }

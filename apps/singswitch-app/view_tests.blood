@@ -9,52 +9,54 @@ priv fn render(s: State) -> ui.Scene<Msg> {
     scene
 }
 
-priv fn content() -> ui.Id { ui.key("root").child("shell").child("content") }
-
+priv fn content() -> ui.Id { ui.key("root").child("shell").child("stage") }
 priv fn shown(scene: ui.Scene<Msg>, id: ui.Id) -> bool { scene.rect_of(id).is_some() }
 
-test "the sidebar lists all five views" {
+test "the title bar lists the three views and the connection indicator" {
     let scene = render(fixture_connected(false))
-    let side = ui.key("root").child("shell").child("sidebar_wrap").child("sidebar")
-    for t in ["Connections", "Editor", "Logs", "Nodes", "Settings"] { assert shown(scene, side.child(t)) }
-    assert shown(scene, side.child("status"))
+    let nav = ui.key("root").child("shell").child("titlebar").child("titlebar_row").child("nav_track")
+    for t in ["Connections", "Logs", "Settings"] { assert shown(scene, nav.child(t)) }
+    // The connection indicator sits in the toolbar only off the Connections stage.
+    assert !shown(scene, ui.key("root").child("shell").child("titlebar").child("titlebar_row").child("connection_indicator"))
+    let logs = fixture_connected(false)
+    logs.tab = .Logs
+    let logs_scene = render(logs)
+    assert shown(logs_scene, ui.key("root").child("shell").child("titlebar").child("titlebar_row").child("connection_indicator"))
+    assert !shown(scene, nav.child("Nodes"))
 }
 
-test "connections, populated: card, toolbar, and one row per profile" {
+test "connections, populated: card, tools, and one row per profile" {
     let scene = render(fixture_connected(false))
     let c = content().child("connections")
-    assert shown(scene, c.child("card").child("facts"))
-    assert shown(scene, c.child("tools").child("search"))
-    let rows = c.child("library").child("rows")
+    assert shown(scene, c.child("connection").child("top").child("left"))
+    assert shown(scene, c.child("library_wrap").child("library_header").child("profile_search"))
+    let rows = c.child("library_wrap").child("library").child("profile_library")
     for i in 0u64..4u64 { assert shown(scene, rows.index(i).child("line")) }
     assert !shown(scene, rows.index(4u64))
-    // The live row offers no Connect; the others do.
     assert !shown(scene, rows.index(0u64).child("line").child("actions").child("connect"))
     assert shown(scene, rows.index(1u64).child("line").child("actions").child("connect"))
-    // Columns do not overlap: the name ends before the server starts.
-    let .Some(name) = scene.rect_of(rows.index(3u64).child("line").child("name")) else { assert false; return }
+    let .Some(name) = scene.rect_of(rows.index(3u64).child("line").child("profile").child("name")) else { assert false; return }
     let .Some(server) = scene.rect_of(rows.index(3u64).child("line").child("server")) else { assert false; return }
     assert name.x + name.w <= server.x + 0.5
 }
 
-test "connections, empty, loading, and error states each draw their own body" {
+test "connections, empty, loading, and error states draw their own body" {
     let empty = render(fixture_empty(true))
-    assert shown(empty, content().child("connections").child("empty").child("actions").child("url"))
+    assert shown(empty, content().child("connections").child("empty").child("actions").child("first_url"))
     let loading = State.new(fixture_env(false))
     let ls = render(loading)
-    assert shown(ls, content().child("connections").child("library").child("message"))
+    assert shown(ls, content().child("connections").child("library_wrap").child("library").child("none"))
     let broken = render(fixture_no_cli(false))
-    assert shown(broken, content().child("notice"))
-    assert shown(broken, content().child("connections").child("card").child("view_logs"))
-    assert shown(broken, content().child("connections").child("library").child("message").child("retry"))
+    assert shown(broken, content().child("connections").child("stage_notice"))
+    assert !shown(broken, content().child("connections").child("connection").child("top").child("right").child("view_logs"))
 }
 
-test "expanded details, the add dialog, and the delete dialog draw" {
+test "expanded details and the dialogs draw" {
     let s = fixture_connected(false)
     update(mut s, .ToggleDetails { name: "singapore-vless" })
     let scene = render(s)
-    let row = content().child("connections").child("library").child("rows").index(2u64)
-    assert shown(scene, row.child("details").child("latency_err"))
+    let row = content().child("connections").child("library_wrap").child("library").child("profile_library").index(2u64)
+    assert shown(scene, row.child("details").child("latency_detail"))
     update(mut s, .OpenAdd { mode: .Link })
     assert shown(render(s), ui.key("root").child("dialog").child("center").child("panel").child("source"))
     update(mut s, .AskDelete { name: "home-vless" })
@@ -64,63 +66,56 @@ test "expanded details, the add dialog, and the delete dialog draw" {
 test "settings draw every card, light and dark" {
     for dark in [false, true] {
         let s = fixture_connected(dark)
+        deliver(mut s, .UpdateCheck { manual: true }, FIXTURE_UPDATE)
         s.tab = .Settings
         let scene = render(s)
-        let cards = content().child("settings").child("cards")
-        for k in ["appearance", "startup", "network", "singbox", "system"] { assert shown(scene, cards.child(k)) }
-        assert shown(scene, cards.child("singbox").child("status").child("install"))
+        let cards = content().child("settings_stage").child("settings").child("settings_col")
+        for k in ["appearance", "behavior", "updates", "paths"] { assert shown(scene, cards.child(k)) }
+        assert shown(scene, cards.child("updates").child("update_body").child("update_buttons").child("install_update"))
     }
 }
 
 test "editor draws its guided form and JSON tab" {
     let s = fixture_editor(false)
     let scene = render(s)
-    let e = content().child("editor")
-    assert shown(scene, e.child("head"))
-    assert shown(scene, e.child("tabs"))
-    let cards = e.child("guided").child("cards")
-    for k in ["outbound", "tls", "tun", "advanced"] { assert shown(scene, cards.child(k)) }
+    let e = content().child("editor_stage").child("editor")
+    assert shown(scene, e.child("toolbar"))
+    assert shown(scene, e.child("guided").child("guided_sections").child("SERVER"))
+    assert shown(scene, e.child("guided").child("guided_sections").child("TLS AND REALITY"))
+    assert shown(scene, e.child("guided").child("guided_sections").child("TUNNEL AND ROUTING"))
     update(mut s, .EditorTab { tab: .Json })
     let js = render(s)
-    assert shown(js, e.child("json").child("json_scroll"))
-    assert shown(js, e.child("json").child("json_bar").child("add"))
+    assert shown(js, e.child("json_card").child("json_scroll"))
+    assert shown(js, e.child("json_card").child("json_footer"))
 }
 
 test "logs draw the toolbar, rows, and selected detail" {
     let s = fixture_logs(false)
     let scene = render(s)
     let l = content().child("logs")
-    assert shown(scene, l.child("tools").child("search"))
-    let rows = l.child("log_card").child("rows")
+    assert shown(scene, l.child("header").child("title_row").child("title"))
+    assert shown(scene, l.child("toolbar_wrap").child("toolbar").child("log_search"))
+    let rows = l.child("card_wrap").child("log_card").child("rows")
     for i in 0u64..5u64 { assert shown(scene, rows.index(i)) }
-    assert !shown(scene, l.child("log_card").child("selected"))
+    assert !shown(scene, l.child("card_wrap").child("log_card").child("selected"))
     update(mut s, .SelectLogLine { id: 1u64 })
     let picked = render(s)
-    assert shown(picked, l.child("log_card").child("selected"))
+    assert shown(picked, l.child("card_wrap").child("log_card").child("selected"))
 }
 
-test "nodes draw selector and URL-test cards" {
-    let s = fixture_connected(false)
-    s.tab = .Nodes
-    let scene = render(s)
-    let n = content().child("nodes").child("groups")
-    assert shown(scene, n.index(0u64))
-    assert shown(scene, n.index(1u64))
-    assert !shown(scene, n.index(2u64))
-}
-
-test "connections show the public IP strip" {
+test "the connection card shows the public IP pill" {
     let scene = render(fixture_connected(false))
-    let strip = content().child("connections").child("ip_strip")
-    assert shown(scene, strip)
-    assert shown(scene, strip.child("addr"))
-    assert shown(scene, strip.child("copy_ip"))
+    let pill = content().child("connections").child("connection").child("top").child("right").child("ip_pill")
+    assert shown(scene, pill)
+    assert shown(scene, pill.child("address"))
+    assert shown(scene, pill.child("copy_ip"))
+    assert shown(scene, pill.child("refresh_net"))
 }
 
 test "clicking a row's Switch starts the switch" {
     let s = fixture_connected(false)
     let scene = render(s)
-    let id = content().child("connections").child("library").child("rows").index(1u64).child("line").child("actions").child("connect")
+    let id = content().child("connections").child("library_wrap").child("library").child("profile_library").index(1u64).child("line").child("actions").child("connect")
     scene.input_with(mut s, .Activate { id }, draw) { mut st, move m, move cmds =>
         update(mut st, move m)
         move cmds
@@ -128,20 +123,24 @@ test "clicking a row's Switch starts the switch" {
     assert s.busy_target() == .Some("tokyo-node")
 }
 
-test "card text follows the state" {
+test "card text follows the state and helpers format figures" {
     let s = fixture_connected(false)
-    assert card_title(s) == "home-vless" && card_detail(s) == "sing-box active"
+    assert card_title(s) == "home-vless"
     let e = fixture_empty(false)
-    assert card_title(e) == "No active profile" && card_detail(e) == "Add a profile to start"
-    assert card_detail(fixture_no_cli(false)) == "The service state is unknown"
-    assert format_ms(182.4) == "182" && format_tenths(37.96) == "38.0"
+    assert card_title(e) == "No active profile"
+    assert format_tenths(37.96) == "38.0" && format_tenths(0.04) == "0.0"
+    assert format_latency_ms(312.0) == "312 ms" && format_latency_ms(1200.0) == "1.2 s"
 }
 
-
-test "keyboard shortcuts switch tabs, open the add dialog, and escape back" {
+test "keyboard shortcuts switch tabs, open dialogs, and escape closes them" {
     let s = fixture_connected(false)
     let scene = render(s)
     scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: '3' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Settings
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: '2' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
         update(mut st, move m)
         move cmds
     }
@@ -150,29 +149,22 @@ test "keyboard shortcuts switch tabs, open the add dialog, and escape back" {
         update(mut st, move m)
         move cmds
     }
-    assert s.dialog is .Add
+    assert s.dialog is .Add { mode: .New }
     let with_dialog = render(s)
     with_dialog.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw) { mut st, move m, move cmds =>
         update(mut st, move m)
         move cmds
     }
-    assert s.dialog is .None && s.tab == .Logs
-    let after_dialog = render(s)
-    after_dialog.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw) { mut st, move m, move cmds =>
-        update(mut st, move m)
-        move cmds
-    }
-    assert s.tab == .Connections
+    assert s.dialog is .None && s.tab == .Profiles
 }
-
 
 test "logs show the repair button only for a permission error" {
     let s = fixture_logs(false)
     s.logs.service.clear()
     s.logs.error = .Some("could not read the log at error.log: permission denied")
     let scene = render(s)
-    assert shown(scene, content().child("logs").child("log_card").child("message").child("fix_perms"))
+    assert shown(scene, content().child("logs").child("card_wrap").child("log_card").child("message").child("fix_perms"))
     s.logs.error = .Some("could not read the log at error.log: is a directory")
     let other = render(s)
-    assert !shown(other, content().child("logs").child("log_card").child("message").child("fix_perms"))
+    assert !shown(other, content().child("logs").child("card_wrap").child("log_card").child("message").child("fix_perms"))
 }

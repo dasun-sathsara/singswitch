@@ -17,7 +17,7 @@ priv const LOG_POLL_MS: i64 = 350
 pub fn cmd_root(ctx: Context) needs { singswitch.SingBox, singswitch.service.Daemon, singswitch.notify.Notifier, singswitch.controller.Trace, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
     let snap = ctx.ctrl.snapshot()?
     if snap.profiles.is_empty() || !ctx.interactive() {
-        return print_status_view(ctx, snap.status_view, snap.profiles.is_empty())?
+        return print_status_view(ctx, snap.status_view, snap.profiles.is_empty(), false)?
     }
     out(ctx.theme.render_status(snap.status_view))?
     say("Profiles:")?
@@ -43,9 +43,9 @@ pub fn cmd_root(ctx: Context) needs { singswitch.SingBox, singswitch.service.Dae
     cmd_use(ctx, snap.profiles[choice - 1].name, false)?
 }
 
-pub fn cmd_list(ctx: Context) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+pub fn cmd_list(ctx: Context, app_facts: bool) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
     let snap = ctx.ctrl.snapshot()?
-    if ctx.json { return emit(ctx, list_doc(snap))? }
+    if ctx.json { return emit(ctx, list_doc(snap, app_facts))? }
     if ctx.quiet { return }
     if snap.profiles.is_empty() {
         say(ctx.theme.muted("There are no profiles yet."))?
@@ -55,13 +55,13 @@ pub fn cmd_list(ctx: Context) needs { singswitch.service.Daemon, singswitch.cont
     if snap.broken is .Some(b) { warn_err(ctx.theme.warn(b)) }
 }
 
-pub fn cmd_status(ctx: Context) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+pub fn cmd_status(ctx: Context, app_facts: bool) needs { singswitch.service.Daemon, singswitch.controller.Trace, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
     let snap = ctx.ctrl.snapshot()?
-    print_status_view(ctx, snap.status_view, false)?
+    print_status_view(ctx, snap.status_view, false, app_facts)?
 }
 
-priv fn print_status_view(ctx: Context, v: singswitch.controller.StatusView, empty_hint: bool) needs { std.sys.Stdio } fails { singswitch.Error } {
-    if ctx.json { return emit(ctx, status_doc(v))? }
+priv fn print_status_view(ctx: Context, v: singswitch.controller.StatusView, empty_hint: bool, app_facts: bool) needs { std.sys.Stdio } fails { singswitch.Error } {
+    if ctx.json { return emit(ctx, status_doc(v, app_facts))? }
     if ctx.quiet { return }
     out(ctx.theme.render_status(v))?
     if v.broken.is_some() { say(ctx.theme.hint("choose a working profile with: singswitch use <name>"))? }

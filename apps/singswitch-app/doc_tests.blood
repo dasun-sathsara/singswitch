@@ -33,8 +33,8 @@ test "parse_status reads every field and tolerates unknown and null ones" {
     let st = parse_status(read_doc(FIXTURE_STATUS_RUNNING)?)?
     assert st.state == .Running && st.running
     assert st.profile == .Some("home-vless")
-    assert st.tun == .Some("utun9") && st.server == .Some("104.28.19.42:443")
-    assert st.pid == .Some(4123u64)
+    assert st.tun == .Some("utun123") && st.server == .Some("104.28.19.42:443")
+    assert st.pid == .Some(18420u64)
     let stopped = parse_status(read_doc(r#"{"schema": 1, "state": "error", "profile": null, "running": false, "missing": ["server", 7], "broken": "config.json links outside the store", "future": {"x": 1}}"#)?)?
     assert stopped.state == .Failed && !stopped.running
     assert stopped.profile.is_none()
@@ -51,7 +51,10 @@ test "parse_list keeps valid rows in order and drops names the core would refuse
     let rows = parse_list(read_doc(FIXTURE_LIST)?)?
     assert rows.len() == 4u64
     assert rows[0u64].name == "home-vless" && rows[0u64].active && rows[0u64].ready
-    assert rows[0u64].source_url == .Some("https://example.com/home.json")
+    assert rows[0u64].source_url.is_none()
+    assert rows[1u64].source_url == .Some("https://nodes.example.com/tokyo.json")
+    assert rows[0u64].config_parsed && rows[0u64].outbound_type == .Some("vless")
+    assert rows[0u64].has_tun_inbound
     assert rows[3u64].name == "backup-shadowsocks" && !rows[3u64].ready
     assert rows[3u64].missing == ["password"]
     let odd = parse_list(read_doc(r#"{"schema": 1, "profiles": [{"name": "--force"}, {"name": "../x"}, {"name": 3}, "x", {"name": "ok"}]}"#)?)?
@@ -62,17 +65,19 @@ test "parse_list keeps valid rows in order and drops names the core would refuse
 
 test "parse_groups, parse_sync, parse_update, parse_doctor read their documents" {
     let g = parse_groups(read_doc(FIXTURE_GROUPS)?)
-    assert g.running && g.live && g.groups.len() == 2u64
-    assert g.groups[0u64].kind == .Selector && g.groups[0u64].selected == .Some("hk-1")
+    assert g.running && !g.live && g.groups.len() == 2u64
+    assert g.error is .Some(e) && e.contains("controller is not answering")
+    assert g.groups[0u64].kind == .Selector && g.groups[0u64].selected.is_none()
     assert g.groups[1u64].kind == .UrlTest
     let sync = parse_sync(read_doc(r#"{"schema": 1, "synced": ["a"], "failed": [{"name": "b", "error": "HTTP 404"}]}"#)?)
     assert sync.synced == ["a"] && sync.failed.len() == 1u64 && sync.failed[0u64].error == "HTTP 404"
     let one = parse_sync(read_doc(r#"{"schema": 1, "synced": ["a"], "reloaded": true}"#)?)
     assert one.failed.is_empty()
     let u = parse_update(read_doc(FIXTURE_UPDATE)?)
-    assert u.current == "1.12.4" && u.latest == .Some("1.12.5") && u.available
-    assert parse_installed(read_doc(r#"{"schema": 1, "installed": "1.12.5", "restarted": true}"#)?)? == "1.12.5"
-    assert parse_version(read_doc(r#"{"schema": 1, "version": "0.1.0", "sing_box": "", "platform": "macos/aarch64"}"#)?).is_none()
+    assert u.current == "1.14.4" && u.latest == .Some("1.14.5") && u.available
+    assert parse_installed(read_doc(r#"{"schema": 1, "installed": "1.14.5", "restarted": true}"#)?)? == "1.14.5"
+    assert parse_version(read_doc(r#"{"schema": 1, "sing_box": ""}"#)?).is_none()
+    assert parse_version(read_doc(FIXTURE_VERSION)?) == .Some("1.14.4")
     let d = parse_doctor(read_doc(FIXTURE_DOCTOR)?)
     assert !d.ok && d.checks.len() == 3u64 && d.checks[2u64].hint == "sudo chmod 755 /var/log/sing-box"
 }

@@ -144,9 +144,9 @@ pub fn dispatch(ctx: Context, cmd: Command) needs { singswitch.SingBox, singswit
         .Root => cmd_root(ctx)?
         .Use { name: .None, .. } => cmd_root(ctx)?
         .Use { name: .Some(n), progress } => cmd_use(ctx, n, progress)?
-        .List => cmd_list(ctx)?
+        .List { app_facts } => cmd_list(ctx, app_facts)?
         .Off => cmd_off(ctx)?
-        .Status => cmd_status(ctx)?
+        .Status { app_facts } => cmd_status(ctx, app_facts)?
         .Logs { lines, follow, access } => cmd_logs(ctx, LogRequest { lines, follow, access })?
         .Add { name } => cmd_add(ctx, name)?
         .Pull { name, url } => cmd_pull(ctx, name, url)?

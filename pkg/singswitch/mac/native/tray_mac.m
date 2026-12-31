@@ -1064,3 +1064,10 @@ uint64_t ssw_tray_dropped_events(void) {
     if (![NSThread isMainThread]) return 0;
     return g_dropped;
 }
+/* Lets the app-menu target wake the same loop: a click posts SSW_EVENT_APP_MENU with the
+ * menu command id in `tag`, through the existing FIFO and self-pipe. */
+void ssw_tray_post_event(uint32_t kind, uint32_t tag) {
+    if (![NSThread isMainThread]) return;
+    if (!g_tray) return;
+    queue_push(kind, tag);
+}

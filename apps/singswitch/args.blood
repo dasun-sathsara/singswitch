@@ -30,7 +30,11 @@ pub enum Command {
     @cli.Command(root: true)
     Root,
     @cli.Command(alias: "ls", help: "List available profiles")
-    List,
+    List {
+        /// App plumbing: add the profile facts the window's details row draws.
+        @cli.Command(hidden: true, help: "Include app-only profile facts")
+        app_facts: bool,
+    },
     @cli.Command(help: "Switch to a profile, verifying the service stays up")
     Use {
         @cli.Command(positional: true, value_name: "NAME", help: "Profile name; omit to pick interactively")
@@ -41,7 +45,11 @@ pub enum Command {
     @cli.Command(help: "Stop sing-box")
     Off,
     @cli.Command(help: "Show what sing-box is currently doing")
-    Status,
+    Status {
+        /// App plumbing: add the service facts the window's details row draws.
+        @cli.Command(hidden: true, help: "Include app-only service facts")
+        app_facts: bool,
+    },
     @cli.Command(help: "Print or follow sing-box output")
     Logs {
         @cli.Command(short: "n", default: "80", value_name: "N", help: "Number of trailing lines to print first")

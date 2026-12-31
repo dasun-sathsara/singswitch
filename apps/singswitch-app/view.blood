@@ -1,30 +1,31 @@
-/// The window: a sidebar with the five views, the current view, and the modal dialog.
+/// The window shell: a 44 pt top bar with the navigation tabs beside the traffic lights, the
+/// toolbar notice, the current stage, and modality for dialogs. Matches the Rust `WorkspaceShell`.
 namespace singswitch_app
 
-pub const SIDEBAR_W: f32 = 184.0
-pub const CONTENT_PAD: f32 = 20.0
-/// The window draws under a transparent title bar; this keeps the traffic lights clear.
-pub const TITLEBAR_INSET: f32 = 40.0
+/// Space reserved for the native traffic lights in the full-size content view.
+pub const TITLEBAR_H: f32 = 44.0
+pub const TRAFFIC_LIGHTS_INSET: f32 = 76.0
 
 /// The Runner `draw` callback.
 pub fn draw_window(_w: Win, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = s.theme()
-    let root = v.style(ui.Style { bg: .Some(t.bg()), font: font(t, 13.0, 0u8), color: .Some(t.fg()) })
+    let root = v.style(ui.Style { bg: .Some(t.bg()), font: font(t, 14.0, 0u8), color: .Some(t.fg()) })
     v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
-        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            sidebar(s, t, mut v)
-            let content = v.style(ui.Style { pad: ui.Insets.all(CONTENT_PAD) })
-            v.col("content", ui.Box { style: content, w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
-                header(s, t, mut v)
-                if s.notice_for_tab(s.tab) is .Some(n) { notice_strip(n, t, mut v) }
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            title_bar(s, t, mut v)
+            if s.notice_for(.Toolbar) is .Some(n) {
+                let p = v.style(ui.Style { pad: ui.Insets.xy(14.0, 4.0) })
+                v.col("toolbar_notice", ui.Box { style: p, w: .Fill, h: .Hug }) { mut v =>
+                    notice_strip(mut v, "notice", n, t, .DismissNotice)
+                }
+            }
+            v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 match s.tab {
-                    .Connections => connections_view(s, t, mut v)
-                    .Settings => settings_view(s, t, mut v)
-                    .Editor => editor_view(s, t, mut v)
+                    .Profiles => if s.editing is .Some(_) { editor_view(s, t, mut v) } else { connections_view(s, t, mut v) }
                     .Logs => logs_view(s, t, mut v)
-                    .Nodes => nodes_view(s, t, mut v)
+                    .Settings => settings_view(s, t, mut v)
                 }
             }
         }
@@ -32,146 +33,144 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
     let dialog_open = match s.dialog {
         .None => false
-        .Add | .ConfirmDelete { .. } => true
+        .Add { .. } | .ConfirmDelete { .. } | .ConfirmSaveDraft { .. } => true
     }
     if !dialog_open {
-        v.key(.Escape, ui.Mods {}, .SelectTab { tab: .Connections })
-    }
-    v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .SelectTab { tab: .Connections })
-    v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .SelectTab { tab: .Editor })
-    v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .SelectTab { tab: .Logs })
-    v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods { cmd: true }, .SelectTab { tab: .Nodes })
-    v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
-    v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
-    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .RefreshIp)
-    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .Refresh)
-    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .OpenAdd { mode: .New })
-    v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods { cmd: true }, .OpenAdd { mode: .Url })
-    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .EditorSave { activate: false })
-    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true, shift: true }, .EditorSave { activate: true })
-    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }, .ToggleService)
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-    if s.selected is .Some(name) {
-        let target = name.clone()
-        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true }, .EditProfile { name: target.clone() })
-        v.key(.Backspace, ui.Mods { cmd: true }, .AskDelete { name: target })
+        if s.menu != .None {
+            v.key(.Escape, ui.Mods {}, .CloseMenu)
+        } else {
+            v.key(.Escape, ui.Mods {}, .EndEdit)
+        }
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .SelectTab { tab: .Profiles })
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .SelectTab { tab: .Logs })
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
+        v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
+        v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .RefreshIp)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .OpenAdd { mode: .New })
+        v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods { cmd: true }, .OpenAdd { mode: .Url })
+        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .EditorSave { activate: false })
+        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true, shift: true }, .EditorSave { activate: true })
+        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }, .ToggleService)
+        v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, .WindowClosed)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+        if s.selected is .Some(name) {
+            let target = name.clone()
+            v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true }, .EditProfile { name: target.clone() })
+            v.key(.Backspace, ui.Mods { cmd: true }, .AskDelete { name: target })
+        }
     }
 }
 
 pub fn Tab.title(t: Tab) -> str {
     match t {
-        .Connections => "Connections"
-        .Editor => "Editor"
+        .Profiles => "Connections"
         .Logs => "Logs"
-        .Nodes => "Nodes"
         .Settings => "Settings"
     }
 }
 
 priv fn Tab.symbol(t: Tab) -> str {
     match t {
-        .Connections => "point.3.connected.trianglepath.dotted"
-        .Editor => "square.and.pencil"
+        .Profiles => "point.3.connected.trianglepath.dotted"
         .Logs => "doc.plaintext"
-        .Nodes => "circle.grid.3x3"
         .Settings => "gearshape"
     }
 }
 
-priv fn Tab.subtitle(t: Tab) -> str {
-    match t {
-        .Connections => "Profiles and the running service"
-        .Editor => "Edit a profile"
-        .Logs => "sing-box output"
-        .Nodes => "Selector groups of the active profile"
-        .Settings => "Preferences and maintenance"
-    }
-}
-
-/// The colour that goes with the service state.
 pub fn state_color(s: State, t: Theme) -> ui.Color {
     if s.is_probing() { return t.muted_fg() }
     match s.visual() {
-        .Connected => t.success()
+        .Connected => t.success_text()
         .Broken => t.danger()
         .Transitioning => t.warning()
         .Disconnected => t.muted_fg()
     }
 }
 
-priv fn sidebar(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let side = v.style(ui.Style { bg: .Some(t.sidebar()), pad: ui.Insets { left: 12.0, top: TITLEBAR_INSET, right: 12.0, bottom: 14.0, specified: true } })
-    v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill }) { mut v =>
-        v.col("sidebar", ui.Box { style: side, w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
-            v.row("brand", ui.Box { pad: ui.Insets.xy(8.0, 0.0), h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
-                label(mut v, "name", "SingSwitch", t, 15.0, 2u8, t.fg())
+priv fn title_bar(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(t.title_bar_bg()) })
+    v.col("titlebar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: TITLEBAR_H }, gap: 0.0 }) { mut v =>
+        let row = v.style(ui.Style { pad: ui.Insets { left: TRAFFIC_LIGHTS_INSET, top: 0.0, right: 12.0, bottom: 0.0 } })
+        v.row("titlebar_row", ui.Box { style: row, w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+            navigation(s, t, mut v)
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if s.tab != .Profiles || s.editing is .Some(_) {
+                connection_indicator(s, t, mut v)
             }
-            v.spacer("gap", .Fill, .Fixed { pt: 12.0 })
-            for tab in [Tab.Connections, Tab.Editor, Tab.Logs, Tab.Nodes, Tab.Settings] { nav_item(s, t, tab, mut v) }
-            v.spacer("fill", .Fill, .Fill)
-            sidebar_status(s, t, mut v)
         }
-        let edge = v.style(ui.Style { bg: .Some(rgb(t.c.title_bar_border)) })
-        v.rect("edge", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill })
+        let edge = v.style(ui.Style { bg: .Some(t.title_bar_border()) })
+        v.rect("titlebar_edge", ui.Box { style: edge, w: .Fill, h: .Fixed { pt: 1.0 } })
     }
 }
 
-priv fn nav_item(s: State, t: Theme, tab: Tab, mut v: ui.View<Msg>) {
-    let on = s.tab == tab
-    let ink = if on { t.accent_fg() } else { t.muted_fg() }
-    let st = v.style(ui.Style {
-        radius: 6.0
-        bg: .Some(if on { t.accent() } else { ui.Color.clear() })
-        hover_bg: if on { .None } else { .Some(t.secondary_hover()) }
-        pad: ui.Insets.xy(8.0, 0.0)
-        color: .Some(ink)
+priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let track = v.style(ui.Style {
+        bg: .Some(t.muted())
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 8.0
+        pad: ui.Insets.all(2.0)
     })
-    v.row(tab.title(), ui.Box { style: st, h: .Fixed { pt: 30.0 }, gap: 9.0, align: .Center }) { mut v =>
-        v.on_click(.SelectTab { tab })
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, tab.title())
-        let ist = v.style(ui.Style { color: .Some(ink) })
-        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.icon("icon", tab.symbol(), ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { pt_size: 13.0 })
+    v.row("nav_track", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
+        let errors = s.error_log_count()
+        let has_update = s.update.latest.is_some()
+        for tab in [Tab.Profiles, Tab.Logs, Tab.Settings] {
+            let active = s.tab == tab
+            let label_text = tab.title()
+            let st = v.style(ui.Style {
+                font: font(t, 13.0, if active { 1u8 } else { 0u8 })
+                bg: .Some(if active { t.surface() } else { ui.Color.clear() })
+                hover_bg: if active { .None } else { .Some(t.secondary_hover().with_alpha(0.65)) }
+                color: .Some(if active { t.fg() } else { t.muted_fg() })
+                border_w: if active { 1.0 } else { 0.0 }
+                border: .Some(t.border())
+                radius: 6.0
+                pad: ui.Insets.xy(10.0, 0.0)
+            })
+            v.row(label_text.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+                v.on_click(.SelectTab { tab })
+                v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label_text.clone())
+                let icon_color = if active { t.primary() } else { t.muted_fg() }
+                let ist = v.style(ui.Style { color: .Some(icon_color) })
+                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.icon("icon", tab.symbol(), ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+                }
+                label(mut v, "label", label_text, t, 13.0, if active { 1u8 } else { 0u8 }, if active { t.fg() } else { t.muted_fg() })
+                if tab == .Logs && errors > 0u64 {
+                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.danger().with_alpha(0.16)), pad: ui.Insets.xy(5.0, 1.0) })
+                    v.row("errors", ui.Box { style: pill, w: .Hug, h: .Hug }) { mut v =>
+                        label(mut v, "count", "$errors", t, 11.0, 1u8, t.danger())
+                    }
+                }
+                if tab == .Settings && has_update {
+                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.accent()), pad: ui.Insets.xy(6.0, 1.0) })
+                    v.row("update", ui.Box { style: pill, w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        let ust = v.style(ui.Style { color: .Some(t.accent_fg()) })
+                        v.row("icon", ui.Box { style: ust, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.icon("glyph", "icloud.and.arrow.down", ui.Size { w: 10.0, h: 10.0 }, ui.IconSpec { pt_size: 10.0 })
+                        }
+                        label(mut v, "text", "Update", t, 11.0, 1u8, t.accent_fg())
+                    }
+                }
+            }
         }
-        label(mut v, "label", tab.title(), t, 13.0, if on { 1u8 } else { 0u8 }, if on { t.fg() } else { t.muted_fg() })
     }
 }
 
-priv fn sidebar_status(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let box_st = v.style(ui.Style { radius: 8.0, bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), pad: ui.Insets.xy(10.0, 8.0) })
-    v.col("status", ui.Box { style: box_st, gap: 3.0 }) { mut v =>
-        v.row("line", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            dot(mut v, "dot", state_color(s, t), 7.0)
-            label(mut v, "label", s.status_label(), t, 12.0, 1u8, state_color(s, t))
+priv fn connection_indicator(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let color = state_color(s, t)
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), corners: .Capsule, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("connection_indicator", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", color, 6.0)
+        label(mut v, "label", s.status_label(), t, 12.0, 1u8, t.fg())
+        if s.status is .Some(st) {
+            if st.running {
+                if s.live_profile() is .Some(name) {
+                    label(mut v, "sep", "·", t, 12.0, 0u8, t.muted_fg())
+                    label(mut v, "profile", clip(name, 20u64), t, 12.0, 0u8, t.muted_fg())
+                }
+            }
         }
-        let detail = if s.busy_phase() is .Some(p) { p } else { s.live_profile() ?? (if s.running() { "sing-box active" } else { "No active connection" }) }
-        let dst = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.muted_fg()) })
-        v.text_box("detail", clip(detail, 60u64), .Fill, .Hug, dst)
-    }
-}
-
-priv fn header(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.row("header", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 28.0 } }) { mut v =>
-        label(mut v, "title", s.tab.title(), t, 19.0, 2u8, t.fg())
-        let bar = v.style(ui.Style { bg: .Some(t.border()) })
-        v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 } })
-        label(mut v, "subtitle", s.tab.subtitle(), t, 13.0, 0u8, t.muted_fg())
-    }
-}
-
-/// Errors and warnings only; success is visible in the state it changed.
-priv fn notice_strip(n: Notice, t: Theme, mut v: ui.View<Msg>) {
-    let tone = if n.tone == .Error { t.danger() } else { t.warning() }
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(t.tint(tone, 0.10)), border_w: 1.0, border: .Some(tone.with_alpha(0.35)), pad: ui.Insets.xy(12.0, 8.0) })
-    v.row("notice", ui.Box { style: st, gap: 10.0, align: .Center }) { mut v =>
-        let ist = v.style(ui.Style { color: .Some(tone) })
-        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-            let symbol = if n.tone == .Error { "exclamationmark.octagon" } else { "exclamationmark.triangle" }
-            v.icon("icon", symbol, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 13.0 })
-        }
-        let mst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.fg()) })
-        v.text_box("message", n.message, .Fill, .Hug, mst)
-        icon_button(mut v, "dismiss", "xmark", "Dismiss", t, true, t.muted_fg(), .DismissNotice)
     }
 }
 
@@ -182,16 +181,36 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.55 } else { 0.25 })) })
     v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseDialog)
-        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-        v.rect("backdrop", ui.Box { style: clear, w: .Fill, h: .Fill })
+        let backdrop = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("backdrop", ui.Box { style: backdrop, w: .Fill, h: .Fill })
         v.on_click(.CloseDialog)
         v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, pad: ui.Insets.all(20.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
-            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: 440.0 }, gap: 12.0 }) { mut v =>
+            let width: f32 = match s.dialog {
+                .Add { mode: .New } => 420.0
+                .Add { mode: .Url } => 480.0
+                .Add { mode: .Link } => 520.0
+                .ConfirmDelete { .. } => 420.0
+                .ConfirmSaveDraft { .. } => 420.0
+                .None => 420.0
+            }
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.surface())
+                border_w: 1.0
+                border: .Some(t.border())
+                radius: 10.0
+                pad: ui.Insets.all(20.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.18
+            })
+            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, h: .Hug, gap: 12.0 }) { mut v =>
                 v.describe_dialog()
                 match s.dialog {
-                    .Add => add_dialog(s, t, mut v)
-                    .ConfirmDelete { name, live } => delete_dialog(t, mut v, name, live)
+                    .Add { mode } => add_dialog(s, t, mode, mut v)
+                    .ConfirmDelete { name, live, origin: _ } => delete_dialog(t, mut v, name, live)
+                    .ConfirmSaveDraft { name, content: _ } => savedraft_dialog(t, mut v, name)
                     .None => {}
                 }
             }
@@ -199,45 +218,70 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn add_dialog(s: State, t: Theme, mut v: ui.View<Msg>) {
+priv fn add_dialog(s: State, t: Theme, mode: AddMode, mut v: ui.View<Msg>) {
     let f = s.add
-    label(mut v, "title", "Add profile", t, 16.0, 2u8, t.fg())
-    segmented(mut v, "mode", ["New", "From URL", "Share link"], match f.mode { .New => 0u64, .Url => 1u64, .Link => 2u64 }, 120.0, t) { i =>
-        Msg.AddMode { mode: if i == 0u64 { .New } else if i == 1u64 { .Url } else { .Link } }
+    let (title, description, name_placeholder, source_placeholder, verb): (str, str, str, str, str) = match mode {
+        .New => (
+            "New profile",
+            "Create a profile from the VLESS + Reality template.",
+            "e.g. home-vless",
+            "",
+            "Create"
+        )
+        .Url => (
+            "Import profile",
+            "Fetch a sing-box JSON config over HTTP(S) and validate it.",
+            "Profile name",
+            "https://example.com/sing-box.json",
+            "Import"
+        )
+        .Link => (
+            "Import from share link",
+            "Paste a vless, trojan, hysteria2, ss or vmess link. It is converted to a sing-box config and validated before it is saved.",
+            "Profile name",
+            "vless://uuid@host:443?security=tls#name",
+            "Import"
+        )
     }
-    let help = match f.mode {
-        .New => "Create a profile from the VLESS + Reality template, then fill in its server."
-        .Url => "Fetch a sing-box JSON config over HTTP(S). It is validated before it is saved, and Sync keeps it current."
-        .Link => "Paste a vless, vmess, trojan, ss or hysteria2 link. It is converted to a sing-box config and validated before it is saved."
-    }
-    let hst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()) })
-    v.text_box("help", help, .Fill, .Hug, hst)
-    text_input(mut v, "name", "Profile name", f.name, .Fill, false, t) { move text => Msg.AddName { text } }
-    if f.mode != .New {
-        let what = if f.mode == .Url { "Configuration URL" } else { "Share link" }
-        text_input(mut v, "source", what, f.source, .Fill, true, t) { move text => Msg.AddSource { text } }
+    label(mut v, "title", title, t, 16.0, 1u8, t.fg())
+    let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+    v.text_box("description", description, .Fill, .Hug, dst)
+    text_input(mut v, "name", name_placeholder, f.name, .Fill, false, t) { move text => Msg.AddName { text } }
+    if mode != .New {
+        text_input(mut v, "source", source_placeholder, f.source, .Fill, false, t) { move text => Msg.AddSource { text } }
     }
     if !f.error.is_empty() {
-        let est = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.danger()) })
+        let est = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.danger()) })
         v.text_box("error", f.error, .Fill, .Hug, est)
     }
-    v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
-        button(mut v, "cancel", "Cancel", .Ghost, t, true, .CloseDialog)
-        let verb = if f.mode == .New { "Create" } else { "Import" }
-        button(mut v, "submit", verb, .Primary, t, !s.is_busy(), .SubmitAdd)
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+        button(mut v, "cancel", "Cancel", .Secondary, t, true, .CloseDialog)
+        button(mut v, "submit", verb, .Primary, t, true, .SubmitAdd)
     }
     v.key(.Enter, ui.Mods {}, .SubmitAdd)
 }
 
 priv fn delete_dialog(t: Theme, mut v: ui.View<Msg>, name: str, live: bool) {
-    label(mut v, "title", "Delete $name", t, 16.0, 2u8, t.fg())
+    label(mut v, "title", "Delete $name", t, 16.0, 1u8, t.fg())
     let desc = if live { "$name is running. Deleting it stops sing-box first." } else { "Delete $name.json and any saved source URL?" }
     let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
     v.text_box("desc", desc, .Fill, .Hug, dst)
-    v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
-        button(mut v, "cancel", "Cancel", .Ghost, t, true, .CloseDialog)
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+        button(mut v, "cancel", "Cancel", .Secondary, t, true, .CloseDialog)
         button(mut v, "delete", "Delete", .Danger, t, true, .ConfirmDelete)
     }
+    v.key(.Enter, ui.Mods {}, .ConfirmDelete)
+}
+
+priv fn savedraft_dialog(t: Theme, mut v: ui.View<Msg>, name: str) {
+    label(mut v, "title", "Save $name as draft?", t, 16.0, 1u8, t.fg())
+    let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+    v.text_box("desc", "This saves the current changes without requiring the configuration to pass validation.", .Fill, .Hug, dst)
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+        button(mut v, "cancel", "Cancel", .Secondary, t, true, .CloseDialog)
+        button(mut v, "save_draft", "Save Draft", .Primary, t, true, .ConfirmSaveDraft)
+    }
+    v.key(.Enter, ui.Mods {}, .ConfirmSaveDraft)
 }
 
 /// The one window.

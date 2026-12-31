@@ -27,12 +27,10 @@ test "settings read the Rust app's file" {
     assert s.window_width == 1100.0 && s.window_height == 700.0
     assert s.auto_sync_interval_minutes == 60u32
     assert s.last_auto_sync_at == .Some(1_720_000_000u64)
-    assert s.notifications
 }
 
 test "settings round-trip through the file format" {
     let s = parse_settings(RUST_SETTINGS)
-    s.notifications = false
     let again = parse_settings(encode_settings(s))
     assert again == s
     let text = encode_settings(Settings {})
@@ -46,7 +44,7 @@ test "bad values fall back one at a time instead of resetting everything" {
     assert s.latency_probe_url == singswitch.check.DEFAULT_LATENCY_PROBE_URL
     assert s.speed_test_bytes == singswitch.check.MIN_SPEED_BYTES
     assert s.auto_sync_interval_minutes == MIN_AUTO_SYNC_MINUTES
-    assert s.window_width == DEFAULT_WINDOW_WIDTH && !s.launch_at_login
+    assert s.window_width == DEFAULT_WINDOW_WIDTH && s.window_height == DEFAULT_WINDOW_HEIGHT && !s.launch_at_login
     assert parse_settings("not json") == Settings {}
     assert parse_settings(r#"{"auto_sync_interval_minutes": 999999}"#).auto_sync_interval_minutes == MAX_AUTO_SYNC_MINUTES
 }

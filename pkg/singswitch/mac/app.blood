@@ -38,6 +38,12 @@ pub service App {
     fn set_dock_visible(visible: bool) fails { Error }
     /// Brings the app and its frontmost visible window forward.
     fn activate() fails { Error }
+    /// Installs the SingSwitch app menu bar once the window exists; false when unsupported.
+    fn install_menu() -> bool
+    /// Watches profiles/config/log paths; config changes arrive as `Tray.Event.FsChanged`.
+    fn watch_paths(profiles_dir: str, active_config: str, error_log: str, access_log: str) -> bool
+    /// Stops the filesystem watcher.
+    fn unwatch_paths()
     fn reduce_motion() -> bool
     /// Whether the app's effective appearance is dark.
     fn dark_mode() -> bool
@@ -54,6 +60,12 @@ pub extern service AppSys {
     fn set_dock_visible(visible: u32) -> i32 = "ssw_app_set_dock_visible"
     @target(os = "macos", os = "linux", os = "windows")
     fn activate() -> i32 = "ssw_app_activate"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn install_menu() -> i32 = "ssw_app_menu_install"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn watch_start(profiles: [u8], active: [u8], err: [u8], acc: [u8]) -> i32 = "ssw_watch_start"
+    @target(os = "macos", os = "linux", os = "windows")
+    fn watch_stop() = "ssw_watch_stop"
     @target(os = "macos", os = "linux", os = "windows")
     fn reduce_motion() -> u32 = "ssw_app_reduce_motion"
     @target(os = "macos", os = "linux", os = "windows")
@@ -75,6 +87,18 @@ pub layer App.Live: App needs { AppSys } {
     fn activate() fails { Error } {
         if std.os.target() is .Wasm { fail .Unsupported }
         check_status(AppSys.activate(), "activating the app")?
+    }
+
+    fn install_menu() -> bool {
+        if std.os.target() is .MacOs { AppSys.install_menu() == SSW_OK } else { false }
+    }
+
+    fn watch_paths(profiles_dir: str, active_config: str, error_log: str, access_log: str) -> bool {
+        if std.os.target() is .MacOs { AppSys.watch_start(profiles_dir, active_config, error_log, access_log) == SSW_OK } else { false }
+    }
+
+    fn unwatch_paths() {
+        if std.os.target() is .MacOs { AppSys.watch_stop() }
     }
 
     fn reduce_motion() -> bool {
@@ -151,6 +175,18 @@ pub layer App.Memory: App, MemoryAppControl {
     fn activate() fails { Error } {
         state.with_mutex { mut st => st.activations += 1u64 }
     }
+
+    fn install_menu() -> bool { true }
+
+    fn watch_paths(profiles_dir: str, active_config: str, error_log: str, access_log: str) -> bool {
+        let _ = profiles_dir
+        let _ = active_config
+        let _ = error_log
+        let _ = access_log
+        true
+    }
+
+    fn unwatch_paths() {}
 
     fn reduce_motion() -> bool {
         state.with_mutex { mut st => st.reduce_motion }

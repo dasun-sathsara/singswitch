@@ -53,7 +53,7 @@ pub fn error_doc(e: singswitch.Error) -> std.json.Value {
     d
 }
 
-pub fn list_doc(snap: singswitch.controller.Snapshot) -> std.json.Value {
+pub fn list_doc(snap: singswitch.controller.Snapshot, app_facts: bool) -> std.json.Value {
     let entries: Vec<std.json.Value> = []
     for p in snap.profiles {
         let configured = snap.active == .Some(p.name.clone())
@@ -66,6 +66,11 @@ pub fn list_doc(snap: singswitch.controller.Snapshot) -> std.json.Value {
         put(mut e, "server", jopt(p.facts.endpoint))
         put(mut e, "tun", jopt(p.facts.tun_interface))
         put(mut e, "source_url", jopt(p.source_url))
+        if app_facts {
+            put(mut e, "config_parsed", jbool(p.config_parsed))
+            put(mut e, "outbound_type", jopt(p.facts.outbound_type))
+            put(mut e, "has_tun_inbound", jbool(p.facts.has_tun_inbound))
+        }
         entries.push(e)
     }
     let d = doc()
@@ -73,7 +78,7 @@ pub fn list_doc(snap: singswitch.controller.Snapshot) -> std.json.Value {
     d
 }
 
-pub fn status_doc(v: singswitch.controller.StatusView) -> std.json.Value {
+pub fn status_doc(v: singswitch.controller.StatusView, app_facts: bool) -> std.json.Value {
     let d = doc()
     put(mut d, "state", jstr(v.state.as_str()))
     put(mut d, "profile", jopt(v.profile))
@@ -83,6 +88,10 @@ pub fn status_doc(v: singswitch.controller.StatusView) -> std.json.Value {
     put(mut d, "missing", jstrs(field_keys(v.missing.view_of()).view_of()))
     if v.pid is .Some(pid) { put(mut d, "pid", ju64(pid.to_u64())) }
     if v.broken is .Some(b) { put(mut d, "broken", jstr(b)) }
+    if app_facts {
+        if v.restarts is .Some(n) { put(mut d, "restarts", ju64(n)) }
+        if v.last_exit is .Some(code) { put(mut d, "last_exit", jstr(code)) }
+    }
     d
 }
 

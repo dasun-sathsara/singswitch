@@ -1,23 +1,24 @@
-/// The Connections view: the connection card, the profile table with its LATENCY and SPEED
-/// columns, and the empty, loading, and error states.
+/// The Connections stage: the state card with its inline node groups, the profile library,
+/// and the empty state. Matches the Rust `ProfilesView` layout column for column.
 namespace singswitch_app
 
-priv const COL_CHEVRON: f32 = 22.0
-priv const COL_SERVER: f32 = 140.0
-priv const COL_LATENCY: f32 = 80.0
-priv const COL_SPEED: f32 = 94.0
-priv const COL_STATUS: f32 = 92.0
-priv const COL_ACTIONS: f32 = 138.0
+priv const COL_SERVER: f32 = 170.0
+priv const COL_LATENCY: f32 = 90.0
+priv const COL_SPEED: f32 = 100.0
+priv const COL_STATUS: f32 = 100.0
+priv const COL_ACTIONS: f32 = 140.0
 priv const ROW_H: f32 = 44.0
+priv const STAGE_PAD_X: f32 = 14.0
+priv const STAGE_PAD_Y: f32 = 12.0
 
 pub fn connections_view(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.col("connections", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+    let st = v.style(ui.Style { pad: ui.Insets.xy(STAGE_PAD_X, STAGE_PAD_Y) })
+    v.col("connections", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
         connection_card(s, t, mut v)
-        ip_strip(s, t, mut v)
-        if s.profiles_loaded && s.rows().len == 0u64 {
+        if s.notice_for(.Stage) is .Some(n) { notice_strip(mut v, "stage_notice", n, t, .DismissNotice) }
+        if s.rows().len() == 0u64 && !s.is_probing() {
             empty_state(s, t, mut v)
         } else {
-            library_toolbar(s, t, mut v)
             library(s, t, mut v)
         }
     }
@@ -27,153 +28,333 @@ pub fn connections_view(s: State, t: Theme, mut v: ui.View<Msg>) {
 pub fn card_title(s: State) -> str {
     if s.busy_phase() is .Some(p) { return p }
     if s.live_profile() is .Some(n) { return n }
-    if !s.running() && s.selected is .Some(n) { return n.clone() }
+    if !s.running() {
+        if s.selected is .Some(n) { return n.clone() }
+    }
     if s.running() { "Active profile" } else { "No active profile" }
 }
 
-/// The card's second line after the state name.
-pub fn card_detail(s: State) -> str {
-    if s.is_probing() { return "Asking the service" }
-    // A failed probe already explains itself in the notice strip above the card.
-    if s.status_error.is_some() { return "The service state is unknown" }
-    if s.visual() == .Broken { return s.issue() ?? "" }
-    if s.is_busy() { return "" }
-    if s.running() { return "sing-box active" }
-    match s.ready_target() {
-        .Some(_) => "Ready to connect"
-        .None => if s.rows().len == 0u64 { "Add a profile to start" } else { "No profile is ready yet" }
-    }
-}
-
-priv fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let visual = s.visual()
-    let tone = state_color(s, t)
-    let st = card_style(mut v, t, 14.0)
-    v.row("card", ui.Box { style: st, gap: 12.0, align: .Center }) { mut v =>
-        let rule = v.style(ui.Style { bg: .Some(if visual == .Disconnected { t.muted_fg().with_alpha(0.4) } else { tone }), corners: .Capsule })
-        v.rect("rule", ui.Box { style: rule, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 40.0 } })
-        let tile = v.style(ui.Style { radius: 8.0, bg: .Some(if visual == .Disconnected { t.muted() } else { t.tint(tone, 0.14) }), color: .Some(tone) })
-        v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
-            let symbol = match visual {
-                .Connected => "checkmark.circle"
-                .Broken => "exclamationmark.triangle"
-                .Transitioning => "arrow.triangle.2.circlepath"
-                .Disconnected => "power"
+/// The card.
+pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(14.0), clip_children: true })
+    v.col("connection", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let visual = s.visual()
+        let tone = if s.is_probing() { t.muted_fg() } else {
+            match visual {
+                .Transitioning => t.warning()
+                .Broken => t.danger()
+                .Connected => t.success_text()
+                .Disconnected => t.muted_fg()
             }
-            v.icon("icon", symbol, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 16.0 })
         }
-        v.col("who", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-            let tst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
-            v.text_box("title", clip(card_title(s), 80u64), .Fill, .Hug, tst)
-            v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                dot(mut v, "dot", tone, 6.0)
-                label(mut v, "label", s.status_label(), t, 12.0, 1u8, tone)
-                let detail = card_detail(s)
-                if !detail.is_empty() {
-                    let dst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-                    v.text_box("detail", "· ${clip(detail, 160u64)}", .Fill, .Hug, dst)
+        let dot_c = if s.is_probing() { tone } else if visual == .Connected { t.success() } else { tone }
+        let accent_c = if visual == .Connected { t.success() } else if visual == .Broken { t.danger() } else if visual == .Transitioning { t.warning() } else { t.muted_fg().with_alpha(0.4) }
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            let accent = v.style(ui.Style { bg: .Some(accent_c), corners: .Capsule })
+            v.rect("accent", ui.Box { style: accent, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 38.0 } })
+            // LEFT: state tile and identity.
+            v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 12.0, align: .Center }) { mut v =>
+                let tile_bg = if visual == .Connected { t.success().with_alpha(0.12) } else if visual == .Broken { t.danger().with_alpha(0.12) } else if visual == .Transitioning { t.warning().with_alpha(0.12) } else { t.muted().with_alpha(0.6) }
+                let tile = v.style(ui.Style { bg: .Some(tile_bg), radius: 8.0, color: .Some(tone) })
+                v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
+                    let symbol = if visual == .Connected { "checkmark.circle" } else if visual == .Broken { "exclamationmark.triangle" } else if visual == .Transitioning { "arrow.clockwise" } else { "power" }
+                    let ist = v.style(ui.Style { color: .Some(tone) })
+                    v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.icon("icon", symbol, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 17.0 })
+                    }
+                }
+                v.col("identity", ui.Box { w: .Fill, min_w: 60.0, gap: 2.0 }) { mut v =>
+                    let tst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
+                    v.text("title", clip(card_title(s), 42u64), tst)
+                    v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        dot(mut v, "dot", dot_c, 6.0)
+                        label(mut v, "label", s.status_label(), t, 12.0, 1u8, tone)
+                        if visual == .Connected {
+                            let ver = match s.update.current.clone() {
+                                .Some(ver) => "· sing-box $ver"
+                                .None => "· sing-box active"
+                            }
+                            label(mut v, "version", clip(ver, 40u64), t, 12.0, 0u8, t.muted_fg())
+                        }
+                        if !s.running() && visual == .Disconnected {
+                            label(mut v, "stopped", "· stopped", t, 12.0, 0u8, t.muted_fg())
+                        }
+                    }
+                }
+            }
+            // RIGHT: public IP and actions.
+            v.row("right", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                ip_pill(s, t, mut v)
+                if s.running() {
+                    icon_label_button(mut v, "disconnect", "power", "Disconnect", .Secondary, t, !s.is_busy(), 32.0, 12.0, 0.0, .Disconnect)
+                }
+                if visual == .Broken {
+                    icon_label_button(mut v, "view_logs", "doc.plaintext", "View logs", .Secondary, t, true, 32.0, 12.0, 0.0, .ViewLogs)
+                }
+                if s.running() {
+                    icon_button_sized(mut v, "options", "ellipsis", "Connection options", t, true, t.fg(), 32.0, .OpenMenu { menu: .ConnectionOptions })
                 }
             }
         }
-        facts(s, t, mut v)
-        if s.running() {
-            icon_button(mut v, "restart_service", "arrow.clockwise", "Restart service", t, !s.is_busy(), t.muted_fg(), .RestartService)
+        node_groups(s, t, mut v)
+        if s.menu == .ConnectionOptions {
+            v.row("options_menu", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                menu_panel(mut v, "options_panel", t, 220.0) { mut v =>
+                    menu_item(mut v, "restart", "Restart service", "arrow.clockwise", false, false, !s.is_busy(), t, .RestartService)
+                }
+            }
         }
-        if visual == .Broken {
-            button(mut v, "view_logs", "View logs", .Secondary, t, true, .SelectTab { tab: .Logs })
+        if s.visual() == .Broken {
+            if s.issue() is .Some(reason) { connection_error(mut v, "service_error", reason, t) }
         }
-        connect_button(s, t, mut v)
+        if s.ip.error is .Some(reason) && !s.ip.loading {
+            connection_error(mut v, "ip_error", reason, t)
+        }
     }
 }
 
-/// Server, tunnel, and PID of the running service, in mono so addresses line up.
-priv fn facts(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let .Some(st) = s.status else { return }
-    if !st.running { return }
-    v.col("facts", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-        if st.server is .Some(server) { fact(mut v, "server", "Server", clip(server, 40u64), t) }
-        if st.tun is .Some(tun) { fact(mut v, "tun", "TUN", tun, t) }
-        if st.pid is .Some(pid) { fact(mut v, "pid", "PID", "$pid", t) }
+pub fn connection_error(mut v: ui.View<Msg>, key: str, reason: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 4.0 } })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        let est = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.danger()) })
+        v.text_box("reason", clip(reason, 400u64), .Fill, .Hug, est)
     }
 }
 
-priv fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str, t: Theme) {
-    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-        cell(mut v, "k", name, 44.0, t, 11.0, 1u8, t.muted_fg())
-        label(mut v, "v", value, t, 11.5, 3u8, t.fg())
+priv fn ip_pill(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let pill = v.style(ui.Style {
+        bg: .Some(t.muted().with_alpha(0.5))
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 6.0
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }
+    })
+    v.row("ip_pill", ui.Box { style: pill, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
+        let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
+        v.row("globe", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.icon("icon", "globe", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+        }
+        let text = if s.ip.loading { "Checking…" } else if s.ip.error.is_some() { "Lookup failed" } else {
+            match s.ip.info { .Some(i) => i.ip.clone(), .None => "Not checked" }
+        }
+        let mst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
+        v.text_box("address", clip(text, 40u64), .Hug, .Hug, mst)
+        if !s.ip.loading && s.ip.error.is_none() {
+            if s.ip.info is .Some(info) {
+                let ip = info.ip.clone()
+                icon_button_sized(mut v, "copy_ip", "square.on.square", "Copy public IP", t, true, t.fg(), 22.0, .Copy { text: ip })
+            }
+        }
+        icon_button_sized(mut v, "refresh_net", "arrow.clockwise", "Refresh connection and public IP", t, !s.ip.loading, t.fg(), 22.0, .Refresh)
     }
 }
 
-priv fn connect_button(s: State, t: Theme, mut v: ui.View<Msg>) {
-    if s.running() {
-        button(mut v, "toggle", "Disconnect", .Secondary, t, !s.is_busy(), .Disconnect)
-    } else {
-        let ok = !s.is_busy() && s.ready_target().is_some()
-        button(mut v, "toggle", "Connect", .Primary, t, ok, .ToggleService)
+/// The connection card's Clash group row, drawn only when the active config has groups.
+priv fn node_groups(s: State, t: Theme, mut v: ui.View<Msg>) {
+    if s.groups.groups.is_empty() { return }
+    let rule_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
+    v.col("groups_block", ui.Box { style: rule_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        hairline_alpha(mut v, "groups_rule", t, 0.6)
+        v.row("groups_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            label(mut v, "nodes_label", "Nodes", t, 12.0, 1u8, t.muted_fg())
+            v.row("groups", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0u64..s.groups.groups.len() {
+                    let g = s.groups.groups[i].clone()
+                    match g.kind {
+                        .Selector => selector_group(s, t, g, i, mut v)
+                        .UrlTest | .Other => urltest_group(t, g, i, mut v)
+                    }
+                }
+            }
+            if s.groups.error is .Some(reason) {
+                let est = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
+                v.text_box("group_error", clip(reason, 60u64), .Hug, .Hug, est)
+            }
+        }
+        if s.menu is .Node { group: open_tag } {
+            v.row("node_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .Start }) { mut v =>
+                render_node_menu(s, t, open_tag, mut v)
+            }
+        }
     }
 }
 
-priv fn library_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.row("tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        text_input(mut v, "search", "Search profiles", s.search, .Fixed { pt: 240.0 }, false, t) { move query => Msg.Search { query } }
-        v.space()
-        let remote = for r in s.rows() { if r.source_url.is_some() { break true } } else { false }
-        button(mut v, "sync", "Sync remote profiles", .Ghost, t, remote && !s.is_busy(), .SyncAll)
-        button(mut v, "add", "Add profile", .Secondary, t, true, .OpenAdd { mode: .New })
+priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>) {
+    let label_text = match g.selected.clone() {
+        .Some(selected) => "${g.tag} · $selected"
+        .None => g.tag.clone()
+    }
+    let fg = if s.running() { t.fg() } else { t.muted_fg() }
+    let st = v.style(ui.Style {
+        font: font(t, 12.0, 1u8)
+        bg: .Some(t.secondary())
+        hover_bg: .Some(t.secondary_hover())
+        pressed_bg: .Some(t.secondary_active())
+        color: .Some(fg)
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 6.0
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }
+    })
+    let tag = g.tag.clone()
+    v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.on_click(.OpenMenu { menu: .Node { group: tag.clone() } })
+        v.describe(0u8, label_text.clone())
+        let lst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(fg) })
+        v.text_box("label", clip(label_text, 36u64), .Fill, .Hug, lst)
+        let ist = v.style(ui.Style { color: .Some(fg) })
+        v.row("caret", ui.Box { style: ist, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.icon("icon", "chevron.down", ui.Size { w: 9.0, h: 9.0 }, ui.IconSpec { pt_size: 9.0 })
+        }
+    }
+}
+
+priv fn urltest_group(t: Theme, g: Group, i: u64, mut v: ui.View<Msg>) {
+    let label_text = match g.selected.clone() {
+        .Some(selected) => "${g.tag} · $selected"
+        .None => g.tag.clone()
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(t.muted().with_alpha(0.35))
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 6.0
+        color: .Some(t.muted_fg())
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center }) { mut v =>
+        let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
+        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.icon("icon", "gauge", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+        }
+        let lst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
+        v.text_box("label", clip(label_text, 24u64), .Hug, .Hug, lst)
+    }
+}
+
+priv fn render_node_menu(s: State, t: Theme, tag: str, mut v: ui.View<Msg>) {
+    let members: Vec<str> = []
+    let selected: Option<str> = .None
+    for i in 0u64..s.groups.groups.len() {
+        let g = s.groups.groups[i].clone()
+        if g.tag == tag {
+            members = g.members.clone()
+            selected = g.selected.clone()
+            break
+        }
+    }
+    let panel_h: f32 = if members.len() > 10u64 { 320.0 } else { 0.0 }
+    menu_panel(mut v, "node_panel", t, 140.0) { mut v =>
+        if members.is_empty() {
+            label(mut v, "empty", "No members", t, 12.0, 0u8, t.muted_fg())
+            return
+        }
+        let body_box = ui.Box { w: .Fill, h: if panel_h > 0.0 { .Fixed { pt: panel_h } } else { .Hug } }
+        v.scroll("node_members", body_box) { mut v =>
+            for i in 0u64..members.len() {
+                let member = members[i].clone()
+                let checked = match selected.clone() { .Some(x) => x == member, .None => false }
+                let enabled = s.running() && !s.is_busy()
+                menu_item(mut v, member.clone(), member.clone(), "", checked, false, enabled, t, .SelectMember { group: tag.clone(), member: member.clone() })
+            }
+        }
+    }
+}
+
+priv fn empty_state(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style {
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.border())
+        radius: 10.0
+        pad: ui.Insets.all(32.0)
+    })
+    v.col("empty", ui.Box { style: card, w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        let circ = v.style(ui.Style { bg: .Some(t.muted()), border_w: 1.0, border: .Some(t.border()), corners: .Circle, color: .Some(t.muted_fg()) })
+        v.row("disc", ui.Box { style: circ, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v =>
+            let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
+            v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.icon("icon", "arrow.triangle.branch", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { pt_size: 22.0 })
+            }
+        }
+        label(mut v, "title", "No profiles yet", t, 18.0, 1u8, t.fg())
+        let sub = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
+        v.text_box("subtitle", "Create a profile, paste a subscription URL, or paste a share link to start routing.", .Fixed { pt: 560.0 }, .Hug, sub)
+        let actions_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } })
+        v.row("actions", ui.Box { style: actions_pad, w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let busy = s.is_busy()
+            icon_label_button(mut v, "first_new", "doc.badge.plus", "Add profile", .Primary, t, !busy, 32.0, 12.0, 0.0, .OpenAdd { mode: .New })
+            icon_label_button(mut v, "first_url", "link", "Import from URL", .Secondary, t, !busy, 32.0, 12.0, 0.0, .OpenAdd { mode: .Url })
+            icon_label_button(mut v, "first_link", "arrow.up.right.square", "Import from share link", .Secondary, t, !busy, 32.0, 12.0, 0.0, .OpenAdd { mode: .Link })
+        }
     }
 }
 
 priv fn library(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, clip_children: true })
-    v.col("library", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
-        table_header(t, mut v)
-        hairline(mut v, "head_rule", t)
-        if !s.profiles_loaded {
-            if s.list_error is .Some(e) {
-                table_message(t, mut v, "Could not list profiles", e, true)
-            } else {
-                table_message(t, mut v, "Looking for profiles…", "", false)
+    v.col("library_wrap", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        library_header(s, t, mut v)
+        if s.menu == .Add {
+            v.row("add_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                menu_panel(mut v, "add_panel", t, 220.0) { mut v =>
+                    menu_item(mut v, "add_new", "New profile…", "doc.badge.plus", false, false, true, t, .OpenAdd { mode: .New })
+                    menu_item(mut v, "add_url", "Import from URL…", "link", false, false, true, t, .OpenAdd { mode: .Url })
+                    menu_item(mut v, "add_link", "Import from share link…", "arrow.up.right.square", false, false, true, t, .OpenAdd { mode: .Link })
+                }
             }
-            return
         }
-        let rows = s.visible_rows()
-        if rows.is_empty() {
-            table_message(t, mut v, "No matching profiles", "Nothing matches “${clip(s.search, 40u64)}”.", false)
-            return
+        let table = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, clip_children: true })
+        v.col("library", ui.Box { style: table, w: .Fill, h: .Fill }) { mut v =>
+            table_header(t, mut v)
+            let rows = s.visible_rows()
+            if rows.is_empty() {
+                let msg = if s.rows().len() == 0u64 { "Looking for profiles…" } else { "No matching profiles" }
+                let st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+                v.col("none", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+                    label(mut v, "none_label", msg, t, 13.0, 0u8, t.muted_fg())
+                }
+            }
+            v.scroll("profile_library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0u64..rows.len() {
+                    profile_row(s, t, rows[i].clone(), i, mut v)
+                }
+            }
         }
-        v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            for i in 0u64..rows.len() { profile_row(s, t, rows[i], i, mut v) }
+    }
+}
+
+priv fn library_header(s: State, t: Theme, mut v: ui.View<Msg>) {
+    v.row("library_header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        search_input(mut v, "profile_search", "Search profiles", s.search, 260.0, 32.0, t) { move query => Msg.Search { query } }
+        v.row("add_actions", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let has_remote = for r in s.rows() { if r.source_url.is_some() { break true } } else { false }
+            let busy = s.is_busy()
+            if has_remote {
+                icon_label_button(mut v, "sync_all", "icloud.and.arrow.down", "Sync remote profiles", .Ghost, t, !busy, 32.0, 10.0, 0.0, .SyncAll)
+            }
+            icon_label_button(mut v, "add_profile", "plus.circle", "Add profile", .Primary, t, !busy, 32.0, 12.0, 0.0, .OpenMenu { menu: .Add })
         }
     }
 }
 
 priv fn table_header(t: Theme, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(t.muted().with_alpha(0.55)), pad: ui.Insets.xy(12.0, 0.0) })
-    v.row("head", ui.Box { style: st, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
-        v.spacer("chev", .Fixed { pt: COL_CHEVRON }, .Fixed { pt: 1.0 })
-        head_cell(mut v, "profile", "PROFILE", .Fill, t)
-        head_cell(mut v, "server", "SERVER", .Fixed { pt: COL_SERVER }, t)
-        head_cell(mut v, "latency", "LATENCY", .Fixed { pt: COL_LATENCY }, t)
-        head_cell(mut v, "speed", "SPEED", .Fixed { pt: COL_SPEED }, t)
-        head_cell(mut v, "status", "STATUS", .Fixed { pt: COL_STATUS }, t)
-        v.spacer("actions", .Fixed { pt: COL_ACTIONS }, .Fixed { pt: 1.0 })
-    }
-}
-
-priv fn head_cell(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, t: Theme) {
-    let st = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()) })
-    v.text_box(key, text, w, .Hug, st)
-}
-
-priv fn table_message(t: Theme, mut v: ui.View<Msg>, title: str, detail: str, retry: bool) {
-    v.col("message", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
-        label(mut v, "title", title, t, 13.5, 1u8, t.fg())
-        if !detail.is_empty() {
-            let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
-            v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 440.0 }, .Hug, st)
+    let st = v.style(ui.Style { bg: .Some(t.muted().with_alpha(0.4)), border_w: 1.0, border: .Some(t.border()), pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } })
+    v.row("columns", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 32.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.col("profile_head", ui.Box { style: pad, w: .Fill, min_w: 220.0, h: .Hug, align: .Start }) { mut v =>
+            let lst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.muted_fg()) })
+            v.text("label", "PROFILE", lst)
         }
-        if retry { button(mut v, "retry", "Try again", .Secondary, t, true, .Refresh) }
+        head_cell(mut v, "server_head", "SERVER / ENDPOINT", COL_SERVER, t)
+        head_cell(mut v, "latency_head", "LATENCY", COL_LATENCY, t)
+        head_cell(mut v, "speed_head", "DOWNLOAD", COL_SPEED, t)
+        head_cell(mut v, "status_head", "STATUS", COL_STATUS, t)
+        v.spacer("actions_head", .Fixed { pt: COL_ACTIONS }, .Fixed { pt: 1.0 })
     }
+}
+
+priv fn head_cell(mut v: ui.View<Msg>, key: str, text: str, w: f32, t: Theme) {
+    let st = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.muted_fg()) })
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
 }
 
 /// The row's state word and colour.
@@ -186,70 +367,74 @@ priv fn profile_row(s: State, t: Theme, r: ProfileRow, i: u64, mut v: ui.View<Ms
     let live = s.live_profile() is .Some(n) && n == r.name
     let selected = s.selected is .Some(n) && n == r.name
     let expanded = s.expanded is .Some(n) && n == r.name
-    let bg = if live { t.tint(t.success(), 0.07) } else if selected { t.tint(t.accent(), 0.6) } else { ui.Color.clear() }
+    let bg = if live { t.success().with_alpha(0.06) } else if selected { t.accent().with_alpha(0.55) } else { ui.Color.clear() }
     let st = v.style(ui.Style { bg: .Some(bg) })
-    v.col_ix(i, ui.Box { style: st, w: .Fill }) { mut v =>
-        let line = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
-        v.row("line", ui.Box { style: line, h: .Fixed { pt: ROW_H }, align: .Center }) { mut v =>
-            v.row("chev", ui.Box { w: .Fixed { pt: COL_CHEVRON }, align: .Center }) { mut v =>
-                icon_button(mut v, "toggle", if expanded { "chevron.down" } else { "chevron.right" }, "${r.name} details", t, true, t.muted_fg(), .ToggleDetails { name: r.name.clone() })
-            }
-            let (word, tone_ix) = row_status(s, r)
-            let tone = if tone_ix == 0u8 { t.success() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
-            v.row("name", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
-                let ist = v.style(ui.Style { color: .Some(if tone_ix == 2u8 { t.muted_fg() } else { tone }) })
-                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+    v.col_ix(i, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        let rowpad = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } })
+        v.row("line", ui.Box { style: rowpad, w: .Fill, min_h: ROW_H, gap: 10.0, align: .Center }) { mut v =>
+            // PROFILE: chevron, status glyph, name.
+            v.row("profile", ui.Box { w: .Fill, min_w: 220.0, gap: 8.0, align: .Center }) { mut v =>
+                icon_button_sized(mut v, "expand", if expanded { "chevron.down" } else { "chevron.right" }, "${r.name} details", t, true, t.muted_fg(), 20.0, .ToggleDetails { name: r.name.clone() })
+                let (word, tone_ix) = row_status(s, r)
+                let color = if tone_ix == 0u8 { t.success_text() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
+                let ist = v.style(ui.Style { color: .Some(color) })
+                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
                     let symbol = if live { "arrow.triangle.branch" } else if r.ready { "point.3.connected.trianglepath.dotted" } else { "cable.connector" }
                     v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
                 }
-                let nst = v.style(ui.Style { font: font(t, 13.0, 1u8), color: .Some(t.fg()) })
-                v.text("label", clip(r.name, 26u64), nst)
-                if r.source_url.is_some() {
-                    let rst = v.style(ui.Style { color: .Some(t.muted_fg()) })
-                    v.row("remote", ui.Box { style: rst, w: .Fixed { pt: 14.0 }, align: .Center }) { mut v =>
-                        v.icon("icon", "icloud", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.0 })
-                    }
-                }
+                let nst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
+                v.text_box("name", clip(r.name, 34u64), .Fill, .Hug, nst)
             }
-            cell(mut v, "server", clip(r.server ?? "—", 24u64), COL_SERVER, t, 12.0, 3u8, t.muted_fg())
-            probe_cell(s, t, r, .Latency, COL_LATENCY, mut v)
-            probe_cell(s, t, r, .Speed, COL_SPEED, mut v)
+            // SERVER / ENDPOINT
+            let server = r.server ?? "—"
+            let sst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()) })
+            v.text_box("server", clip(server, 24u64), .Fixed { pt: COL_SERVER }, .Hug, sst)
+            // LATENCY / DOWNLOAD
+            probe_cell(s, t, r, .Latency, i, COL_LATENCY, mut v)
+            probe_cell(s, t, r, .Speed, i, COL_SPEED, mut v)
+            // STATUS
+            let (word, tone_ix) = row_status(s, r)
+            let color = if tone_ix == 0u8 { t.success_text() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
             v.row("status", ui.Box { w: .Fixed { pt: COL_STATUS }, gap: 6.0, align: .Center }) { mut v =>
-                dot(mut v, "dot", tone, 6.0)
-                label(mut v, "label", word, t, 12.0, 1u8, tone)
+                dot(mut v, "dot", color, 6.0)
+                label(mut v, "label", word, t, 12.0, 1u8, color)
             }
             row_actions(s, t, r, live, selected, mut v)
         }
-        if expanded { details(s, t, r, mut v) }
-        hairline(mut v, "rule", t)
+        if s.menu is .Profile { name: open_name } && open_name == r.name {
+            let menu_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: 6.0 } })
+            v.row("profile_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                v.row("profile_menu_pad", ui.Box { style: menu_pad, h: .Hug }) { mut v =>
+                    profile_menu(s, t, r, mut v)
+                }
+            }
+        }
+        if expanded { details(s, t, r, live, mut v) }
+        hairline_alpha(mut v, "row_rule", t, 0.6)
     }
 }
 
-/// The text a probe column shows, and whether it reads as a value, a failure, or neither.
-pub fn probe_text(s: State, r: ProfileRow, kind: ProbeKind) -> (str, u8) {
+/// The text, colour code, and failure flag of a probe column.
+pub fn probe_display(s: State, r: ProfileRow, kind: ProbeKind, t: Theme) -> (str, ui.Color, bool) {
     let enabled = match kind {
         .Latency => s.settings.latency_testing_enabled
         .Speed => s.settings.speed_testing_enabled
     }
-    if !enabled { return ("Off", 0u8) }
+    if !enabled { return ("Off", t.muted_fg().with_alpha(0.6), false) }
     match s.reading(r.name, kind) {
-        .Some(.Running { .. }) => ("Testing…", 0u8)
+        .Some(.Running { .. }) => ("Testing…", t.muted_fg(), false),
         .Some(.Value { revision, value }) => {
-            if revision != s.disk_revision { return ("—", 0u8) }
+            if revision != s.disk_revision { return ("—", t.muted_fg().with_alpha(0.6), false) }
             match kind {
-                .Latency => ("${format_ms(value)} ms", 1u8)
-                .Speed => ("${format_tenths(value)} Mbps", 1u8)
+                .Latency => (format_latency_ms(value), t.success_text(), false)
+                .Speed => ("${format_tenths(value)} Mbps", t.success_text(), false)
             }
         }
-        .Some(.Failed { revision, .. }) => if revision == s.disk_revision { ("Failed", 2u8) } else { ("—", 0u8) }
-        .None => ("—", 0u8)
+        .Some(.Failed { revision, .. }) => {
+            if revision == s.disk_revision { ("", t.danger(), true) } else { ("—", t.muted_fg().with_alpha(0.6), false) }
+        }
+        .None => ("—", t.muted_fg().with_alpha(0.6), false)
     }
-}
-
-/// Whole milliseconds, rounded.
-pub fn format_ms(ms: f64) -> str {
-    let n = (ms + 0.5).to_u64()
-    "$n"
 }
 
 /// One decimal place, rounded.
@@ -258,127 +443,171 @@ pub fn format_tenths(x: f64) -> str {
     "${tenths / 10u64}.${tenths % 10u64}"
 }
 
-priv fn probe_cell(s: State, t: Theme, r: ProfileRow, kind: ProbeKind, w: f32, mut v: ui.View<Msg>) {
-    let key = if kind == .Latency { "latency" } else { "speed" }
-    let (text, tone_ix) = probe_text(s, r, kind)
-    let running = s.reading(r.name, kind) is .Some(.Running { .. })
-    let enabled = text != "Off" && !running && !s.is_busy() && r.server.is_some()
-    let symbol = if kind == .Latency { "speedometer" } else { "arrow.down.circle" }
-    let name = if kind == .Latency { "Test latency for ${r.name}" } else { "Test download speed for ${r.name}" }
-    let color = if tone_ix == 1u8 { t.success() } else if tone_ix == 2u8 { t.danger() } else { t.muted_fg() }
-    v.row(key, ui.Box { w: .Fixed { pt: w }, gap: 3.0, align: .Center }) { mut v =>
-        icon_button(mut v, "test", symbol, name, t, enabled, t.muted_fg(), .Probe { name: r.name.clone(), kind })
-        label(mut v, "value", text, t, 11.5, 3u8, color)
+priv fn probe_cell(s: State, t: Theme, r: ProfileRow, kind: ProbeKind, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let enabled = match kind {
+        .Latency => s.settings.latency_testing_enabled
+        .Speed => s.settings.speed_testing_enabled
+    }
+    let reading = s.reading(r.name, kind)
+    let probing = reading is .Some(.Running { .. })
+    let testable = r.config_parsed && r.server.is_some()
+    let can_test = enabled && !probing && testable && !s.is_busy()
+    let (text, color, failed) = probe_display(s, r, kind, t)
+    let name = r.name.clone()
+    let (key, symbol, accessible): (str, str, str) = match kind {
+        .Latency => ("latency", "gauge", "Test latency for ${r.name}")
+        .Speed => ("speed", "icloud.and.arrow.down", "Test download speed for ${r.name}")
+    }
+    v.row("probe_${key}", ui.Box { w: .Fixed { pt: w }, gap: 4.0, align: .Center }) { mut v =>
+        icon_button_sized(mut v, key, symbol, accessible, t, can_test, t.fg(), 22.0, .Probe { name: name.clone(), kind })
+        if failed {
+            text_link(mut v, "failed", "Failed", t, true, t.danger(), .ShowDetails { name: name.clone() })
+        } else {
+            let st = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(color) })
+            v.text_box("reading", clip(text, 18u64), .Fill, .Hug, st)
+        }
     }
 }
 
 priv fn row_actions(s: State, t: Theme, r: ProfileRow, live: bool, selected: bool, mut v: ui.View<Msg>) {
-    let busy = s.is_busy()
-    let mine = s.busy_target() is .Some(n) && n == r.name
     v.row("actions", ui.Box { w: .Fixed { pt: COL_ACTIONS }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
-        if mine {
-            label(mut v, "working", "Working…", t, 12.0, 1u8, t.warning())
-        } else if r.ready && !live {
-            let verb = if s.running() { "Switch" } else { "Connect" }
-            button(mut v, "connect", verb, if selected { .Primary } else { .Secondary }, t, !busy, .Connect { name: r.name.clone(), origin: .Stage })
-        }
-        if r.ready {
-            button(mut v, "edit", "Edit", .Ghost, t, !busy, .EditProfile { name: r.name.clone() })
-        } else {
-            button(mut v, "edit", "Finish setup", .Secondary, t, !busy, .EditProfile { name: r.name.clone() })
-        }
-    }
-}
-
-priv fn details(s: State, t: Theme, r: ProfileRow, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { pad: ui.Insets { left: 46.0, top: 2.0, right: 16.0, bottom: 12.0, specified: true } })
-    v.col("details", ui.Box { style: st, gap: 6.0 }) { mut v =>
-        if !r.missing.is_empty() { detail_row(mut v, "missing", "Required fields", std.text.join(r.missing, ", "), t, t.warning()) }
-        detail_row(mut v, "tun", "Tunnel", r.tun ?? "No TUN inbound", t, t.fg())
-        if r.source_url is .Some(u) { detail_row(mut v, "source", "Source URL", clip(u, 120u64), t, t.fg()) }
-        if s.reading(r.name, .Latency) is .Some(.Failed { message, revision }) && revision == s.disk_revision {
-            detail_row(mut v, "latency_err", "Latency test", message, t, t.danger())
-        }
-        if s.reading(r.name, .Speed) is .Some(.Failed { message, revision }) && revision == s.disk_revision {
-            detail_row(mut v, "speed_err", "Speed test", message, t, t.danger())
-        }
-        v.row("ops", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            if r.source_url.is_some() { button(mut v, "sync", "Sync from source", .Secondary, t, !s.is_busy(), .SyncOne { name: r.name.clone() }) }
-            let config_path = "${s.layout.profiles_dir}/${r.name}.json"
-            button(mut v, "copy_path", "Copy config path", .Ghost, t, true, .Copy { text: config_path })
-            button(mut v, "delete", "Delete profile…", .Danger, t, !s.is_busy(), .AskDelete { name: r.name.clone() })
-        }
-    }
-}
-
-priv fn detail_row(mut v: ui.View<Msg>, key: str, name: str, value: str, t: Theme, color: ui.Color) {
-    v.row(key, ui.Box { gap: 10.0 }) { mut v =>
-        cell(mut v, "k", name, 110.0, t, 12.0, 0u8, t.muted_fg())
-        let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(color) })
-        v.text_box("v", value, .Fill, .Hug, st)
-    }
-}
-
-priv fn empty_state(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let st = card_style(mut v, t, 28.0)
-    v.col("empty", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
-        label(mut v, "title", "No profiles yet", t, 16.0, 2u8, t.fg())
-        let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
-        v.text_box("desc", "Create a profile, paste a subscription URL, or paste a share link to start routing.", .Fixed { pt: 380.0 }, .Hug, dst)
-        v.row("actions", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            button(mut v, "new", "Add profile", .Primary, t, !s.is_busy(), .OpenAdd { mode: .New })
-            button(mut v, "url", "Import from URL", .Secondary, t, !s.is_busy(), .OpenAdd { mode: .Url })
-            button(mut v, "link", "Import from share link", .Secondary, t, !s.is_busy(), .OpenAdd { mode: .Link })
-        }
-    }
-}
-
-
-/// Public egress address, shown so the user can see which exit the tunnel presents. The lookup
-/// goes through the system proxy/VPN path like any other network request; it never touches the
-/// running service.
-priv fn ip_strip(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style {
-        radius: 10.0
-        bg: .Some(t.surface())
-        border_w: 1.0
-        border: .Some(t.border())
-        pad: ui.Insets.xy(14.0, 9.0)
-    })
-    v.row("ip_strip", ui.Box { style: st, w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-        caption(mut v, "label", "PUBLIC IP", t)
-        if s.ip.loading {
-            let lst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()) })
-            v.text_box("loading", "Looking up the egress address…", .Fill, .Hug, lst)
-        } else if s.ip.info is .Some(info) {
-            let ip_text = if info.ip.is_empty() { "Unknown" } else { info.ip.clone() }
-            let mst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.fg()) })
-            v.text_box("addr", ip_text, .Hug, .Hug, mst)
-            let location = singswitch.ip.Info.formatted_location(info)
-            let extra = if !location.is_empty() && !info.network.is_empty() {
-                "${clip(location, 60u64)} · ${clip(info.network, 60u64)}"
-            } else if !location.is_empty() {
-                clip(location, 120u64)
+        let busy = s.is_busy()
+        if r.ready && !live {
+            let kind = if selected { ButtonKind.Primary } else { ButtonKind.Secondary }
+            let label_text = if s.running() { "Switch" } else { "Connect" }
+            let row_busy = busy && s.busy_target() is .Some(target) && target == r.name
+            if row_busy {
+                let st = button_style(mut v, kind, t, false, 26.0, 8.0)
+                v.row("connect_loading", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                    v.describe(ui.DISABLED, label_text)
+                    let ist = v.style(ui.Style { color: .Some(kind.colors(t).1) })
+                    v.row("spinner", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.icon("icon", "arrow.clockwise", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.0 })
+                    }
+                    let lst = v.style(ui.Style { font: ui.Font.aligned(12.5, t.faces.medium, .Center), color: .Some(kind.colors(t).1) })
+                    v.text("label", label_text, lst)
+                }
             } else {
-                clip(info.network, 120u64)
+                button_sized(mut v, "connect", label_text, kind, t, !busy, 26.0, .Connect { name: r.name.clone(), origin: .Stage })
             }
-            if !extra.is_empty() {
-                let xst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-                v.text_box("place", extra, .Fill, .Hug, xst)
-            } else {
-                v.space()
-            }
-            if !info.ip.is_empty() {
-                button(mut v, "copy_ip", "Copy", .Ghost, t, true, .Copy { text: info.ip.clone() })
-            }
-        } else if s.ip.error is .Some(err) {
-            let est = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.danger()) })
-            v.text_box("error", clip(err, 200u64), .Fill, .Hug, est)
-        } else {
-            let nst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-            v.text_box("none", "Not looked up yet", .Fill, .Hug, nst)
         }
-        toggle(mut v, "auto_ip", "Refresh public IP automatically", s.settings.auto_refresh_ip, t, .SetAutoRefreshIp { on: !s.settings.auto_refresh_ip })
-        icon_button(mut v, "refresh_ip", "arrow.clockwise", "Look up public IP", t, !s.ip.loading, t.muted_fg(), .RefreshIp)
+        let edit_label = if r.ready { "Edit" } else { "Finish setup" }
+        let edit_kind = if r.ready { ButtonKind.Ghost } else { ButtonKind.Secondary }
+        button_sized(mut v, "edit", edit_label, edit_kind, t, !busy, 26.0, .EditProfile { name: r.name.clone() })
+        icon_button_sized(mut v, "profile_options", "ellipsis", "Profile options", t, true, t.fg(), 26.0, .OpenMenu { menu: .Profile { name: r.name.clone() } })
     }
+}
+
+priv fn profile_menu(s: State, t: Theme, r: ProfileRow, mut v: ui.View<Msg>) {
+    let busy = s.is_busy()
+    menu_panel(mut v, "profile_menu_panel", t, 220.0) { mut v =>
+        if r.source_url.is_some() {
+            menu_item(mut v, "sync_one", "Sync from source", "icloud.and.arrow.down", false, false, !busy, t, .SyncOne { name: r.name.clone() })
+        }
+        let path = std.path.join(s.layout.profiles_dir, "${r.name}.json")
+        menu_item(mut v, "copy_path", "Copy config path", "square.on.square", false, false, true, t, .Copy { text: path })
+        menu_separator(mut v, "sep", t)
+        menu_item(mut v, "delete_profile", "Delete profile…", "trash", false, false, !busy, t, .AskDelete { name: r.name.clone() })
+    }
+}
+
+priv fn details(s: State, t: Theme, r: ProfileRow, live: bool, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 6.0 } })
+    v.col("details", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        if !r.config_parsed {
+            detail_row(mut v, "configuration", "Configuration", "Could not read as JSON", t, "")
+        }
+        if !r.missing.is_empty() {
+            let labels: Vec<str> = []
+            for f in r.missing { labels.push(missing_label(f)) }
+            let joined = std.text.join(labels, ", ")
+            detail_row(mut v, "required", "Required fields", joined, t, "")
+        }
+        if r.config_parsed {
+            if r.outbound_type is .Some(protocol) {
+                detail_row(mut v, "protocol", "Protocol", protocol, t, "cable.connector")
+            }
+        }
+        let tunnel = if !r.config_parsed { "—" } else if !r.has_tun_inbound { "No TUN inbound" } else {
+            match r.tun.clone() { .Some(name) => if name.is_empty() { "OS default" } else { name }, .None => "OS default" }
+        }
+        detail_row(mut v, "tunnel", "Tunnel", tunnel, t, "arrow.triangle.branch")
+        let path = std.path.join(s.layout.profiles_dir, "${r.name}.json")
+        detail_row(mut v, "config_file", "Config file", path, t, "doc.text")
+        if r.source_url is .Some(url) {
+            detail_row(mut v, "source_url", "Source URL", url, t, "")
+        }
+        let latency_err = probe_error(s, r, .Latency)
+        if latency_err is .Some(msg) { probe_error_detail(mut v, "latency_detail", "Latency test", msg, t) }
+        let speed_err = probe_error(s, r, .Speed)
+        if speed_err is .Some(msg) { probe_error_detail(mut v, "speed_detail", "Speed test", msg, t) }
+        if live {
+            if s.connected_since_s is .Some(since) {
+                if s.clock.wall_s >= since {
+                    detail_row(mut v, "connected_for", "Connected for", format_duration(s.clock.wall_s - since), t, "")
+                }
+            }
+            if s.status is .Some(st) {
+                if st.pid is .Some(pid) {
+                    detail_row(mut v, "process_id", "Process ID", "$pid", t, "")
+                }
+                if st.restarts is .Some(count) && count > 0u64 {
+                    detail_row(mut v, "restarts", "Restarts", "$count", t, "")
+                }
+                if st.last_exit is .Some(code) {
+                    detail_row(mut v, "last_exit", "Last exit", code, t, "")
+                }
+            }
+        }
+    }
+}
+
+priv fn probe_error(s: State, r: ProfileRow, kind: ProbeKind) -> Option<str> {
+    let enabled = match kind {
+        .Latency => s.settings.latency_testing_enabled
+        .Speed => s.settings.speed_testing_enabled
+    }
+    if !enabled { return .None }
+    match s.reading(r.name, kind) {
+        .Some(.Failed { revision, message }) => if revision == s.disk_revision { .Some(message) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn probe_error_detail(mut v: ui.View<Msg>, key: str, name: str, reason: str, t: Theme) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        hairline(mut v, "rule", t)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+        v.col("body", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            label(mut v, "label", name, t, 12.0, 0u8, t.muted_fg())
+            connection_error(mut v, "reason", reason, t)
+        }
+    }
+}
+
+priv fn detail_row(mut v: ui.View<Msg>, key: str, name: str, value: str, t: Theme, symbol: str) {
+    v.col("${key}_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        hairline(mut v, "rule", t)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } })
+        v.row(key, ui.Box { style: pad, w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.row("label_col", ui.Box { w: .Fixed { pt: 100.0 }, gap: 6.0, align: .Center }) { mut v =>
+                if !symbol.is_empty() {
+                    let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
+                    v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.icon("icon", symbol, ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+                    }
+                }
+                let lst = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.muted_fg()) })
+                v.text_box("label", name, .Hug, .Hug, lst)
+            }
+            let vst = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.fg()) })
+            v.text_box("value", clip(value, 96u64), .Fill, .Hug, vst)
+        }
+    }
+}
+
+pub fn format_duration(secs: u64) -> str {
+    let h = secs / 3600u64
+    let m = (secs % 3600u64) / 60u64
+    if h > 0u64 { "${h}h ${m}m" } else { "${m}m" }
 }

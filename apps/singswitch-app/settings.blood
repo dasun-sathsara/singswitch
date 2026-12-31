@@ -18,11 +18,12 @@ pub fn Palette.label(p: Palette) -> str {
     }
 }
 
-/// Wider than the Rust app's 960 pt: the sidebar takes 184 pt the top tabs did not.
-pub const DEFAULT_WINDOW_WIDTH: f32 = 1000.0
-pub const DEFAULT_WINDOW_HEIGHT: f32 = 640.0
-pub const MIN_WINDOW_WIDTH: f32 = 980.0
-pub const MIN_WINDOW_HEIGHT: f32 = 540.0
+/// Matches the Rust app's window geometry.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 960.0
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 620.0
+pub const MIN_WINDOW_WIDTH: f32 = 940.0
+pub const MIN_WINDOW_HEIGHT: f32 = 440.0
+pub const WINDOW_SIZE_EPSILON: f32 = 2.0
 /// Shortest interval that still counts as "on": every sync re-downloads each remote profile and
 /// a changed active profile restarts the daemon, so a shorter one keeps dropping the tunnel.
 pub const MIN_AUTO_SYNC_MINUTES: u32 = 5u32
@@ -50,8 +51,6 @@ pub struct Settings {
     /// Unix seconds of the last successful automatic sync. Persisted so a relaunch cannot
     /// re-run a sync that just happened.
     pub last_auto_sync_at: Option<u64> = .None
-    /// Failure notifications while the window is hidden.
-    pub notifications: bool = true
 }
 
 /// The settings file under `home`.
@@ -74,7 +73,6 @@ pub fn parse_settings(text: str) -> Settings {
     d.latency_testing_enabled = singswitch.json.bool_field(v, "latency_testing_enabled") ?? d.latency_testing_enabled
     d.speed_testing_enabled = singswitch.json.bool_field(v, "speed_testing_enabled") ?? d.speed_testing_enabled
     d.update_checks_enabled = singswitch.json.bool_field(v, "update_checks_enabled") ?? d.update_checks_enabled
-    d.notifications = singswitch.json.bool_field(v, "notifications") ?? d.notifications
     if singswitch.json.str_field(v, "latency_probe_url") is .Some(u) { d.latency_probe_url = u }
     if singswitch.json.str_field(v, "speed_test_url") is .Some(u) { d.speed_test_url = u }
     if singswitch.json.u64_field(v, "speed_test_bytes") is .Some(n) { d.speed_test_bytes = n }
@@ -153,7 +151,6 @@ pub fn encode_settings(s: Settings) -> str {
         .None => std.json.Value.Null
     }
     let _ = singswitch.json.set(mut v, "last_auto_sync_at", move stamp)
-    let _ = singswitch.json.set(mut v, "notifications", singswitch.json.bool_value(s.notifications))
     singswitch.json.pretty(v)
 }
 

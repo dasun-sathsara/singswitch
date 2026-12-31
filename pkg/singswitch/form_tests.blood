@@ -38,7 +38,7 @@ test "--set rejects bad keys and values before writing" {
     assert set_err(doc, ["mtu=99999999999"]) == "mtu must be a number, got \"99999999999\""
     assert set_err(doc, ["tls=maybe"]) == "tls must be true or false, got \"maybe\""
     assert set_err(doc, ["server"]) == "--set expects key=value, got \"server\""
-    assert set_err("{", ["server=x"]).starts_with("the config is not valid JSON")
+    assert set_err("{", ["server=x"]).starts_with("invalid JSON: ")
     // No pairs: the document is returned untouched, even when it is not JSON.
     assert apply_set("home", "not json", [])? == "not json"
 }

@@ -62,7 +62,8 @@ pub struct Applied {
 
 /// Parses `raw` and reads the model out of it.
 pub fn Model.from_json_str(raw: str) -> Model fails { singswitch.Error } {
-    Model.from_value(singswitch.json.parse(raw)?)
+    let root = std.json.Value.parse(raw) catch { e => fail singswitch.Error.validation("invalid JSON: ${e.format_in(std.bytes.of_str(raw))}") }
+    Model.from_value(root)
 }
 
 /// Reads guided values out of a parsed document. Never fails: anything absent keeps its default
@@ -251,9 +252,10 @@ priv fn parse_bool(key: str, value: str) -> bool fails { singswitch.Error } {
 /// A `--set` that silently writes nothing still saves the file, which reads as success to a
 /// script, so callers surface `skipped`.
 pub fn Model.apply_to_json_str(m: Model, raw: str) -> Applied fails { singswitch.Error } {
-    let root = singswitch.json.parse(raw)?
+    let root = std.json.Value.parse(raw) catch { e => fail singswitch.Error.validation("invalid JSON: ${e.format_in(std.bytes.of_str(raw))}") }
     let skipped = m.apply_to_value(mut root)
-    Applied { text: singswitch.json.pretty(root), skipped }
+    let text = std.json.format_pretty(root.encode()) catch { e => fail singswitch.Error.general("could not serialize JSON: ${e}") }
+    Applied { text: "${text}\n", skipped }
 }
 
 /// Writes the model into `root` in place and returns the sections that could not be applied.

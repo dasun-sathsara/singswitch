@@ -108,6 +108,10 @@ pub struct StatusView {
     /// Fields the active profile still needs.
     pub missing: Vec<singswitch.readiness.Field> = []
     pub broken: Option<str> = .None
+    /// Launchd restart count from the service probe, when the platform reports one.
+    pub restarts: Option<u64> = .None
+    /// Last non-zero exit code or signal, when launchd reports one.
+    pub last_exit: Option<str> = .None
 }
 
 /// One consistent reading of the daemon and the store.
@@ -211,7 +215,7 @@ pub fn Controller.snapshot(c: Controller) -> Snapshot needs { singswitch.service
     let profiles = singswitch.profile.list(c.layout.profiles_dir)?
     let broken: Option<str> = .None
     if active is .Some(name) { broken = singswitch.doctor.diagnose_active(c.layout, name, profiles.view_of()) }
-    let view = StatusView { state: health.state, profile: active.clone(), running, pid: health.pid, broken: broken.clone() }
+    let view = StatusView { state: health.state, profile: active.clone(), running, pid: health.pid, broken: broken.clone(), restarts: health.restarts, last_exit: health.last_exit.clone() }
     if active is .Some(name) {
         for p in profiles {
             if p.name == name {

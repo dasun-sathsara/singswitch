@@ -8,7 +8,7 @@
 namespace singswitch_app
 
 @derive(Copy, Eq, Show)
-pub enum Tab { Connections, Editor, Logs, Nodes, Settings }
+pub enum Tab { Profiles, Logs, Settings }
 
 /// Where a notice belongs. `Toolbar` spans every view; the others show on their own view.
 @derive(Copy, Eq, Show)
@@ -105,10 +105,13 @@ pub enum Job {
     Operation
     /// A desktop notification (best effort; its result is not shown).
     Notify
-    Ip
+    Ip { generation: u64 }
     Logs { stream: LogStream }
-    EditorSave { name: str, activate: bool, content: str }
-    EditorCheck { name: str }
+    EditorSave { name: str, activate: bool, content: str, allow_invalid: bool }
+    EditorCheck { name: str, revision: u64 }
+    EditorLatency { name: str, revision: u64 }
+    /// Startup tail of the service log, only for the Logs tab badge.
+    LogsPrefetch
 }
 
 @derive(Eq, Show)
@@ -126,12 +129,27 @@ pub enum Watch { Off, ExpectUp, Stopping }
 @derive(Copy, Eq, Show)
 pub enum AddMode { New, Url, Link }
 
+/// The open in-window dropdown. One at a time, closed by Escape or the next action.
+@derive(Eq, Show)
+pub enum Menu {
+    None
+    Add
+    ConnectionOptions
+    Profile { name: str }
+    Node { group: str }
+    LogLevel
+    SpeedBytes
+    AutoSync
+    EditorOverflow
+}
+
 @derive(Eq, Show)
 pub enum Dialog {
     None
-    /// The add-profile form; its fields live in `State.add`.
-    Add
-    ConfirmDelete { name: str, live: bool }
+    /// The add-profile dialog; its fields live in `State.add`.
+    Add { mode: AddMode }
+    ConfirmDelete { name: str, live: bool, origin: Origin }
+    ConfirmSaveDraft { name: str, content: str }
 }
 
 /// The add-profile form. `source` is the URL or share link, depending on `mode`.
@@ -219,12 +237,20 @@ pub enum EditorBool {
 @derive(Eq, Show)
 pub enum EditorValidation {
     None
+    Validating
     Valid
     Invalid { message: str }
 }
 
-/// The Editor view's buffer. `json_lines` is edited line by line because the UI's text field
-/// is single-line; the joined text is what `edit --from -` receives.
+/// The last latency probe of the open editor buffer, pinned to the revision it measured.
+@derive(Eq, Show)
+pub enum EditorLatency {
+    None
+    Measuring { revision: u64 }
+    Measured { revision: u64, value: Option<f64>, message: str }
+}
+
+/// The Editor panel's buffer.
 @derive(Eq, Show)
 pub struct EditorState {
     pub tab: EditorTab = .Guided
@@ -237,14 +263,40 @@ pub struct EditorState {
     pub model: singswitch.form.Model = singswitch.form.Model {}
     pub port_text: str = "443"
     pub mtu_text: str = "1350"
-    pub json_lines: Vec<str> = []
+    /// The whole JSON document, edited as one text plane.
+    pub json_text: str = ""
+    /// Caret byte offset in `json_text`.
+    pub json_cursor: u64 = 0u64
+    pub json_focused: bool = false
+    pub preedit: str = ""
+    /// The JSON parse failure, when the buffer is not valid JSON.
+    pub syntax_error: Option<str> = .None
+    /// Bumped on every content change so a stale probe reply cannot paint.
+    pub revision: u64 = 0u64
+    pub latency: EditorLatency = .None
     pub dirty: bool = false
     pub saving: bool = false
     pub checking: bool = false
     pub saving_activate: bool = false
+    /// The baseline model parsed from `disk`, for the dirty check on the Guided tab.
+    pub disk_model: Option<singswitch.form.Model> = .None
+    /// The list revision the editor last synced against, so an outside change is noticed.
+    pub seen_disk_revision: u64 = 0u64
+    /// Disk changed while the buffer is dirty: show the reload banner instead of clobbering.
+    pub external_change: bool = false
+    /// The exact text the last save submitted, so its own refresh is not called an outside edit.
+    pub last_submitted: Option<str> = .None
     pub validation: EditorValidation = .None
     pub missing: Vec<str> = []
+    pub advisory: Option<str> = .None
     pub error: Option<str> = .None
+}
+
+/// A draft stashed when leaving the editor with unsaved changes.
+@derive(Eq, Show)
+pub struct Draft {
+    pub name: str
+    pub content: str
 }
 
 /// The public-IP panel's state.
@@ -253,6 +305,10 @@ pub struct IpState {
     pub info: Option<singswitch.ip.Info> = .None
     pub loading: bool = false
     pub error: Option<str> = .None
+    /// Bumped whenever the egress changes, so a reply from an older one is dropped.
+    pub generation: u64 = 0u64
+    /// A refresh asked for while one ran; it starts when the current one ends.
+    pub pending: bool = false
 }
 
 /// Host work the main loop does after `update` (services `update` does not hold).
@@ -264,6 +320,8 @@ pub enum Effect {
     SetLoginItem { enabled: bool }
     /// Read the open profile into the editor. The name lives in `State.editor.loading_name`.
     LoadEditor
+    /// Re-read the open profile after a list refresh changed the disk revision.
+    SyncEditorDisk
     /// Write text to the system pasteboard.
     CopyText { text: str }
 }
@@ -334,16 +392,20 @@ pub struct State {
     pub clock: Clock = Clock {}
 
     pub window_open: bool = true
-    pub tab: Tab = .Connections
+    pub tab: Tab = .Profiles
     pub dialog: Dialog = .None
+    pub menu: Menu = .None
     pub add: AddForm = AddForm {}
+    /// Unsaved editor buffers, kept while their profile exists.
+    pub drafts: Vec<Draft> = []
     pub search: str = ""
     pub expanded: Option<str> = .None
-    /// The profile the Editor view is open on.
+    /// The profile the Editor panel is open on; `.None` shows the Connections stage.
     pub editing: Option<str> = .None
     pub latency_url_draft: str = ""
     pub speed_url_draft: str = ""
-    pub url_error: Option<str> = .None
+    pub latency_url_error: Option<str> = .None
+    pub speed_url_error: Option<str> = .None
 
     pub status: Option<Status> = .None
     pub status_error: Option<str> = .None
@@ -352,6 +414,8 @@ pub struct State {
     pub profiles_loaded: bool = false
     pub list_error: Option<str> = .None
     pub groups: Groups = Groups {}
+    /// Unix seconds when the service was first seen running, for "Connected for".
+    pub connected_since_s: Option<u64> = .None
     pub disk_revision: u64 = 0u64
     pub selected: Option<str> = .None
     pub pin: Option<Pin> = .None
@@ -369,6 +433,10 @@ pub struct State {
     pub refresh_again: bool = false
     /// The next list document bumps `disk_revision` even when unchanged (a write happened).
     pub bump_next_list: bool = false
+    /// A watched config path changed and the debounce timer is armed.
+    pub watch_pending: bool = false
+    /// Monotonic deadline for the debounced refresh.
+    pub watch_due_ns: u64 = 0u64
     /// `(active, running, revision)` the groups were last fetched for.
     pub groups_key: Option<str> = .None
 
@@ -389,6 +457,14 @@ pub fn State.new(move env: Env) -> State {
     let speed = env.settings.speed_test_url.clone()
     let window_width = env.settings.window_width
     let window_height = env.settings.window_height
+    let saved_w: f32 = if env.saved_window_width > 0.0 { env.saved_window_width } else { window_width }
+    let saved_h: f32 = if env.saved_window_height > 0.0 { env.saved_window_height } else { window_height }
+    // The login registration is a system fact, not a preference: the plist decides.
+    if env.login is .Enabled || env.login is .RequiresApproval {
+        env.settings.launch_at_login = true
+    } else if env.login is .NotRegistered {
+        env.settings.launch_at_login = false
+    }
     State {
         cli: env.cli
         layout: env.layout
@@ -401,8 +477,8 @@ pub fn State.new(move env: Env) -> State {
         window_open: env.window_open
         latency_url_draft: latency
         speed_url_draft: speed
-        saved_window_width: window_width
-        saved_window_height: window_height
+        saved_window_width: saved_w
+        saved_window_height: saved_h
     }
 }
 
@@ -412,7 +488,7 @@ pub fn State.theme(s: State) -> Theme { Theme.new(s.settings.theme, s.settings.p
 /// No status answer and no failure yet: the first frame must not claim "Disconnected".
 pub fn State.is_probing(s: State) -> bool { s.status.is_none() && s.status_error.is_none() }
 
-pub fn State.is_busy(s: State) -> bool { !(s.busy is .Idle) }
+pub fn State.is_busy(s: State) -> bool { !(s.busy is .Idle) || s.editor.saving }
 
 pub fn State.running(s: State) -> bool {
     if s.status is .Some(st) { st.running } else { false }
@@ -421,6 +497,14 @@ pub fn State.running(s: State) -> bool {
 /// The profile the service runs, only while it runs.
 pub fn State.live_profile(s: State) -> Option<str> {
     if s.status is .Some(st) && st.running { return st.profile.clone() }
+    .None
+}
+/// The profile the active config points at, running or not.
+pub fn State.active_name(s: State) -> Option<str> {
+    if s.status is .Some(st) && st.profile is .Some(n) { return .Some(n.clone()) }
+    for r in s.rows() {
+        if r.configured { return .Some(r.name.clone()) }
+    }
     .None
 }
 
@@ -447,7 +531,7 @@ pub fn State.ready_target(s: State) -> Option<str> {
 pub fn State.busy_target(s: State) -> Option<str> {
     match s.busy {
         .Working { op, .. } => op.target()
-        .Idle => .None
+        .Idle => if s.editor.saving { s.editor.profile.clone() } else { .None }
     }
 }
 
@@ -455,14 +539,17 @@ pub fn State.busy_target(s: State) -> Option<str> {
 pub fn State.busy_phase(s: State) -> Option<str> {
     match s.busy {
         .Working { phase, .. } => .Some(phase.clone())
-        .Idle => .None
+        .Idle => if s.editor.saving {
+            if s.editor.profile is .Some(name) {
+                .Some(if s.editor.saving_activate { "Saving and activating $name..." } else { "Saving $name..." })
+            } else { .Some("Saving...") }
+        } else { .None }
     }
 }
 
 /// The one service-health fact every surface derives from.
 pub fn State.visual(s: State) -> singswitch.mac.Visual {
-    if s.is_busy() || s.is_probing() { return .Transitioning }
-    if s.status_error.is_some() { return .Broken }
+    if s.is_busy() { return .Transitioning }
     if s.status is .Some(st) {
         if st.broken.is_some() || st.state == .Failed { return .Broken }
         if st.running { return .Connected }
@@ -472,7 +559,7 @@ pub fn State.visual(s: State) -> singswitch.mac.Visual {
 
 /// The tray spins while an operation or the first status probe runs. The animation is native
 /// (Core Animation), so this flag is all the app sends.
-pub fn State.spinning(s: State) -> bool { s.visual() == .Transitioning }
+pub fn State.spinning(s: State) -> bool { s.visual() == .Transitioning && !s.is_probing() }
 
 /// The short state name the card and the sidebar show.
 pub fn State.status_label(s: State) -> str {
@@ -487,10 +574,8 @@ pub fn State.status_label(s: State) -> str {
 
 /// The reason behind a Broken visual, if one is known.
 pub fn State.issue(s: State) -> Option<str> {
-    if s.status_error is .Some(e) { return .Some(e.clone()) }
     if s.status is .Some(st) {
         if st.broken is .Some(b) { return .Some(b.clone()) }
-        if st.state == .Failed { return .Some("sing-box failed. Open Logs for the service output.") }
     }
     .None
 }
@@ -506,6 +591,8 @@ pub fn State.tooltip(s: State) -> str {
         "SingSwitch · $p"
     } else if s.issue() is .Some(i) {
         "SingSwitch · $i"
+    } else if s.status is .Some(st) && st.state == .Failed {
+        "SingSwitch · Service failed · Open Logs"
     } else if !s.running() {
         match s.selected {
             .Some(n) => if row_ready(s, n) { "SingSwitch · Disconnected · $n selected" } else { "SingSwitch · $n needs setup" }
@@ -524,25 +611,25 @@ pub fn State.tooltip(s: State) -> str {
 pub fn State.origin_for_tab(s: State) -> Origin {
     if !s.window_open { return .Toolbar }
     match s.tab {
-        .Connections => .Stage
-        .Editor => .Editor
+        .Profiles => if s.editing is .Some(_) { .Editor } else { .Stage }
         .Logs => .Logs
-        .Nodes => .Stage
         .Settings => .Settings
     }
 }
 
-/// The notice to draw on `tab`, if any.
-pub fn State.notice_for_tab(s: State, tab: Tab) -> Option<Notice> {
+/// The notice to draw for `origin`, if any.
+pub fn State.notice_for(s: State, origin: Origin) -> Option<Notice> {
     let .Some(n) = s.notice else { return .None }
-    let shown = match n.origin {
-        .Toolbar => true
-        .Stage => tab == .Connections || tab == .Nodes
-        .Editor => tab == .Editor
-        .Logs => tab == .Logs
-        .Settings | .Update => tab == .Settings
+    if n.origin == origin { .Some(n.clone()) } else { .None }
+}
+
+/// Errors in the service log buffer, for the Logs tab badge.
+pub fn State.error_log_count(s: State) -> u64 {
+    let n: u64 = 0u64
+    for r in s.logs.service {
+        if r.level == .Error { n += 1u64 }
     }
-    if shown { .Some(n.clone()) } else { .None }
+    n
 }
 
 /// The latest reading of `kind` for `name`.

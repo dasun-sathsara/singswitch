@@ -30,6 +30,10 @@
 #define SSW_EVENT_MENU_CLOSED 3u
 #define SSW_EVENT_APPEARANCE 4u
 #define SSW_EVENT_REDUCE_MOTION 5u
+#define SSW_EVENT_APP_MENU 6u
+#define SSW_EVENT_FS 7u
+#define SSW_FS_CONFIG 1u
+#define SSW_FS_LOGS 2u
 
 #define SSW_MENU_FLAG_DISABLED 1u
 #define SSW_MENU_FLAG_CHECKED 2u
@@ -49,12 +53,21 @@ int32_t ssw_tray_set_visual(uint32_t visual, uint32_t spinning);
 int32_t ssw_tray_set_tooltip(const uint8_t *text, size_t len);
 int32_t ssw_tray_set_menu(const uint8_t *model, size_t len);
 int32_t ssw_tray_next_event(uint32_t *kind, uint32_t *tag);
+/* Injects an app-menu event into the tray FIFO (wakes the same self-pipe). */
+void ssw_tray_post_event(uint32_t kind, uint32_t tag);
 /* Events dropped because the FIFO was full, since the tray opened. */
 uint64_t ssw_tray_dropped_events(void);
 
 /* App lifecycle. */
 int32_t ssw_app_set_dock_visible(uint32_t visible);
 int32_t ssw_app_activate(void);
+int32_t ssw_app_menu_install(void);
+/* Starts/stops the FSEvents profile/config/log watcher; events arrive as SSW_EVENT_FS. */
+int32_t ssw_watch_start(const uint8_t *profiles, size_t profiles_len,
+                        const uint8_t *active, size_t active_len,
+                        const uint8_t *err, size_t err_len,
+                        const uint8_t *acc, size_t acc_len);
+void ssw_watch_stop(void);
 uint32_t ssw_app_reduce_motion(void);
 uint32_t ssw_app_dark_mode(void);
 int32_t ssw_login_item_status(void);

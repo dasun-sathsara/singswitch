@@ -36,7 +36,7 @@ pub fn font_dirs(override_dir: Option<str>, exe: Option<str>) -> Vec<str> {
     out
 }
 
-pub const GEIST_FILES: [str; 4] = ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-Bold.ttf", "GeistMono-Regular.ttf"]
+pub const GEIST_FILES: [str; 6] = ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-Bold.ttf", "GeistMono-Regular.ttf", "GeistMono-Medium.ttf", "GeistMono-Bold.ttf"]
 
 /// The first folder holding every Geist file, if any.
 pub fn find_font_dir(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
@@ -54,6 +54,8 @@ priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, exe: Option<str>) -> Face
     r.font(FACE_GEIST_MEDIUM, std.path.join(dir, GEIST_FILES[1]), 1u8)
     r.font(FACE_GEIST_BOLD, std.path.join(dir, GEIST_FILES[2]), 3u8)
     r.font(FACE_GEIST_MONO, std.path.join(dir, GEIST_FILES[3]), 0u8)
+    r.font(FACE_GEIST_MONO_MEDIUM, std.path.join(dir, GEIST_FILES[4]), 1u8)
+    r.font(FACE_GEIST_MONO_BOLD, std.path.join(dir, GEIST_FILES[5]), 3u8)
     Faces.geist()
 }
 
@@ -82,6 +84,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, tray_fd: i32) {
     if tray_fd >= 0i32 { sh.fd(tray_fd, .TrayWake) }
     if !s.live.is_empty() || !s.requests.is_empty() { sh.every("jobs", std.time.millis(30), .PumpJobs) }
     sh.every("tick", if s.window_open { std.time.seconds(5) } else { std.time.seconds(60) }, .Tick)
+    if s.watch_pending { sh.at("watch", s.watch_due_ns, .WatchFlush) }
 }
 
 priv fn stamp_clock(mut s: State) needs { std.sys.Clock } {
@@ -109,16 +112,8 @@ priv fn pump(mut s: State, mut kids: Vec<std.sys.IoChild>, mut meta: Vec<ChildMe
     changed
 }
 
-priv fn login_error(e: singswitch.mac.Error) -> str {
-    match e {
-        .Unbundled => "Open at login needs SingSwitch to run from its app bundle."
-        .Unsupported => "Open at login needs macOS 13 or later."
-        _ => "Could not change Open at login: $e"
-    }
-}
-
 /// Runs the host work `update` queued. Returns whether the state changed.
-priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, singswitch.mac.App } {
+priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, singswitch.mac.App } {
     if s.effects.is_empty() { return false }
     let save = false
     for e in move std.mem.take(mut s.effects) {
@@ -126,8 +121,15 @@ priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs 
             .Activate => singswitch.mac.App.activate() catch { x => report("activate", "$x") }
             .SaveSettings => save = true
             .SetLoginItem { enabled } => {
-                let error: Option<str> = try { singswitch.mac.App.set_login_item(enabled)?; Option<str>.None } catch { x => .Some(login_error(x)) }
-                update(mut s, .LoginSettled { login: singswitch.mac.App.login_item(), error })
+                let home = std.sys.Env.var("HOME") ?? ""
+                let exe = singswitch.mac.App.executable_path() catch { x => { report("executable path", "$x"); "" } }
+                let error: Option<str> = match set_launch_at_login(enabled, home, exe) {
+                    .Ok(_) => .None
+                    .Err(message) => .Some(message)
+                }
+                // Read back the registration: the plist is the fact that survives a relaunch.
+                let login = launch_login(home)
+                update(mut s, .LoginSettled { login, error })
             }
             .LoadEditor => {
                 if s.editor.loading_name is .Some(name) {
@@ -136,6 +138,16 @@ priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs 
                         .Ok(content) => update(mut s, .EditorLoaded { name: name.clone(), content: move content })
                         .Err(e) => update(mut s, .EditorLoadFailed { name: name.clone(), message: error_text(e) })
                     }
+                }
+            }
+            .SyncEditorDisk => {
+                if s.editor.profile is .Some(name) {
+                    let res: Result<str, singswitch.Error> = try singswitch.profile.read(s.layout.profiles_dir, name)
+                    let content: Option<str> = match move res {
+                        .Ok(c) => .Some(c)
+                        .Err(_) => .None
+                    }
+                    update(mut s, .EditorDiskChecked { name: name.clone(), content })
                 }
             }
             .CopyText { text } => {
@@ -189,6 +201,34 @@ priv fn drain_tray(mut s: State, shown: TrayShown) -> bool needs { singswitch.ma
         any = true
         match ev {
             .Clicked { tag } => if shown.menu.action(tag) is .Some(a) { update(mut s, a.msg()) }
+            .FsChanged { config, logs } => update(mut s, .FsChanged { config, logs })
+            .AppMenu { action } => {
+                if action == 0u32 { update(mut s, .OpenWindow) }
+                else if action == 1u32 {
+                    update(mut s, .SelectTab { tab: .Settings })
+                    update(mut s, .OpenWindow)
+                }
+                else if action == 2u32 { update(mut s, .Quit) }
+                else if action == 3u32 { update(mut s, .OpenAdd { mode: .New }) }
+                else if action == 4u32 { update(mut s, .OpenAdd { mode: .Url }) }
+                else if action == 5u32 {
+                    if s.selected is .Some(name) { update(mut s, .EditProfile { name: name.clone() }) }
+                }
+                else if action == 6u32 { update(mut s, .EditorSave { activate: false }) }
+                else if action == 7u32 { update(mut s, .EditorSave { activate: true }) }
+                else if action == 8u32 {
+                    if s.selected is .Some(name) { update(mut s, .AskDelete { name: name.clone() }) }
+                }
+                else if action == 9u32 { update(mut s, .WindowClosed) }
+                else if action == 10u32 { connect_target(mut s, .Toolbar) }
+                else if action == 11u32 { update(mut s, .Disconnect) }
+                else if action == 12u32 { update(mut s, .RestartService) }
+                else if action == 13u32 { update(mut s, .SyncAll) }
+                else if action == 14u32 { update(mut s, .RefreshIp) }
+                else if action == 15u32 { update(mut s, .SelectTab { tab: .Profiles }) }
+                else if action == 16u32 { update(mut s, .SelectTab { tab: .Logs }) }
+                else if action == 17u32 { update(mut s, .SelectTab { tab: .Settings }) }
+            }
             .AppearanceChanged { dark } => update(mut s, .Appearance { dark })
             .MenuOpened | .MenuClosed | .ReduceMotionChanged { .. } => {}
         }
@@ -215,8 +255,14 @@ priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
         has_tray
         // Without a tray a hidden window could never come back.
         window_open: !has_tray || !launched_in_background()
-        login: singswitch.mac.App.login_item()
+        login: launch_login(home)
     })
+    if !has_tray {
+        set_notice(mut s, .Stage, .Warning, "The tray icon is unavailable, so closing the window will quit SingSwitch.")
+    }
+    if !singswitch.mac.App.watch_paths(s.layout.profiles_dir, s.layout.active_config_path, s.layout.error_log_path, s.layout.access_log_path) {
+        set_notice(mut s, .Stage, .Warning, "Live profile updates are unavailable; changes appear on the next refresh.")
+    }
     start_up(mut s)
     let kids = Vec.new_linear<std.sys.IoChild>()
     let meta: Vec<ChildMeta> = []
@@ -237,10 +283,12 @@ priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
         }
         if s.quit { r.request_quit() }
         let more = r.next(mut s, { st, mut sh => shell(st, mut sh, tray_fd) }, draw_window, update_cmds)
+        let _ = singswitch.mac.App.install_menu()
         if !more { break }
     }
     release_jobs(move kids, move meta)
     r.close()
+    singswitch.mac.App.unwatch_paths()
     if has_tray { singswitch.mac.Tray.close() }
     0u8
 }

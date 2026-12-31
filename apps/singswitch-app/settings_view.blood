@@ -1,225 +1,301 @@
-/// The Settings view: appearance, startup and notifications, network tests, sing-box updates,
-/// and installation checks.
+/// The Settings view: Appearance, Behavior and network tests, sing-box updates, and system
+/// paths, in the Rust settings card grammar.
 namespace singswitch_app
 
 /// Automatic sync choices, in minutes (`0` is off).
 pub const SYNC_CHOICES: [u32; 5] = [0u32, 15u32, 60u32, 360u32, 1440u32]
-/// Speed-test sample sizes.
+/// Speed-test sample sizes: 1, 4, 16, and 64 MiB.
 pub const SPEED_CHOICES: [u64; 4] = [1_048_576u64, 4_194_304u64, 16_777_216u64, 67_108_864u64]
 
 pub fn settings_view(s: State, t: Theme, mut v: ui.View<Msg>) {
-    v.scroll("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("cards", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 8.0, specified: true } }) { mut v =>
-            appearance(s, t, mut v)
-            startup(s, t, mut v)
-            network_tests(s, t, mut v)
-            singbox_card(s, t, mut v)
-            system_card(s, t, mut v)
+    let outer = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+    v.col("settings_stage", ui.Box { style: outer, w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("settings_col", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    label(mut v, "title", "Settings", t, 16.0, 1u8, t.fg())
+                    let bar = v.style(ui.Style { bg: .Some(t.border()) })
+                    v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 } })
+                    label(mut v, "subtitle", "Preferences and daemon layout", t, 12.0, 0u8, t.muted_fg())
+                }
+                if s.notice_for(.Settings) is .Some(n) { notice_strip(mut v, "settings_notice", n, t, .DismissNotice) }
+                appearance_card(s, t, mut v)
+                behavior_card(s, t, mut v)
+                update_card(s, t, mut v)
+                paths_card(s, t, mut v)
+            }
         }
     }
 }
 
-priv fn section(t: Theme, mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    let st = card_style(mut v, t, 16.0)
-    v.col(key, ui.Box { style: st, gap: 10.0 }) { mut v =>
-        caption(mut v, "caption", title, t)
+priv fn card(mut v: ui.View<Msg>, key: str, t: Theme, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(12.0), clip_children: true })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: gap }) { mut v =>
         body(mut v)
     }
 }
 
-/// A title and description on the left, the control on the right.
-priv fn setting_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, description: str, control: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { gap: 16.0, align: .Center }) { mut v =>
-        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            label(mut v, "title", title, t, 13.0, 1u8, t.fg())
-            if !description.is_empty() {
-                let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-                v.text_box("description", description, .Fill, .Hug, st)
+priv fn appearance_card(s: State, t: Theme, mut v: ui.View<Msg>) {
+    card(mut v, "appearance", t, 8.0) { mut v =>
+        caption(mut v, "title", "APPEARANCE", t)
+        v.row("theme_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("theme_text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                label(mut v, "title", "Theme", t, 14.0, 1u8, t.fg())
+                label(mut v, "desc", "Light, dark, or follow system appearance.", t, 12.0, 0u8, t.muted_fg())
             }
-        }
-        control(mut v)
-    }
-}
-
-priv fn appearance(s: State, t: Theme, mut v: ui.View<Msg>) {
-    section(t, mut v, "appearance", "APPEARANCE") { mut v =>
-        setting_row(t, mut v, "theme", "Theme", "Light, dark, or follow the system appearance.") { mut v =>
             let choice = match s.settings.theme { .Light => 0u64, .Dark => 1u64, .System => 2u64 }
-            segmented(mut v, "pick", ["Light", "Dark", "System"], choice, 72.0, t) { i =>
+            segmented_icons(mut v, "theme_pick", ["Light", "Dark", "System"], ["sun.max", "moon", "display"], choice, t) { i =>
                 Msg.SetTheme { pref: if i == 0u64 { .Light } else if i == 1u64 { .Dark } else { .System } }
             }
         }
-        hairline(mut v, "r1", t)
-        setting_row(t, mut v, "palette", "Palette", "Choose the atmosphere; status colours keep their meaning.") { mut v =>
-            let choice = match s.settings.palette { .Aster => 0u64, .Slate => 1u64, .Ember => 2u64 }
-            segmented(mut v, "pick", ["Aster", "Slate", "Ember"], choice, 72.0, t) { i =>
-                Msg.SetPalette { palette: if i == 0u64 { .Aster } else if i == 1u64 { .Slate } else { .Ember } }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
+        v.col("palette_block", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            hairline_alpha(mut v, "rule", t, 0.5)
+            v.row("palette_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.col("palette_text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                    label(mut v, "title", "Palette", t, 14.0, 1u8, t.fg())
+                    label(mut v, "desc", "Choose the atmosphere while keeping status meanings intact.", t, 12.0, 0u8, t.muted_fg())
+                }
+                let choice = match s.settings.palette { .Aster => 0u64, .Slate => 1u64, .Ember => 2u64 }
+                segmented(mut v, "palette_pick", ["Aster", "Slate", "Ember"], choice, t) { i =>
+                    Msg.SetPalette { palette: if i == 0u64 { .Aster } else if i == 1u64 { .Slate } else { .Ember } }
+                }
             }
         }
     }
 }
 
-/// What the login switch says beside its description when the system has a say.
-pub fn login_note(login: singswitch.mac.LoginItem) -> str {
-    match login {
-        .RequiresApproval => " Waiting for approval in System Settings > General > Login Items."
-        .NotFound => " macOS cannot find this copy of SingSwitch; move it to Applications."
-        .Unsupported => " Available when SingSwitch runs from its app bundle."
-        .Enabled | .NotRegistered => ""
+/// One switch row; the text column and the switch are separate click targets for the same value.
+priv fn switch_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, description: str, checked: bool, border_top: bool, make: |bool| -> Msg) {
+    let left_msg = make(!checked)
+    let toggle_msg = make(!checked)
+    let content = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: if border_top { 10.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } })
+    v.col("${key}_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        if border_top { hairline_alpha(mut v, "rule", t, 0.5) }
+        v.row(key, ui.Box { style: content, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            let text_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(t.muted().with_alpha(0.45))
+                radius: 6.0
+                pad: ui.Insets { left: 0.0, top: 4.0, right: 6.0, bottom: 4.0 }
+            })
+            v.col("${key}_text", ui.Box { style: text_st, w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
+                v.on_click(left_msg)
+                label(mut v, "title", title, t, 14.0, 1u8, t.fg())
+                label(mut v, "desc", description, t, 12.0, 0u8, t.muted_fg())
+            }
+            toggle(mut v, "switch", title, checked, t, toggle_msg)
+        }
+    }
+}
+
+priv fn behavior_card(s: State, t: Theme, mut v: ui.View<Msg>) {
+    card(mut v, "behavior", t, 8.0) { mut v =>
+        caption(mut v, "title", "BEHAVIOR AND NETWORK TESTS", t)
+        switch_row(t, mut v, "launch_login", "Open at login", "Start SingSwitch in the menu bar or tray when you sign in.", s.settings.launch_at_login, false) { on => Msg.SetLaunchAtLogin { on } }
+        switch_row(t, mut v, "auto_ip", "Refresh the public IP after connect", "Look up the public IP at launch and after each switch.", s.settings.auto_refresh_ip, true) { on => Msg.SetAutoRefreshIp { on } }
+        switch_row(t, mut v, "update_checks", "Check for sing-box updates", "Check the official stable release feed every six hours.", s.settings.update_checks_enabled, true) { on => Msg.SetUpdateChecks { on } }
+        switch_row(t, mut v, "latency_tests", "Enable latency tests", "Allow profile rows to measure round-trip time through an outbound.", s.settings.latency_testing_enabled, true) { on => Msg.SetLatencyEnabled { on } }
+        endpoint_row(t, mut v, "latency_endpoint", "Latency endpoint", "A small 204/empty response used for round-trip timing.", s.latency_url_draft != s.settings.latency_probe_url, s.latency_url_draft.clone(), s.latency_url_error.clone(), { move text => Msg.LatencyUrl { text } }, .SaveLatencyUrl)
+        switch_row(t, mut v, "speed_tests", "Enable speed tests", "Allow profile rows to measure bounded download throughput.", s.settings.speed_testing_enabled, true) { on => Msg.SetSpeedEnabled { on } }
+        endpoint_row(t, mut v, "speed_endpoint", "Speed endpoint", "Use {bytes} to request the selected sample size.", s.speed_url_draft != s.settings.speed_test_url, s.speed_url_draft.clone(), s.speed_url_error.clone(), { move text => Msg.SpeedUrl { text } }, .SaveSpeedUrl)
+        speed_size_row(s, t, mut v)
+        auto_sync_row(s, t, mut v)
+    }
+}
+
+priv fn endpoint_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, description: str, dirty: bool, value: str, error: Option<str>, send: |move str| -> Msg, move save: Msg) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    v.col("${key}_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        label(mut v, "title", title, t, 14.0, 1u8, t.fg())
+        if error is .Some(_) {
+            label(mut v, "desc", "Enter a complete HTTP or HTTPS URL.", t, 12.0, 0u8, t.danger())
+        } else {
+            label(mut v, "desc", description, t, 12.0, 0u8, t.muted_fg())
+        }
+        v.row("input_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            text_input_h(mut v, "field", title, value, .Fill, false, 32.0, t, send)
+            if dirty {
+                button_sized(mut v, "save", "Save", .Secondary, t, true, 26.0, move save)
+            }
+        }
+    }
+}
+
+priv fn speed_label(bytes: u64) -> str {
+    if bytes == SPEED_CHOICES[0u64] { "1 MiB" }
+    else if bytes == SPEED_CHOICES[1u64] { "4 MiB" }
+    else if bytes == SPEED_CHOICES[2u64] { "16 MiB" }
+    else if bytes == SPEED_CHOICES[3u64] { "64 MiB" }
+    else { "Custom" }
+}
+
+priv fn speed_size_row(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    v.col("speed_size_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("speed_size", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("speed_size_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
+                label(mut v, "title", "Download sample size", t, 14.0, 1u8, t.fg())
+                label(mut v, "desc", "Larger samples are steadier but use more data.", t, 12.0, 0u8, t.muted_fg())
+            }
+            dropdown_button_sized(mut v, "size", speed_label(s.settings.speed_test_bytes), t, true, 26.0, 12.0, 90.0, .OpenMenu { menu: .SpeedBytes })
+        }
+        if s.menu == .SpeedBytes {
+            v.row("size_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                menu_panel(mut v, "size_panel", t, 150.0) { mut v =>
+                    menu_item(mut v, "size_1", "1 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[0u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[0u64] })
+                    menu_item(mut v, "size_4", "4 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[1u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[1u64] })
+                    menu_item(mut v, "size_16", "16 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[2u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[2u64] })
+                    menu_item(mut v, "size_64", "64 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[3u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[3u64] })
+                }
+            }
+        }
     }
 }
 
 priv fn sync_label(minutes: u32) -> str {
-    if minutes == 0u32 { "Off" } else if minutes == 15u32 { "15 min" } else if minutes == 60u32 { "Hourly" } else if minutes == 360u32 { "6 hours" } else if minutes == 1440u32 { "Daily" } else { "$minutes min" }
+    if minutes == 0u32 { "Off" }
+    else if minutes == 15u32 { "Every 15 minutes" }
+    else if minutes == 60u32 { "Every hour" }
+    else if minutes == 360u32 { "Every 6 hours" }
+    else if minutes == 1440u32 { "Daily" }
+    else { "Custom (${minutes} min)" }
 }
 
-priv fn startup(s: State, t: Theme, mut v: ui.View<Msg>) {
-    section(t, mut v, "startup", "STARTUP AND NOTIFICATIONS") { mut v =>
-        setting_row(t, mut v, "login", "Open at login", "Start SingSwitch in the menu bar when you sign in.${login_note(s.login)}") { mut v =>
-            toggle(mut v, "switch", "Open at login", s.settings.launch_at_login, t, .SetLaunchAtLogin { on: !s.settings.launch_at_login })
-        }
-        hairline(mut v, "r1", t)
-        setting_row(t, mut v, "notify", "Failure notifications", "Alert when the connection drops or a switch fails while the window is closed.") { mut v =>
-            toggle(mut v, "switch", "Failure notifications", s.settings.notifications, t, .SetNotifications { on: !s.settings.notifications })
-        }
-        hairline(mut v, "r2", t)
-        setting_row(t, mut v, "autosync", "Sync remote profiles", "Re-fetch subscriptions in the background. The service only restarts when a profile actually changes.") { mut v =>
-            let labels: Vec<str> = [sync_label(m) for m in SYNC_CHOICES]
-            let choice = for i in 0u64..SYNC_CHOICES.len() { if SYNC_CHOICES[i] == s.settings.auto_sync_interval_minutes { break i } } else { 99u64 }
-            segmented(mut v, "pick", labels.view_of(), choice, 58.0, t) { i => Msg.SetAutoSync { minutes: SYNC_CHOICES[i] } }
-        }
-    }
-}
-
-priv fn size_label(bytes: u64) -> str { "${bytes / 1_048_576u64} MB" }
-
-priv fn network_tests(s: State, t: Theme, mut v: ui.View<Msg>) {
-    section(t, mut v, "network", "NETWORK TESTS") { mut v =>
-        setting_row(t, mut v, "public_ip", "Refresh public IP", "Look up the egress address after connecting so the Connections view shows the current exit.") { mut v =>
-            toggle(mut v, "switch", "Refresh public IP", s.settings.auto_refresh_ip, t, .SetAutoRefreshIp { on: !s.settings.auto_refresh_ip })
-        }
-        hairline(mut v, "r_ip", t)
-        setting_row(t, mut v, "latency", "Latency tests", "Let profile rows measure round-trip time through their outbound. The running service is never touched.") { mut v =>
-            toggle(mut v, "switch", "Latency tests", s.settings.latency_testing_enabled, t, .SetLatencyEnabled { on: !s.settings.latency_testing_enabled })
-        }
-        url_row(t, mut v, UrlRow { key: "latency_url", title: "Latency endpoint", hint: "A small 204 or empty response used for timing.", value: s.latency_url_draft.clone() }) { move text => Msg.LatencyUrl { text } }
-        hairline(mut v, "r1", t)
-        setting_row(t, mut v, "speed", "Speed tests", "Let profile rows measure bounded download throughput.") { mut v =>
-            toggle(mut v, "switch", "Speed tests", s.settings.speed_testing_enabled, t, .SetSpeedEnabled { on: !s.settings.speed_testing_enabled })
-        }
-        url_row(t, mut v, UrlRow { key: "speed_url", title: "Speed endpoint", hint: "Use {bytes} for the sample size.", value: s.speed_url_draft.clone() }) { move text => Msg.SpeedUrl { text } }
-        setting_row(t, mut v, "bytes", "Download sample", "Larger samples are steadier but use more data.") { mut v =>
-            let labels: Vec<str> = [size_label(b) for b in SPEED_CHOICES]
-            let choice = for i in 0u64..SPEED_CHOICES.len() { if SPEED_CHOICES[i] == s.settings.speed_test_bytes { break i } } else { 99u64 }
-            segmented(mut v, "pick", labels.view_of(), choice, 58.0, t) { i => Msg.SetSpeedBytes { bytes: SPEED_CHOICES[i] } }
-        }
-        let dirty = s.latency_url_draft != s.settings.latency_probe_url || s.speed_url_draft != s.settings.speed_test_url
-        if dirty || s.url_error.is_some() {
-            v.row("save", ui.Box { gap: 10.0, align: .Center, justify: .End }) { mut v =>
-                if s.url_error is .Some(e) {
-                    let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.danger()) })
-                    v.text_box("error", e, .Fill, .Hug, st)
+priv fn auto_sync_row(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } })
+    v.col("auto_sync_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        hairline_alpha(mut v, "rule", t, 0.5)
+        let inner = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
+        v.col("auto_sync_inner", ui.Box { style: inner, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("auto_sync", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.col("auto_sync_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
+                    label(mut v, "title", "Sync remote profiles", t, 14.0, 1u8, t.fg())
+                    label(mut v, "desc", "Re-fetch subscriptions in the background. The service only restarts when a profile actually changes.", t, 12.0, 0u8, t.muted_fg())
                 }
-                button(mut v, "save", "Save endpoints", .Primary, t, dirty, .SaveUrls)
+                dropdown_button_sized(mut v, "sync", sync_label(s.settings.auto_sync_interval_minutes), t, true, 26.0, 16.0, 130.0, .OpenMenu { menu: .AutoSync })
+            }
+            if s.menu == .AutoSync {
+                v.row("sync_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                    menu_panel(mut v, "sync_panel", t, 220.0) { mut v =>
+                        menu_item(mut v, "sync_0", "Off", "", s.settings.auto_sync_interval_minutes == 0u32, false, true, t, .SetAutoSync { minutes: 0u32 })
+                        menu_item(mut v, "sync_15", "Every 15 minutes", "", s.settings.auto_sync_interval_minutes == 15u32, false, true, t, .SetAutoSync { minutes: 15u32 })
+                        menu_item(mut v, "sync_60", "Every hour", "", s.settings.auto_sync_interval_minutes == 60u32, false, true, t, .SetAutoSync { minutes: 60u32 })
+                        menu_item(mut v, "sync_360", "Every 6 hours", "", s.settings.auto_sync_interval_minutes == 360u32, false, true, t, .SetAutoSync { minutes: 360u32 })
+                        menu_item(mut v, "sync_1440", "Daily", "", s.settings.auto_sync_interval_minutes == 1440u32, false, true, t, .SetAutoSync { minutes: 1440u32 })
+                    }
+                }
             }
         }
     }
 }
 
-priv struct UrlRow { key: str, title: str, hint: str, value: str }
-
-priv fn url_row(t: Theme, mut v: ui.View<Msg>, row: UrlRow, send: |move str| -> Msg) {
-    v.row(row.key, ui.Box { gap: 16.0, align: .Center }) { mut v =>
-        v.col("text", ui.Box { w: .Fixed { pt: 200.0 }, gap: 2.0 }) { mut v =>
-            label(mut v, "title", row.title, t, 12.5, 0u8, t.fg())
-            label(mut v, "hint", row.hint, t, 11.5, 0u8, t.muted_fg())
-        }
-        text_input(mut v, "field", row.title, row.value, .Fill, true, t, send)
-    }
-}
-
-/// The update card's status line.
-pub fn update_line(s: State) -> str {
+priv fn update_card(s: State, t: Theme, mut v: ui.View<Msg>) {
     let u = s.update
-    let current = if u.current is .Some(c) { "Current version: $c" } else { "Version unknown" }
-    if s.busy is .Working { op: .InstallUpdate { version }, phase, .. } { return "Installing sing-box $version… $phase" }
-    if u.checking { return "$current · checking the official stable release feed…" }
-    if u.installed is .Some(v) { return "Updated to sing-box $v. The new binary is verified and active." }
-    if u.latest is .Some(l) { return "$current · version $l is available." }
-    if u.up_to_date { return "$current · up to date with the official stable release." }
-    if u.error is .Some(e) { return "$current · the last check failed: ${clip(e, 200u64)}" }
-    current
-}
-
-priv fn singbox_card(s: State, t: Theme, mut v: ui.View<Msg>) {
-    section(t, mut v, "singbox", "SING-BOX") { mut v =>
-        v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            let st = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.fg()) })
-            v.text_box("line", update_line(s), .Fill, .Hug, st)
-            let installing = s.busy is .Working { op: .InstallUpdate { .. }, .. }
-            button(mut v, "check", if s.update.checking { "Checking…" } else { "Check now" }, .Secondary, t, !s.update.checking && !installing, .CheckUpdate)
-            if s.update.latest is .Some(l) {
-                button(mut v, "install", if installing { "Installing…" } else { "Install $l" }, .Primary, t, !s.is_busy(), .InstallUpdate)
+    let installing_version: Option<str> = match s.busy {
+        .Working { op: .InstallUpdate { version }, .. } => Option<str>.Some(version.clone())
+        _ => .None
+    }
+    let installing = installing_version.is_some()
+    let checking = u.checking
+    let up_to_date = u.up_to_date
+    let can_install = true
+    let busy = s.is_busy()
+    let has_update = u.latest.is_some()
+    card(mut v, "updates", t, 8.0) { mut v =>
+        v.row("update_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            caption(mut v, "title", "SING-BOX UPDATES", t)
+            let badge: Option<(str, ui.Color, ui.Color)> = if installing {
+                .Some(("Installing…", t.accent(), t.accent_fg()))
+            } else if has_update {
+                .Some(("Update available", t.accent(), t.accent_fg()))
+            } else if u.installed is .Some(ver) {
+                .Some(("Updated to $ver", t.success().with_alpha(0.14), t.success_text()))
+            } else {
+                match u.current { .Some(ver) => .Some(("v$ver", t.muted(), t.muted_fg())), .None => .None }
+            }
+            if badge is .Some(b) {
+                let (label_text, bg, fg) = b
+                let pill = v.style(ui.Style {
+                    corners: .Capsule
+                    border_w: 1.0
+                    border: .Some(t.border())
+                    bg: .Some(bg)
+                    pad: ui.Insets.xy(7.0, 2.0)
+                })
+                v.row("badge", ui.Box { style: pill, w: .Hug, h: .Hug }) { mut v =>
+                    label(mut v, "text", label_text, t, 11.0, 1u8, fg)
+                }
             }
         }
-        hairline(mut v, "r1", t)
-        setting_row(t, mut v, "auto", "Check automatically", "Check the official stable release feed every six hours. Installing always asks first.") { mut v =>
-            toggle(mut v, "switch", "Check automatically", s.settings.update_checks_enabled, t, .SetUpdateChecks { on: !s.settings.update_checks_enabled })
-        }
-    }
-}
-
-priv fn system_card(s: State, t: Theme, mut v: ui.View<Msg>) {
-    section(t, mut v, "system", "INSTALLATION") { mut v =>
-        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            let summary = match s.doctor {
-                .Unknown => "Not checked yet."
-                .Running => "Checking the installation…"
-                .Done { report } => if report.ok { "Everything SingSwitch needs is in place." } else { "Some checks need attention." }
-                .Failed { .. } => "The checks could not run."
+        if s.notice_for(.Update) is .Some(n) { notice_strip(mut v, "update_notice", n, t, .DismissNotice) }
+        v.row("update_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            let headline: str = if installing_version is .Some(ver) { "Installing sing-box $ver…" }
+                else if checking { "Checking for sing-box updates…" }
+                else if u.latest is .Some(ver) { "sing-box $ver is available" }
+                else if u.installed is .Some(ver) { "Updated to sing-box $ver" }
+                else if u.current is .Some(ver) {
+                    if up_to_date { "sing-box $ver is up to date" } else { "Installed sing-box $ver" }
+                } else { "sing-box updates" }
+            let detail: str = if installing { "Downloading, verifying SHA-256 checksum, and replacing the managed binary." }
+                else if checking { "Checking official stable GitHub releases…" }
+                else if has_update {
+                    let cur = match u.current { .Some(ver) => "Current version: $ver · ", .None => "" }
+                    if can_install { "${cur}Downloads are SHA-256 verified before replacement." }
+                    else { "${cur}Downloads are verified; replace the managed binary manually on this platform." }
+                }
+                else if u.installed is .Some(_) { "The new binary is verified and active." }
+                else if up_to_date { "Verified against official stable GitHub releases." }
+                else { "Check for the latest stable release from GitHub." }
+            v.col("update_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
+                label(mut v, "headline", headline, t, 14.0, 1u8, t.fg())
+                label(mut v, "detail", detail, t, 12.0, 0u8, t.muted_fg())
             }
-            let st = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.fg()) })
-            v.text_box("summary", summary, .Fill, .Hug, st)
-            button(mut v, "run", "Run checks", .Secondary, t, !(s.doctor is .Running), .RunDoctor)
-        }
-        if s.doctor is .Failed { message } {
-            let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.danger()) })
-            v.text_box("failure", message, .Fill, .Hug, st)
-        }
-        if s.doctor is .Done { report } {
-            for i in 0u64..report.checks.len() { doctor_row(t, mut v, i, report.checks[i]) }
-        }
-        hairline(mut v, "paths_rule", t)
-        path_row(t, mut v, "profiles", "Profiles", s.layout.profiles_dir)
-        path_row(t, mut v, "active", "Active config", s.layout.active_config_path)
-        path_row(t, mut v, "error_log", "Error log", s.layout.error_log_path)
-        path_row(t, mut v, "cli", "Command-line tool", s.cli)
-    }
-}
-
-priv fn doctor_row(t: Theme, mut v: ui.View<Msg>, i: u64, c: DoctorCheck) {
-    v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
-        let tone = if c.ok { t.success() } else { t.danger() }
-        let ist = v.style(ui.Style { color: .Some(tone) })
-        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 16.0 }, align: .Center }) { mut v =>
-            v.icon("icon", if c.ok { "checkmark.circle" } else { "xmark.circle" }, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
-        }
-        cell(mut v, "name", c.name, 120.0, t, 12.5, 1u8, t.fg())
-        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            let st = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
-            v.text_box("detail", if c.detail.is_empty() { if c.ok { "OK" } else { "Failed" } } else { c.detail.clone() }, .Fill, .Hug, st)
-            if !c.ok && !c.hint.is_empty() {
-                let hst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
-                v.text_box("hint", c.hint, .Fill, .Hug, hst)
+            v.row("update_buttons", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let check_label = if checking { "Checking…" } else { "Check now" }
+                button_sized(mut v, "check_update", check_label, .Secondary, t, !busy && !checking && !installing, 26.0, .CheckUpdate)
+                if has_update || installing {
+                    let install_label = if installing { "Installing…" } else { "Install" }
+                    button_sized(mut v, "install_update", install_label, .Primary, t, !busy && !checking && can_install && !installing, 26.0, .InstallUpdate)
+                }
             }
         }
     }
 }
 
-priv fn path_row(t: Theme, mut v: ui.View<Msg>, key: str, name: str, value: str) {
-    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        cell(mut v, "k", name, 146.0, t, 12.0, 0u8, t.muted_fg())
-        let st = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
-        v.text_box("v", value, .Fill, .Hug, st)
+priv fn paths_card(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let layout = s.layout
+    let paths: Vec<(str, str)> = [
+        ("Platform", "darwin")
+        ("Profiles directory", layout.profiles_dir.clone())
+        ("Active configuration", layout.active_config_path.clone())
+        ("Error log", layout.error_log_path.clone())
+        ("Access log", layout.access_log_path.clone())
+        ("Service", layout.launchd_target.clone())
+        ("Control pipe", "—")
+    ]
+    card(mut v, "paths", t, 6.0) { mut v =>
+        v.row("paths_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
+            v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.icon("icon", "folder.badge.gearshape", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+            }
+            caption(mut v, "title", "SYSTEM PATHS", t)
+        }
+        for i in 0u64..paths.len() {
+            let (name, value) = paths[i].clone()
+            v.col("path_row_wrap_${i}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                hairline_alpha(mut v, "rule", t, 0.4)
+                let rowpad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } })
+                v.row("path_row_${i}", ui.Box { style: rowpad, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    let lst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
+                    v.text_box("label", name, .Fixed { pt: 160.0 }, .Hug, lst)
+                    let vst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
+                    v.text_box("value", clip(value, 84u64), .Fill, .Hug, vst)
+                    let copy_text = value.clone()
+                    icon_button_sized(mut v, "copy", "square.on.square", "Copy path", t, true, t.fg(), 24.0, .Copy { text: copy_text })
+                }
+            }
+        }
     }
 }

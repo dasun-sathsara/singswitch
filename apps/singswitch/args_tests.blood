@@ -11,8 +11,10 @@ priv fn parsed(line: [str]) -> Cli {
 test "global flags are accepted before and after the command" {
     let a = parsed(["--json", "list"])
     let b = parsed(["ls", "--json", "-q", "-v"])
-    assert a.json && a.cmd is .List
-    assert b.json && b.quiet && b.verbose && b.cmd is .List
+    assert a.json && a.cmd is .List { app_facts: false }
+    assert b.json && b.quiet && b.verbose && b.cmd is .List { app_facts: false }
+    assert parsed(["list", "--app-facts"]).cmd is .List { app_facts: true }
+    assert parsed(["status", "--app-facts"]).cmd is .Status { app_facts: true }
     assert parsed([]).cmd is .Root
 }
 
@@ -52,6 +54,7 @@ test "help and version are shown, not refused" {
             assert text.contains("Usage: singswitch [OPTIONS] [COMMAND]")
             assert text.contains("rm, remove, delete")
             assert !text.contains("print-sudoers")
+            assert !text.contains("app-facts")
         }
         _ => assert false
     }

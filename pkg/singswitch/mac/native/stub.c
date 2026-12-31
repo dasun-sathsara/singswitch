@@ -30,6 +30,17 @@ int32_t ssw_app_set_dock_visible(uint32_t visible) {
     return SSW_ERR_UNSUPPORTED;
 }
 int32_t ssw_app_activate(void) { return SSW_ERR_UNSUPPORTED; }
+int32_t ssw_app_menu_install(void) { return SSW_ERR_UNSUPPORTED; }
+int32_t ssw_watch_start(const uint8_t *profiles, size_t profiles_len,
+                        const uint8_t *active, size_t active_len,
+                        const uint8_t *err, size_t err_len,
+                        const uint8_t *acc, size_t acc_len) {
+    (void)profiles; (void)profiles_len; (void)active; (void)active_len;
+    (void)err; (void)err_len; (void)acc; (void)acc_len;
+    return SSW_ERR_UNSUPPORTED;
+}
+void ssw_watch_stop(void) {}
+void ssw_tray_post_event(uint32_t kind, uint32_t tag) { (void)kind; (void)tag; }
 uint32_t ssw_app_reduce_motion(void) { return 0; }
 uint32_t ssw_app_dark_mode(void) { return 0; }
 int32_t ssw_login_item_status(void) { return SSW_ERR_UNSUPPORTED; }

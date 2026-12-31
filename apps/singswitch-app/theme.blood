@@ -51,6 +51,8 @@ pub struct Faces {
     pub medium: u8 = ui.FACE_MEDIUM
     pub bold: u8 = ui.FACE_SEMIBOLD
     pub mono: u8 = ui.FACE_MONO
+    pub mono_medium: u8 = ui.FACE_MONO
+    pub mono_bold: u8 = ui.FACE_MONO
 }
 
 /// User font slots for the bundled Geist files.
@@ -58,10 +60,19 @@ pub const FACE_GEIST: u8 = 16u8
 pub const FACE_GEIST_MEDIUM: u8 = 17u8
 pub const FACE_GEIST_BOLD: u8 = 18u8
 pub const FACE_GEIST_MONO: u8 = 19u8
+pub const FACE_GEIST_MONO_MEDIUM: u8 = 20u8
+pub const FACE_GEIST_MONO_BOLD: u8 = 21u8
 
-/// Faces after the Geist files registered.
+/// Faces after the Geist files registered: three UI weights and three mono weights.
 pub fn Faces.geist() -> Faces {
-    Faces { regular: FACE_GEIST, medium: FACE_GEIST_MEDIUM, bold: FACE_GEIST_BOLD, mono: FACE_GEIST_MONO }
+    Faces {
+        regular: FACE_GEIST
+        medium: FACE_GEIST_MEDIUM
+        bold: FACE_GEIST_BOLD
+        mono: FACE_GEIST_MONO
+        mono_medium: FACE_GEIST_MONO_MEDIUM
+        mono_bold: FACE_GEIST_MONO_BOLD
+    }
 }
 
 /// The resolved theme a frame draws with.
@@ -127,6 +138,16 @@ pub fn Theme.selection(t: Theme) -> ui.Color { rgb(t.c.selection) }
 pub fn Theme.caret(t: Theme) -> ui.Color { rgb(t.c.caret) }
 pub fn Theme.switch_off(t: Theme) -> ui.Color { rgb(t.c.switch) }
 pub fn Theme.switch_thumb(t: Theme) -> ui.Color { rgb(t.c.switch_thumb) }
+/// The selected row tint, and the quiet pill fill that marks a selected control.
+pub fn Theme.selection_tint(t: Theme) -> ui.Color { rgb(t.c.selection) }
+pub fn Theme.subtle_pill_bg(t: Theme) -> ui.Color { rgb(t.c.secondary_hover) }
+/// Success at text grade, as the Rust `success_text` helper.
+pub fn Theme.success_text(t: Theme) -> ui.Color { rgb(t.c.success) }
+/// The title-bar chrome (Rust `theme.title_bar` / `theme.title_bar_border`).
+pub fn Theme.title_bar_bg(t: Theme) -> ui.Color { rgb(t.c.title_bar) }
+pub fn Theme.title_bar_border(t: Theme) -> ui.Color { rgb(t.c.title_bar_border) }
+pub fn Theme.secondary_fg(t: Theme) -> ui.Color { rgb(t.c.secondary_foreground) }
+pub fn Theme.popover_fg(t: Theme) -> ui.Color { rgb(t.c.popover_foreground) }
 /// A whisper tint of `c` over the card surface, for state-coloured fills.
 pub fn Theme.tint(t: Theme, c: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(t.surface(), c, alpha) }
 

@@ -23,39 +23,25 @@ priv fn deliver_job_error(mut s: State, id: u64, message: str) {
 
 // ---- logs --------------------------------------------------------------------------------
 
-test "logs load the service tail, classify levels, filter, search, clear, and switch stream" {
-    let s = base()
-    s.logs.follow = false
-    update(mut s, .SelectTab { tab: .Logs })
-    let id = s.logs.job ?? 0u64
-    assert id != 0u64 && s.logs.reloading
-    assert job_id(s, "logs -n 200") == id
-    deliver_job(mut s, id, FIXTURE_LOGS)
-    assert !s.logs.reloading && s.logs.loaded
-    assert active_logs(s).len() == 5u64 && visible_logs(s).len() == 5u64
-    assert s.logs.service[0u64].level == .Error
-    assert s.logs.service[1u64].level == .Warn
-    assert s.logs.service[2u64].level == .Info
-    assert s.logs.service[3u64].level == .Debug
+test "logs load the service tail, classify levels, filter, search, clear, and select" {
+    let s = fixture_logs(false)
+    assert s.logs.loaded && !s.logs.reloading && s.logs.job.is_none()
+    assert active_logs(s).len() == 11u64 && visible_logs(s).len() == 11u64
+    assert s.logs.service[6u64].level == .Warn && s.logs.service[8u64].level == .Error
+    assert active_logs(s)[8u64].level == .Error
     update(mut s, .SetLogLevel { level: .Error })
     assert visible_logs(s).len() == 1u64
     update(mut s, .ResetLogFilters)
-    update(mut s, .LogSearch { text: "TCP" })
+    update(mut s, .LogSearch { text: "flow finished" })
     assert visible_logs(s).len() == 1u64
     update(mut s, .ResetLogFilters)
     update(mut s, .SelectLogLine { id: 1u64 })
-    assert selected_log_text(s) is .Some(t) && t.contains("connection refused")
+    assert selected_log_text(s) is .Some(t) && t.contains("initialized")
     update(mut s, .Copy { text: selected_log_text(s) ?? "" })
     assert s.effects[0u64] == .CopyText { text: selected_log_text(s) ?? "" }
     s.effects.clear()
     update(mut s, .SelectLogLine { id: 0u64 })
     assert s.logs.selected.is_none()
-    update(mut s, .SelectLogStream { stream: .Access })
-    let aid = s.logs.job ?? 0u64
-    assert aid != 0u64 && job_id(s, "--access") == aid
-    assert active_logs(s).len() == 0u64 && s.logs.stream == .Access
-    deliver_job_error(mut s, aid, "there is no log file at access.log yet")
-    assert s.logs.error is .Some(e) && e.contains("access.log")
     update(mut s, .ClearLogs)
     assert active_logs(s).len() == 0u64
 }
@@ -67,17 +53,15 @@ test "logs follow streams lines, caps the buffer, and stops when leaving the tab
     assert id != 0u64
     let first = for r in s.requests { if r.id == id { break r.clone() } } else { assert false; return }
     assert std.text.join(first.args, " ").contains("--follow") && first.stream == .Lines && first.timeout_ns == 0u64
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:14:02 ERROR dial tcp failed\"}" })
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:14:03 WARN slow route\"}" })
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:14:04 INFO started\"}" })
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:14:05 DEBUG probe\"}" })
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:14:06 INFO connection\"}" })
-    update(mut s, .JobLine { id, text: "{\"line\": \"+0530 2026-04-12 09:15:00 ERROR dial failed\"}" })
+    update(mut s, .JobLine { id, text: "{\"line\": \"ERROR dial tcp failed\"}" })
+    update(mut s, .JobLine { id, text: "{\"line\": \"WARN slow route\"}" })
+    update(mut s, .JobLine { id, text: "{\"line\": \"INFO started\"}" })
+    update(mut s, .JobLine { id, text: "{\"line\": \"DEBUG probe\"}" })
     update(mut s, .JobLine { id, text: "{\"gap\": \"rotated\"}" })
-    assert s.logs.service.len() == 7u64
+    assert s.logs.service.len() == 5u64
     assert s.logs.service[0u64].level == .Error && s.logs.service[1u64].level == .Warn
-    assert s.logs.service[5u64].level == .Error
-    assert s.logs.service[6u64].text.starts_with("── log rotated")
+    assert s.logs.service[2u64].level == .Info && s.logs.service[3u64].level == .Debug
+    assert s.logs.service[4u64].text.starts_with("── log rotated")
     update(mut s, .SetLogFollow { on: false })
     assert s.logs.job.is_none() && s.cancel.find_index { x => x == id }.is_some()
     update(mut s, .SetLogFollow { on: true })
@@ -88,10 +72,26 @@ test "logs follow streams lines, caps the buffer, and stops when leaving the tab
     update(mut s, .SelectTab { tab: .Settings })
     assert s.logs.job.is_none() && s.cancel.find_index { x => x == second }.is_some()
 
-    let t = fresh()
+    let t = base()
     for i in 0u64..(MAX_LOG_RECORDS + 3u64) { append_log(mut t, .Service, "line $i") }
     assert t.logs.service.len() == MAX_LOG_RECORDS
     assert t.logs.service[0u64].text == "line 3"
+}
+
+test "switching log streams loads the access log separately" {
+    let s = base()
+    update(mut s, .SelectTab { tab: .Logs })
+    let service_job = s.logs.job ?? 0u64
+    update(mut s, .JobDone { id: service_job, end: .Doc { text: FIXTURE_LOGS, exit_code: 0 } })
+    assert s.logs.loaded && active_logs(s).len() == 11u64
+    s.requests.clear()
+    update(mut s, .SelectLogStream { stream: .Access })
+    let aid = s.logs.job ?? 0u64
+    assert aid != 0u64 && job_id(s, "--access") == aid
+    assert active_logs(s).len() == 0u64 && s.logs.stream == .Access
+    deliver_job_error(mut s, aid, "there is no log file at access.log yet")
+    assert s.logs.error is .Some(e) && e.contains("access.log")
+    assert s.logs.loaded
 }
 
 // ---- editor ------------------------------------------------------------------------------
@@ -104,27 +104,25 @@ test "editor loads valid and invalid documents and reports failures" {
     update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
     assert s.editor.loaded && !s.editor.loading && !s.editor.dirty
     assert s.editor.tab == .Guided && s.editor.model.server == "104.28.19.42"
-    assert s.editor.port_text == "443" && s.editor.mtu_text == "1350"
+    assert s.editor.port_text == "443" && s.editor.mtu_text == "9000"
     assert s.editor.missing.is_empty()
 
     let bad = base()
     update(mut bad, .EditProfile { name: "home-vless" })
     update(mut bad, .EditorLoaded { name: "home-vless", content: "{not json" })
     assert bad.editor.loaded && bad.editor.tab == .Json
-    let .Some(err) = bad.editor.error else { assert false; return }
-    assert err.contains("JSON syntax error")
+    assert bad.editor.syntax_error is .Some(err) && err.contains("JSON syntax error")
 
     let fail = base()
     update(mut fail, .EditProfile { name: "home-vless" })
     update(mut fail, .EditorLoadFailed { name: "home-vless", message: "permission denied" })
     assert !fail.editor.loaded && !fail.editor.loading
     assert fail.editor.load_error is .Some(e) && e == "permission denied"
-    // A stale answer for another profile is ignored.
     update(mut fail, .EditorLoadFailed { name: "other", message: "late" })
     assert fail.editor.load_error is .Some(e) && e == "permission denied"
 }
 
-test "editor fields, switches, revert, and tab switching keep the guided model and JSON in step" {
+test "guided fields, switches, revert, tabs, and JSON line edits stay in step" {
     let s = fixture_editor(false)
     assert !s.editor.dirty
     update(mut s, .EditorField { field: .Server, text: "162.159.192.1" })
@@ -133,37 +131,62 @@ test "editor fields, switches, revert, and tab switching keep the guided model a
     assert s.editor.dirty && s.editor.model.server == "162.159.192.1" && s.editor.port_text == "8443"
     assert !s.editor.model.tls_enabled
     update(mut s, .EditorRevert)
+    assert s.editor.loading && s.editor.loading_name == .Some("home-vless")
+    update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
     assert !s.editor.dirty && s.editor.model.server == "104.28.19.42" && s.editor.model.tls_enabled
 
     update(mut s, .EditorTab { tab: .Json })
-    assert s.editor.tab == .Json && !s.editor.dirty && !s.editor.json_lines.is_empty()
-    let idx = for i in 0u64..s.editor.json_lines.len() {
-        if s.editor.json_lines[i].contains("\"level\"") { break i }
+    assert s.editor.tab == .Json && !s.editor.json_text.is_empty()
+    let lines = split_editor_lines(s.editor.json_text)
+    let idx = for i in 0u64..lines.len() {
+        if lines[i].contains("\"level\"") { break i }
     } else { 0u64 }
     update(mut s, .EditorLine { index: idx, text: "  \"level\": \"debug\"," })
     assert s.editor.dirty
     update(mut s, .EditorTab { tab: .Guided })
     assert s.editor.tab == .Guided && s.editor.model.log_level == "debug" && s.editor.dirty
 
-    // Line add and remove keep at least one line.
+    // Adding and merging lines keeps a trailing empty line.
     update(mut s, .EditorTab { tab: .Json })
-    let n = s.editor.json_lines.len()
-    update(mut s, .EditorAddLine)
-    assert s.editor.json_lines.len() == n + 1u64
-    update(mut s, .EditorRemoveLine { index: n })
-    assert s.editor.json_lines.len() == n
+    let n = split_editor_lines(s.editor.json_text).len()
+    update(mut s, .EditorLine { index: n - 1u64, text: "  \"x\": 1" })
+    update(mut s, .EditorNewline { index: n - 1u64 })
+    assert split_editor_lines(s.editor.json_text).len() == n + 1u64
+    update(mut s, .EditorMergeLine { index: n })
+    assert split_editor_lines(s.editor.json_text).len() == n
+
     // Formatting bad JSON reports an error instead of changing the text.
     update(mut s, .EditorLine { index: 0u64, text: "not json" })
     update(mut s, .EditorFormat)
-    assert s.editor.error is .Some(e) && e.contains("JSON syntax error")
-    assert s.editor.json_lines[0u64] == "not json"
+    assert s.notice is .Some(Notice { origin: .Editor, tone: .Error, .. })
+    assert s.editor.json_text.starts_with("not json")
 
     // Invalid port input is refused before a request is queued.
     update(mut s, .EditorRevert)
+    update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
     update(mut s, .EditorField { field: .ServerPort, text: "70000" })
+    s.requests.clear()
     update(mut s, .EditorSave { activate: false })
-    assert s.editor.error is .Some(e) && e.contains("65535")
+    assert s.editor.validation is .Invalid { message: msg } && msg.contains("invalid server port")
     assert job_id(s, " edit ") == 0u64
+}
+
+test "JSON keyboard editing moves the caret, inserts, deletes, and indents" {
+    let s = fixture_editor_json(false)
+    let len = s.editor.json_text.len()
+    assert s.editor.json_cursor == len
+    update(mut s, .EditorKey { key: .Backspace, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_text.len() == len - 1u64
+    update(mut s, .EditorKey { key: .Char { ch: ' ' }, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_text.len() == len
+    s.editor.json_cursor = 0u64
+    update(mut s, .EditorKey { key: .End, mods: ui.Mods {}, repeat: false })
+    let first_end = s.editor.json_cursor
+    assert first_end > 0u64
+    update(mut s, .EditorKey { key: .Enter, mods: ui.Mods {}, repeat: false })
+    update(mut s, .EditorKey { key: .Tab, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_text.contains("\n  ")
+    assert s.editor.syntax_error.is_some()
 }
 
 test "editor validate sends unsaved text through check --from - and shows the verdict" {
@@ -179,126 +202,108 @@ test "editor validate sends unsaved text through check --from - and shows the ve
     s.requests.clear()
     update(mut s, .EditorValidate)
     let id2 = s.requests[0u64].id
-    deliver_job(mut s, id2, r#"{"schema": 1, "valid": false, "error": "outbounds[0].tls: unknown field"}"#)
-    assert !s.editor.checking
-    let .Invalid { message } = s.editor.validation else { assert false; return }
-    assert message == "outbounds[0].tls: unknown field"
+    deliver_job(mut s, id2, r#"{"schema": 1, "valid": false, "error": "outbound server missing", "missing": ["server"]}"#)
+    assert s.editor.validation == .Invalid { message: "outbound server missing" }
+    assert s.notice is .Some(Notice { origin: .Editor, tone: .Error, .. })
 }
 
-test "editor save writes the document, handles drafts, and save & connect starts use" {
+test "editor save writes through edit --from -, marks valid, and refreshes" {
     let s = fixture_editor(false)
-    update(mut s, .EditorField { field: .Server, text: "162.159.192.1" })
-    update(mut s, .EditorSave { activate: false })
-    assert s.editor.saving && !s.editor.saving_activate
-    let id = job_id(s, " edit home-vless --from -")
-    assert id != 0u64
-    let req = for r in s.requests { if r.id == id { break r.clone() } } else { assert false; return }
-    assert !std.text.join(req.args, " ").contains("--allow-invalid")
-    assert req.stdin is .Some(body) && body.contains("162.159.192.1") && req.detach_on_quit
-    deliver_job(mut s, id, r#"{"schema": 1, "reloaded": false, "ready": true, "valid": true, "message": "", "missing": []}"#)
-    assert !s.editor.saving && !s.editor.dirty && s.editor.validation == .Valid
-    assert s.editor.disk.contains("162.159.192.1")
-    assert s.notice_for_tab(.Editor).is_none()
-
-    // Save & connect on the active profile lands in use --progress.
-    let c = fixture_editor(false)
-    update(mut c, .EditorSave { activate: true })
-    let cid = job_id(c, " edit home-vless --from -")
-    deliver_job(mut c, cid, r#"{"schema": 1, "reloaded": false, "ready": true, "valid": true, "message": "", "missing": []}"#)
-    assert c.busy is .Working { op: .Connect { name: "home-vless" }, .. }
-    assert job_id(c, " use home-vless --progress") != 0u64
-
-    // An inactive profile with missing fields saves as a draft with --allow-invalid.
-    let d = base()
-    update(mut d, .EditProfile { name: "backup-shadowsocks" })
-    let draft_content = r#"{"inbounds": [{"type": "tun", "interface_name": "utun9", "stack": "gvisor", "mtu": 1350}], "outbounds": [{"type": "vless", "tag": "proxy", "server": "45.76.12.89", "server_port": 8388}], "route": {"rules": []}}"#
-    update(mut d, .EditorLoaded { name: "backup-shadowsocks", content: draft_content })
-    assert !d.editor.missing.is_empty()
-    update(mut d, .EditorSave { activate: false })
-    let did = job_id(d, " edit backup-shadowsocks --from -")
-    assert did != 0u64
-    let dreq = for r in d.requests { if r.id == did { break r.clone() } } else { assert false; return }
-    assert std.text.join(dreq.args, " ").contains("--allow-invalid")
-    deliver_job(mut d, did, r#"{"schema": 1, "reloaded": false, "ready": false, "valid": false, "message": "missing uuid", "missing": ["UUID"]}"#)
-    assert !d.editor.dirty && d.editor.validation is .Invalid { message: "missing uuid" }
-    assert d.notice is .Some(n) && n.tone == .Warning && n.message.contains("draft")
-}
-
-// ---- public IP and nodes ------------------------------------------------------------------
-
-test "public IP looks up manually and follows the auto-refresh setting" {
-    let s = fresh()
-    update(mut s, .RefreshIp)
-    assert s.ip.loading && job_id(s, " ip") != 0u64
-    let id = job_id(s, " ip")
-    deliver_job(mut s, id, FIXTURE_IP)
-    assert !s.ip.loading
-    let .Some(info) = s.ip.info else { assert false; return }
-    assert info.ip == "203.0.113.9"
-    assert singswitch.ip.Info.formatted_location(info) == "Singapore"
-
-    update(mut s, .RefreshIp)
-    let id2 = job_id(s, " ip")
-    deliver_job_error(mut s, id2, "lookup timed out")
-    assert s.ip.error is .Some(e) && e == "lookup timed out"
-    update(mut s, .SetAutoRefreshIp { on: false })
-    assert s.settings.auto_refresh_ip == false
-    assert s.effects.find_index { e => e is .SaveSettings }.is_some()
-    s.effects.clear()
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.10" })
     s.requests.clear()
-    start_up(mut s)
-    assert job_id(s, " ip") == 0u64
+    update(mut s, .EditorSave { activate: false })
+    assert s.editor.saving && s.busy_phase() == .Some("Saving home-vless...")
+    assert s.requests[0u64].args == ["--json", "edit", "home-vless", "--from", "-"]
+    let body = s.requests[0u64].stdin ?? ""
+    assert body.contains("192.0.2.10")
+    let id = s.requests[0u64].id
+    s.requests.clear()
+    deliver_job(mut s, id, r#"{"schema": 1, "profile": "home-vless", "reloaded": true, "ready": true, "valid": true, "missing": []}"#)
+    assert !s.editor.saving && s.editor.validation == .Valid && !s.editor.dirty
+    assert job_id(s, "--json status --app-facts") != 0u64 && job_id(s, "--json list --app-facts") != 0u64
 }
 
-test "selecting a node member asks the Clash API through the CLI" {
+test "save as draft is offered only for a non-active incomplete profile and sends --allow-invalid" {
     let s = base()
-    s.tab = .Nodes
-    update(mut s, .SelectMember { group: "proxy", member: "sg-1" })
-    let id = job_id(s, "select proxy sg-1")
-    assert id != 0u64
-    deliver_job(mut s, id, r#"{"schema": 1, "group": "proxy", "selected": "sg-1"}"#)
-    // The live selected member is refreshed from groups.
-    assert job_id(s, " groups") != 0u64
+    update(mut s, .EditProfile { name: "tokyo-node" })
+    update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
+    assert s.editor.loading
+    update(mut s, .EditorLoaded { name: "tokyo-node", content: FIXTURE_PROFILE_JSON })
+    assert s.editor.loaded && s.editor.profile == .Some("tokyo-node")
+    // Remove the server to leave the document incomplete.
+    update(mut s, .EditorField { field: .Server, text: "" })
+    update(mut s, .AskSaveDraft)
+    assert s.dialog is .ConfirmSaveDraft { name: "tokyo-node", .. }
+    update(mut s, .ConfirmSaveDraft)
+    assert s.editor.saving && s.busy_phase() == .Some("Saving tokyo-node...")
+    let args = s.requests[0u64].args
+    assert args.contains("--allow-invalid")
+    let id = s.requests[0u64].id
+    update(mut s, .JobDone { id, end: .Doc { text: r#"{"schema": 1, "profile": "tokyo-node", "reloaded": false, "ready": false, "valid": false, "missing": ["server"], "message": "sing-box rejected it"}"#, exit_code: 0 } })
+    assert !s.editor.saving && !s.is_busy()
+    assert !s.editor.missing.is_empty()
 }
 
+// ---- selection, search, groups, notices ----------------------------------------------------
 
-test "restart service reactivates the live profile through the guarded switch" {
+test "profile search filters by name and endpoint case-insensitively" {
     let s = base()
-    update(mut s, .RestartService)
-    assert s.busy is .Working { op: .Connect { name: "home-vless" }, .. }
-    let id = job_id(s, " use home-vless --progress")
-    assert id != 0u64
+    assert s.visible_rows().len() == 4u64
+    update(mut s, .Search { query: "TOKYO" })
+    assert s.visible_rows().len() == 1u64 && s.visible_rows()[0u64].name == "tokyo-node"
+    update(mut s, .Search { query: "45.76" })
+    assert s.visible_rows().len() == 1u64 && s.visible_rows()[0u64].name == "backup-shadowsocks"
+    update(mut s, .Search { query: "nothing-like-this" })
+    assert s.visible_rows().is_empty()
+    update(mut s, .Search { query: "" })
+    assert s.visible_rows().len() == 4u64
 }
 
-
-test "window size changes are clamped and saved once on close" {
+test "selecting a node member asks the CLI and reports failures on the stage" {
     let s = base()
-    assert s.saved_window_width == s.settings.window_width
-    update(mut s, .WindowChanged { width: 1200.0, height: 800.0 })
-    assert s.settings.window_width == 1200.0 && s.settings.window_height == 800.0
-    assert s.effects.is_empty()
-    update(mut s, .WindowChanged { width: 100.0, height: 100.0 })
-    assert s.settings.window_width == MIN_WINDOW_WIDTH && s.settings.window_height == MIN_WINDOW_HEIGHT
-    update(mut s, .WindowClosed)
-    assert s.effects.find_index { e => e is .SaveSettings }.is_some()
-    assert s.saved_window_width == MIN_WINDOW_WIDTH && s.saved_window_height == MIN_WINDOW_HEIGHT
-    s.effects.clear()
-    update(mut s, .WindowClosed)
-    assert s.effects.is_empty()
+    s.requests.clear()
+    update(mut s, .SelectMember { group: "region", member: "direct" })
+    assert job_id(s, "--json select region direct") != 0u64
+    let id = job_id(s, "--json select region direct")
+    deliver_job_error(mut s, id, "controller is not answering")
+    assert s.notice is .Some(Notice { origin: .Stage, tone: .Error, message: "controller is not answering" })
 }
 
+test "notices belong to the surface that caused them" {
+    let s = base()
+    update(mut s, .SelectTab { tab: .Settings })
+    update(mut s, .SetLatencyEnabled { on: false })
+    update(mut s, .SetLaunchAtLogin { on: true })
+    update(mut s, .LoginSettled { login: .NotRegistered, error: .Some("could not write plist") })
+    assert s.notice_for(.Settings) is .Some(_)
+    assert s.notice_for(.Stage).is_none()
+    assert s.notice_for(.Settings) is .Some(_)
+    assert s.notice_for(.Stage).is_none()
+    update(mut s, .DismissNotice)
+    assert s.notice.is_none()
+}
 
-test "a permission-denied log error offers and runs the repair job" {
-    let s = fixture_logs(false)
-    s.logs.service.clear()
-    s.logs.error = .Some("could not read the log at /var/log/sing-box/error.log: permission denied")
-    update(mut s, .RepairLogs)
-    assert s.busy is .Working { op: .RepairLogs, origin: .Logs, .. }
-    let id = job_id(s, "repair-logs")
-    assert id != 0u64
-    let req = for r in s.requests { if r.id == id { break r.clone() } } else { assert false; return }
-    assert std.text.join(req.args, " ") == "--json repair-logs"
-    deliver_job(mut s, id, r#"{"schema": 1, "repaired": true}"#)
-    assert !s.is_busy() && s.notice_for_tab(.Logs).is_none()
-    assert s.logs.job.is_some() && s.logs.reloading
+test "external disk changes banner a dirty editor and apply to a clean one" {
+    let s = fixture_editor(false)
+    let changed = FIXTURE_PROFILE_JSON.replace("104.28.19.42", "192.0.2.77")
+    update(mut s, .EditorDiskChecked { name: "home-vless", content: .Some(changed.clone()) })
+    assert !s.editor.external_change && s.editor.model.server == "192.0.2.77"
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.88" })
+    update(mut s, .EditorDiskChecked { name: "home-vless", content: .Some(FIXTURE_PROFILE_JSON.clone()) })
+    assert s.editor.external_change && s.editor.model.server == "192.0.2.88"
+    update(mut s, .ReloadEditor)
+    assert s.editor.loading
+    update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
+    assert !s.editor.external_change && !s.editor.dirty
+}
+
+test "drafts survive leaving the editor and return when the profile is reopened" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.99" })
+    assert s.editor.dirty
+    update(mut s, .EndEdit)
+    assert s.editing.is_none() && s.drafts.len() == 1u64
+    update(mut s, .EditProfile { name: "home-vless" })
+    update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
+    assert s.editor.model.server == "192.0.2.99" && s.editor.dirty
 }

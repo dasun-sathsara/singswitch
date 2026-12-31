@@ -14,7 +14,7 @@ Package {
         macos: Link {
             c_sources: ["native/tray_mac.m", "native/app_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Foundation", "QuartzCore", "ServiceManagement"]
+            frameworks: ["AppKit", "CoreServices", "Foundation", "QuartzCore", "ServiceManagement"]
         }
         linux: Link {
             c_sources: ["native/stub.c"]

@@ -1,12 +1,13 @@
 /// `make snap`: renders the main views headlessly with fixture state to PNG files, so UI
 /// changes are checked by looking at them. `blood run singswitch_app.snap.main -- DIR`
 /// (run from the repository root, where `assets/fonts` holds Geist).
+///
+/// The scene set matches the Rust preview's `--preview` names: empty, connections, profiles,
+/// notice, editor-guided, editor-json, logs, settings, nodes.
 namespace singswitch_app.snap
 
-priv const W: f32 = 1000.0
-priv const H: f32 = 640.0
-/// Tall enough to show every Settings card at once.
-priv const TALL_H: f32 = 1480.0
+priv const W: f32 = 960.0
+priv const H: f32 = 620.0
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
@@ -16,46 +17,36 @@ pub fn main() -> u8 {
         let failures: u64 = 0u64
         for dark in [false, true] {
             let mode = if dark { "dark" } else { "light" }
-            let connected = singswitch_app.fixture_connected(dark)
-            failures += shot(dir, "connections_$mode", move connected, H)
+            let empty = singswitch_app.fixture_empty(dark)
+            failures += shot(dir, "empty_$mode", move empty)
+            let connections = singswitch_app.fixture_connected(dark)
+            failures += shot(dir, "connections_$mode", move connections)
+            let profiles = singswitch_app.fixture_connected(dark)
+            failures += shot(dir, "profiles_$mode", move profiles)
+            let notice = singswitch_app.fixture_connected(dark)
+            singswitch_app.set_notice(mut notice, .Stage, .Error, "sing-box exited with code 1: inbound/tun: configure interface utun123 failed")
+            failures += shot(dir, "notice_$mode", move notice)
+            let editor_guided = singswitch_app.fixture_editor(dark)
+            failures += shot(dir, "editor-guided_$mode", move editor_guided)
+            let editor_json = singswitch_app.fixture_editor_json(dark)
+            failures += shot(dir, "editor-json_$mode", move editor_json)
+            let logs = singswitch_app.fixture_logs(dark)
+            failures += shot(dir, "logs_$mode", move logs)
             let settings = singswitch_app.fixture_connected(dark)
             settings.tab = .Settings
-            failures += shot(dir, "settings_$mode", move settings, H)
-            let full = singswitch_app.fixture_connected(dark)
-            full.tab = .Settings
-            failures += shot(dir, "settings_full_$mode", move full, TALL_H)
+            failures += shot(dir, "settings_$mode", move settings)
+            let nodes = singswitch_app.fixture_connected(dark)
+            failures += shot(dir, "nodes_$mode", move nodes)
         }
-        let empty = singswitch_app.fixture_empty(false)
-        failures += shot(dir, "empty_light", move empty, H)
-        let broken = singswitch_app.fixture_no_cli(false)
-        failures += shot(dir, "no_cli_light", move broken, H)
-        let expanded = singswitch_app.fixture_connected(false)
-        singswitch_app.update(mut expanded, .ToggleDetails { name: "singapore-vless" })
-        failures += shot(dir, "details_light", move expanded, H)
-        let adding = singswitch_app.fixture_connected(true)
-        singswitch_app.update(mut adding, .OpenAdd { mode: .Url })
-        singswitch_app.update(mut adding, .AddName { text: "office" })
-        singswitch_app.update(mut adding, .SubmitAdd)
-        failures += shot(dir, "add_dialog_dark", move adding, H)
-        let editor = singswitch_app.fixture_editor(false)
-        failures += shot(dir, "editor_guided_light", move editor, H)
-        let js = singswitch_app.fixture_editor(false)
-        singswitch_app.update(mut js, .EditorTab { tab: .Json })
-        failures += shot(dir, "editor_json_light", move js, H)
-        let logs = singswitch_app.fixture_logs(false)
-        failures += shot(dir, "logs_light", move logs, H)
-        let nodes = singswitch_app.fixture_connected(false)
-        nodes.tab = .Nodes
-        failures += shot(dir, "nodes_light", move nodes, H)
         if failures == 0u64 { 0u8 } else { 1u8 }
     }
 }
 
 /// Renders `s` to `dir/name.png`; returns 1 on failure.
-priv fn shot(dir: str, name: str, move s: singswitch_app.State, h: f32) -> u64 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+priv fn shot(dir: str, name: str, move s: singswitch_app.State) -> u64 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let path = std.path.join(dir, "$name.png")
     let t = s.theme()
-    let sh = ui.Window.open(W, h, "SingSwitch", if t.dark { .Dark } else { .Light }, .Headless {})
+    let sh = ui.Window.open(W, H, "SingSwitch", if t.dark { .Dark } else { .Light }, .Headless {})
     defer sh.close()
     if !sh.is_open() {
         std.sys.Stdio.eprintln("snap: no headless renderer for $name")
@@ -67,9 +58,11 @@ priv fn shot(dir: str, name: str, move s: singswitch_app.State, h: f32) -> u64 n
         let _ = sh.font(singswitch_app.FACE_GEIST_MEDIUM, "assets/fonts/Geist-Medium.ttf", 1u8)
         let _ = sh.font(singswitch_app.FACE_GEIST_BOLD, "assets/fonts/Geist-Bold.ttf", 3u8)
         let _ = sh.font(singswitch_app.FACE_GEIST_MONO, "assets/fonts/GeistMono-Regular.ttf", 0u8)
+        let _ = sh.font(singswitch_app.FACE_GEIST_MONO_MEDIUM, "assets/fonts/GeistMono-Medium.ttf", 1u8)
+        let _ = sh.font(singswitch_app.FACE_GEIST_MONO_BOLD, "assets/fonts/GeistMono-Bold.ttf", 3u8)
         state.faces = singswitch_app.Faces.geist()
     }
-    let scene = ui.Scene.open<singswitch_app.Msg>(8192, W, h)
+    let scene = ui.Scene.open<singswitch_app.Msg>(8192, W, H)
     scene.prefer(.Instant)
     for _ in 0u64..3u64 {
         let kind = scene.step_host_with(state, mut sh, singswitch_app.draw)

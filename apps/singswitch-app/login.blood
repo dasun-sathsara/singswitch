@@ -1,0 +1,62 @@
+/// Launch at login through a per-user LaunchAgent, matching the Rust app's plist location,
+/// contents, and error messages.
+namespace singswitch_app
+
+pub const LAUNCH_AGENT_LABEL: str = "app.lexiflix.singswitch"
+
+/// `~/Library/LaunchAgents/app.lexiflix.singswitch.plist`.
+pub fn launch_agent_path(home: str) -> str {
+    std.path.join(home, "Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist")
+}
+
+/// Whether the LaunchAgent plist exists. `false` when the home folder is unknown.
+pub fn launch_at_login_enabled(home: str) -> bool needs { std.sys.Fs } {
+    if home.is_empty() { return false }
+    std.sys.Fs.exists(launch_agent_path(home)) ?? false
+}
+
+/// The login item state the system reports: the plist is the registration.
+pub fn launch_login(home: str) -> singswitch.mac.LoginItem needs { std.sys.Fs } {
+    if launch_at_login_enabled(home) { .Enabled } else { .NotRegistered }
+}
+
+pub fn xml_escape(input: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < input.len() {
+        let b = input.byte(i)
+        if b == 38u8 { out.push("&amp;"); i = i + 1u64 }
+        else if b == 60u8 { out.push("&lt;"); i = i + 1u64 }
+        else if b == 62u8 { out.push("&gt;"); i = i + 1u64 }
+        else {
+            let width: u64 = if b < 128u8 { 1u64 } else if (b >> 5u8) == 6u8 { 2u64 } else if (b >> 4u8) == 14u8 { 3u64 } else { 4u64 }
+            let end = std.num.min(i + width, input.len())
+            out.push(input[i..end].clone())
+            i = end
+        }
+    }
+    out
+}
+
+/// Builds the LaunchAgent plist that runs `exe --background` at login.
+pub fn login_plist(exe: str) -> str {
+    let escaped = xml_escape(exe)
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n<string>${LAUNCH_AGENT_LABEL}</string>\n<key>ProgramArguments</key>\n<array>\n<string>$escaped</string>\n<string>--background</string>\n</array>\n<key>RunAtLoad</key>\n<true/>\n<key>KeepAlive</key>\n<false/>\n</dict>\n</plist>\n"
+}
+
+/// Registers or removes the login LaunchAgent. `exe` is the current executable path.
+pub fn set_launch_at_login(enabled: bool, home: str, exe: str) -> Result<(), str> needs { std.sys.Fs } {
+    if home.is_empty() { return .Err("could not locate user home directory for LaunchAgents") }
+    let path = launch_agent_path(home)
+    if !enabled {
+        if std.sys.Fs.exists(path) ?? false {
+            std.sys.Fs.remove(path) catch { e => return .Err("failed to remove LaunchAgent $path: $e") }
+        }
+        return .Ok(())
+    }
+    if exe.is_empty() { return .Err("could not locate current executable") }
+    let dir = std.path.parent(path) catch { std.NotFound { .. } => return .Err("could not locate user home directory for LaunchAgents") }
+    std.sys.Fs.make_dir_all(dir) catch { e => return .Err("failed to create LaunchAgents directory: $e") }
+    std.sys.Fs.write(path, std.bytes.of_str(login_plist(exe))) catch { e => return .Err("failed to write LaunchAgent $path: $e") }
+    .Ok(())
+}

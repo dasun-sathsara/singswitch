@@ -32,19 +32,19 @@ pub fn TrayAction.msg(a: TrayAction) -> Msg {
 }
 
 @derive(Eq, Show)
-pub struct Menu {
+pub struct TrayMenu {
     pub items: Vec<singswitch.mac.MenuItem> = []
     pub actions: Vec<TrayAction> = []
 }
 
 /// The action behind a clicked tag, if the tag belongs to `m`.
-pub fn Menu.action(m: Menu, tag: u32) -> Option<TrayAction> {
+pub fn TrayMenu.action(m: TrayMenu, tag: u32) -> Option<TrayAction> {
     if tag == 0u32 { return .None }
     let i = tag.to_u64() - 1u64
     if i < m.actions.len() { .Some(m.actions[i].clone()) } else { .None }
 }
 
-priv fn add(mut m: Menu, title: str, move a: TrayAction, enabled: bool, checked: bool) -> singswitch.mac.MenuItem {
+priv fn add(mut m: TrayMenu, title: str, move a: TrayAction, enabled: bool, checked: bool) -> singswitch.mac.MenuItem {
     m.actions.push(move a)
     .Action { title: title.clone(), tag: m.actions.len().to_u32(), enabled, checked }
 }
@@ -63,9 +63,9 @@ pub fn status_line(s: State) -> str {
     }
 }
 
-pub fn build_menu(s: State) -> Menu {
-    let m = Menu {}
-    let items: Vec<singswitch.mac.MenuItem> = [.Header { title: status_line(s) }]
+pub fn build_menu(s: State) -> TrayMenu {
+    let m = TrayMenu {}
+    let items: Vec<singswitch.mac.MenuItem> = [.Action { title: status_line(s), tag: 0u32, enabled: false, checked: false }]
     let busy = s.is_busy()
     let running = s.running()
     let live = s.live_profile()
@@ -119,7 +119,7 @@ priv fn setup_candidate(s: State) -> Option<str> {
 }
 
 /// Selector groups as submenus with the current member checked; more than four go under Nodes.
-priv fn push_groups(mut m: Menu, mut items: Vec<singswitch.mac.MenuItem>, s: State, busy: bool) {
+priv fn push_groups(mut m: TrayMenu, mut items: Vec<singswitch.mac.MenuItem>, s: State, busy: bool) {
     let subs: Vec<singswitch.mac.MenuItem> = []
     for g in s.groups.groups {
         if g.kind != .Selector || g.members.is_empty() { continue }
@@ -150,18 +150,20 @@ pub struct TrayShown {
     pub visual: Option<singswitch.mac.Visual> = .None
     pub spinning: bool = false
     pub tooltip: str = ""
-    pub menu: Menu = Menu {}
+    pub menu: TrayMenu = TrayMenu {}
     pub has_menu: bool = false
 }
 
 /// What changed since `shown`: `(visual, tooltip, menu)` to push, each `.None` when unchanged.
-pub fn tray_diff(shown: TrayShown, s: State) -> (Option<(singswitch.mac.Visual, bool)>, Option<str>, Option<Menu>) {
-    let v = s.visual()
+pub fn tray_diff(shown: TrayShown, s: State) -> (Option<(singswitch.mac.Visual, bool)>, Option<str>, Option<TrayMenu>) {
+    // Before the first probe answers the tray draws the transitioning globe, but
+    // does not spin it: there is nothing observed to be transitioning from.
+    let v = if s.is_probing() { singswitch.mac.Visual.Transitioning } else { s.visual() }
     let spin = s.spinning()
     let visual: Option<(singswitch.mac.Visual, bool)> = if shown.visual is .Some(old) && old == v && shown.spinning == spin { .None } else { .Some((v, spin)) }
     let tip = s.tooltip()
     let tooltip: Option<str> = if tip == shown.tooltip { .None } else { .Some(tip) }
     let menu = build_menu(s)
-    let changed: Option<Menu> = if shown.has_menu && shown.menu == menu { .None } else { .Some(menu) }
+    let changed: Option<TrayMenu> = if shown.has_menu && shown.menu == menu { .None } else { .Some(menu) }
     (visual, tooltip, changed)
 }

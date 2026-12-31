@@ -11,7 +11,7 @@ priv fn titles(items: [singswitch.mac.MenuItem]) -> Vec<str> {
     out
 }
 
-priv fn find_action(m: Menu, title: str) -> Option<singswitch.mac.MenuItem> {
+priv fn find_action(m: TrayMenu, title: str) -> Option<singswitch.mac.MenuItem> {
     for it in m.items { if it is .Action { title: t, .. } && t == title { return .Some(it.clone()) } }
     .None
 }
@@ -34,17 +34,17 @@ test "connected: Disconnect, selector groups with the member checked, alternativ
     let s = fixture_connected(false)
     let m = build_menu(s)
     assert titles(m.items) == [
-        "Connected to home-vless", "Disconnect", "—", "proxy · hk-1",
+        "Connected to home-vless", "Disconnect", "—", "region",
         "—", "Switch to singapore-vless", "Switch to tokyo-node",
         "—", "Open SingSwitch", "Quit SingSwitch",
     ]
     // The URL-test group is not a selector, so it has no submenu.
     let .Submenu { items, enabled, .. } = m.items[3u64] else { assert false; return }
     assert enabled
-    assert items[0u64] is .Action { title: "hk-1", checked: true, .. }
-    assert items[1u64] is .Action { title: "sg-1", checked: false, .. }
+    assert items[0u64] is .Action { title: "proxy", checked: false, .. }
+    assert items[1u64] is .Action { title: "direct", checked: false, .. }
     let .Action { tag, .. } = items[1u64] else { assert false; return }
-    assert m.action(tag) == .Some(.SelectMember { group: "proxy", member: "sg-1" })
+    assert m.action(tag) == .Some(.SelectMember { group: "region", member: "direct" })
 }
 
 test "every tag maps back to its action and unknown tags map to nothing" {
@@ -125,7 +125,7 @@ test "tray_diff pushes only what changed" {
 test "the tooltip is capped" {
     let long = std.text.repeat("x", 200u64)
     let s = stopped_with(FIXTURE_LIST)
-    s.status_error = .Some(long)
+    s.selected = .Some(long)
     assert s.tooltip().len() <= TOOLTIP_CAP + 3u64
     assert s.tooltip().ends_with("…")
 }
