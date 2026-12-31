@@ -1,0 +1,137 @@
+namespace singswitch_app
+
+priv fn render(s: State) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(8192, 1000.0, 640.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene
+}
+
+priv fn content() -> ui.Id { ui.key("root").child("shell").child("content") }
+
+priv fn shown(scene: ui.Scene<Msg>, id: ui.Id) -> bool { scene.rect_of(id).is_some() }
+
+test "the sidebar lists all five views" {
+    let scene = render(fixture_connected(false))
+    let side = ui.key("root").child("shell").child("sidebar_wrap").child("sidebar")
+    for t in ["Connections", "Editor", "Logs", "Nodes", "Settings"] { assert shown(scene, side.child(t)) }
+    assert shown(scene, side.child("status"))
+}
+
+test "connections, populated: card, toolbar, and one row per profile" {
+    let scene = render(fixture_connected(false))
+    let c = content().child("connections")
+    assert shown(scene, c.child("card").child("facts"))
+    assert shown(scene, c.child("tools").child("search"))
+    let rows = c.child("library").child("rows")
+    for i in 0u64..4u64 { assert shown(scene, rows.index(i).child("line")) }
+    assert !shown(scene, rows.index(4u64))
+    // The live row offers no Connect; the others do.
+    assert !shown(scene, rows.index(0u64).child("line").child("actions").child("connect"))
+    assert shown(scene, rows.index(1u64).child("line").child("actions").child("connect"))
+    // Columns do not overlap: the name ends before the server starts.
+    let .Some(name) = scene.rect_of(rows.index(3u64).child("line").child("name")) else { assert false; return }
+    let .Some(server) = scene.rect_of(rows.index(3u64).child("line").child("server")) else { assert false; return }
+    assert name.x + name.w <= server.x + 0.5
+}
+
+test "connections, empty, loading, and error states each draw their own body" {
+    let empty = render(fixture_empty(true))
+    assert shown(empty, content().child("connections").child("empty").child("actions").child("url"))
+    let loading = State.new(fixture_env(false))
+    let ls = render(loading)
+    assert shown(ls, content().child("connections").child("library").child("message"))
+    let broken = render(fixture_no_cli(false))
+    assert shown(broken, content().child("notice"))
+    assert shown(broken, content().child("connections").child("library").child("message").child("retry"))
+}
+
+test "expanded details, the add dialog, and the delete dialog draw" {
+    let s = fixture_connected(false)
+    update(mut s, .ToggleDetails { name: "singapore-vless" })
+    let scene = render(s)
+    let row = content().child("connections").child("library").child("rows").index(2u64)
+    assert shown(scene, row.child("details").child("latency_err"))
+    update(mut s, .OpenAdd { mode: .Link })
+    assert shown(render(s), ui.key("root").child("dialog").child("center").child("panel").child("source"))
+    update(mut s, .AskDelete { name: "home-vless" })
+    assert shown(render(s), ui.key("root").child("dialog").child("center").child("panel").child("actions").child("delete"))
+}
+
+test "settings draw every card, light and dark" {
+    for dark in [false, true] {
+        let s = fixture_connected(dark)
+        s.tab = .Settings
+        let scene = render(s)
+        let cards = content().child("settings").child("cards")
+        for k in ["appearance", "startup", "network", "singbox", "system"] { assert shown(scene, cards.child(k)) }
+        assert shown(scene, cards.child("singbox").child("status").child("install"))
+    }
+}
+
+test "editor draws its guided form and JSON tab" {
+    let s = fixture_editor(false)
+    let scene = render(s)
+    let e = content().child("editor")
+    assert shown(scene, e.child("head"))
+    assert shown(scene, e.child("tabs"))
+    let cards = e.child("guided").child("cards")
+    for k in ["outbound", "tls", "tun", "advanced"] { assert shown(scene, cards.child(k)) }
+    update(mut s, .EditorTab { tab: .Json })
+    let js = render(s)
+    assert shown(js, e.child("json").child("json_scroll"))
+    assert shown(js, e.child("json").child("json_bar").child("add"))
+}
+
+test "logs draw the toolbar, rows, and selected detail" {
+    let s = fixture_logs(false)
+    let scene = render(s)
+    let l = content().child("logs")
+    assert shown(scene, l.child("tools").child("search"))
+    let rows = l.child("log_card").child("rows")
+    for i in 0u64..5u64 { assert shown(scene, rows.index(i)) }
+    assert !shown(scene, l.child("log_card").child("selected"))
+    update(mut s, .SelectLogLine { id: 1u64 })
+    let picked = render(s)
+    assert shown(picked, l.child("log_card").child("selected"))
+}
+
+test "nodes draw selector and URL-test cards" {
+    let s = fixture_connected(false)
+    s.tab = .Nodes
+    let scene = render(s)
+    let n = content().child("nodes").child("groups")
+    assert shown(scene, n.index(0u64))
+    assert shown(scene, n.index(1u64))
+    assert !shown(scene, n.index(2u64))
+}
+
+test "connections show the public IP strip" {
+    let scene = render(fixture_connected(false))
+    let strip = content().child("connections").child("ip_strip")
+    assert shown(scene, strip)
+    assert shown(scene, strip.child("addr"))
+    assert shown(scene, strip.child("copy_ip"))
+}
+
+test "clicking a row's Switch starts the switch" {
+    let s = fixture_connected(false)
+    let scene = render(s)
+    let id = content().child("connections").child("library").child("rows").index(1u64).child("line").child("actions").child("connect")
+    scene.input_with(mut s, .Activate { id }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.busy_target() == .Some("tokyo-node")
+}
+
+test "card text follows the state" {
+    let s = fixture_connected(false)
+    assert card_title(s) == "home-vless" && card_detail(s) == "sing-box active"
+    let e = fixture_empty(false)
+    assert card_title(e) == "No active profile" && card_detail(e) == "Add a profile to start"
+    assert card_detail(fixture_no_cli(false)) == "The service state is unknown"
+    assert format_ms(182.4) == "182" && format_tenths(37.96) == "38.0"
+}

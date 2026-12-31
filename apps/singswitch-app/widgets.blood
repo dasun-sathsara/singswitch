@@ -1,0 +1,157 @@
+/// Small controls drawn in the app palette (`ui.kit` themes only dark and light, not Aster,
+/// Slate, and Ember). Each takes the view and a key first, then the theme.
+namespace singswitch_app
+
+@derive(Copy, Eq, Show)
+pub enum ButtonKind { Primary, Secondary, Ghost, Danger }
+
+pub const CONTROL_H: f32 = 28.0
+
+pub fn font(t: Theme, size: f32, weight: u8) -> ui.Font {
+    let face = if weight == 0u8 { t.faces.regular } else if weight == 1u8 { t.faces.medium } else if weight == 2u8 { t.faces.bold } else { t.faces.mono }
+    ui.Font.sized(size, face)
+}
+
+/// Body text, medium emphasis, bold, and mono: weight 0, 1, 2, 3.
+pub fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme, size: f32, weight: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(t, size, weight), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// Text in a fixed-width box, for table cells.
+pub fn cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, t: Theme, size: f32, weight: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(t, size, weight), color: .Some(color) })
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
+}
+
+priv fn button_colors(t: Theme, kind: ButtonKind) -> (ui.Color, ui.Color, ui.Color, ui.Color) {
+    match kind {
+        .Primary => (t.primary(), t.primary_fg(), t.primary_hover(), t.primary_active())
+        .Secondary => (t.secondary(), t.fg(), t.secondary_hover(), t.secondary_active())
+        .Ghost => (ui.Color.clear(), t.fg(), t.secondary_hover(), t.secondary_active())
+        .Danger => (t.danger_bg(), t.danger_fg(), t.danger_bg_hover(), t.danger_bg_active())
+    }
+}
+
+/// A push button. Disabled buttons keep their shape at reduced opacity and send nothing.
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonKind, t: Theme, enabled: bool, move msg: Msg) {
+    let (bg, fg, hover, pressed) = button_colors(t, kind)
+    let base = ui.Style {
+        font: ui.Font.aligned(13.0, t.faces.medium, .Center)
+        bg: .Some(bg)
+        color: .Some(fg)
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    }
+    if !enabled {
+        let _ = move msg
+        let st = v.style(ui.Style { opacity: 0.45, ..base })
+        v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: CONTROL_H }, align: .Center }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            let lst = v.style(ui.Style { font: ui.Font.aligned(13.0, t.faces.medium, .Center), color: .Some(fg) })
+            v.text("label", text, lst)
+        }
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { hover_bg: .Some(hover), pressed_bg: .Some(pressed), focus_for: id, ..base })
+    v.button_box(key, text, .Hug, .Fixed { pt: CONTROL_H }, st, move msg)
+}
+
+/// A small square button around an SF Symbol. `name` is its accessible label.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, name: str, t: Theme, enabled: bool, color: ui.Color, move msg: Msg) {
+    let side: f32 = 24.0
+    let st = v.style(ui.Style {
+        radius: 5.0
+        bg: .Some(ui.Color.clear())
+        hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
+        pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
+        color: .Some(color)
+        opacity: if enabled { 1.0 } else { 0.4 }
+    })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        let ist = v.style(ui.Style { color: .Some(color) })
+        v.row("glyph", ui.Box { style: ist, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+        }
+        if enabled { v.describe(0u8, name) } else { v.describe(ui.DISABLED, name) }
+    }
+    if enabled { v.on_click(move msg) } else { let _ = move msg }
+}
+
+/// A status dot.
+pub fn dot<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32) {
+    let st = v.style(ui.Style { bg: .Some(color), corners: .Circle })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } })
+}
+
+/// An on/off switch. The knob slides with the default layout spring.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, move msg: Msg) {
+    let track = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if on { t.primary() } else { t.switch_off() })
+        pad: ui.Insets.all(2.0)
+        animate: true
+    })
+    let justify: ui.Justify = if on { .End } else { .Start }
+    v.row(key, ui.Box { style: track, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify }) { mut v =>
+        v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+        let knob = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(t.c.switch_thumb)), animate: true })
+        v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } })
+    }
+    v.on_click(move msg)
+}
+
+/// A segmented choice; `pick(i)` is the message for segment `i`.
+pub fn segmented<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, seg_w: f32, t: Theme, pick: |u64| -> Msg) {
+    let shell = v.style(ui.Style { radius: 7.0, bg: .Some(t.muted()), pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { style: shell, w: .Hug, h: .Fixed { pt: CONTROL_H }, gap: 2.0, align: .Center }) { mut v =>
+        for i in 0u64..labels.len {
+            let selected = i == choice
+            let id = v.scope_id().child(labels[i])
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, if selected { t.faces.medium } else { t.faces.regular }, .Center)
+                radius: 5.0
+                bg: .Some(if selected { t.surface() } else { ui.Color.clear() })
+                hover_bg: if selected { .None } else { .Some(t.secondary_hover()) }
+                color: .Some(if selected { t.fg() } else { t.muted_fg() })
+                border_w: if selected { 1.0 } else { 0.0 }
+                border: .Some(t.border())
+                focus_for: id
+            })
+            v.button_box(labels[i], labels[i], .Fixed { pt: seg_w }, .Fill, st, pick(i))
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+/// A single-line text field.
+pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: ui.Sizing, mono: bool, t: Theme, send: |move str| -> Msg) {
+    let st = v.style(ui.Style {
+        font: font(t, 13.0, if mono { 3u8 } else { 0u8 })
+        // No `color`: the window theme's ink keeps the placeholder muted.
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.input())
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 0.0)
+        caret_ink: .Some(t.caret())
+    })
+    v.field(key, name, value, ui.FieldSpec { w, h: .Fixed { pt: CONTROL_H + 2.0 }, style: st }, send)
+}
+
+/// A card: surface fill, hairline border, rounded corners.
+pub fn card_style<Msg>(mut v: ui.View<Msg>, t: Theme, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(pad), clip_children: true })
+}
+
+/// A one-point divider line.
+pub fn hairline<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.border().with_alpha(0.7)) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+/// Uppercase section caption.
+pub fn caption<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
+    label(mut v, key, text, t, 11.0, 1u8, t.muted_fg())
+}

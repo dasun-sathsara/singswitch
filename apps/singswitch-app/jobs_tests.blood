@@ -1,0 +1,112 @@
+namespace singswitch_app
+
+/// Runs `req` through the pump until it ends (or 10 s pass) and returns every event.
+priv fn run_to_end(move req: JobRequest) -> Vec<JobEvent> needs { std.sys.Process, std.sys.Clock } {
+    let kids = Vec.new_linear<std.sys.IoChild>()
+    let meta: Vec<ChildMeta> = []
+    let events: Vec<JobEvent> = []
+    let start = std.sys.Clock.now()
+    spawn_job(mut kids, mut meta, move req, start, mut events)
+    while kids.len() > 0u64 && std.sys.Clock.now() < start + 10_000_000_000u64 {
+        poll_jobs(mut kids, mut meta, std.sys.Clock.now(), mut events)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    release_jobs(move kids, move meta)
+    events
+}
+
+priv fn sh(id: u64, script: str, stream: StreamMode) -> JobRequest {
+    JobRequest { id, program: "/bin/sh", args: ["-c", script.clone()], stream }
+}
+
+test "a Final job ends with its last document" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(1u64, "printf '{\"a\": 1}\\n{\\n  \"schema\": 1,\\n  \"b\": 2\\n}\\n'", .Final))
+        assert ev.len() == 1u64
+        let .End { id, end: .Doc { text, exit_code } } = ev[0u64] else { assert false; return }
+        assert id == 1u64 && exit_code == 0
+        assert text.contains("\"b\": 2")
+    }
+}
+
+test "a Progress job reports every object but the last as a line" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(2u64, "echo '{\"phase\": \"validating\"}'; sleep 0.05; echo '{\"phase\": \"restarting_service\"}'; echo '{\"schema\": 1, \"state\": \"running\"}'", .Progress))
+        assert ev.len() == 3u64
+        assert ev[0u64] == .Line { id: 2u64, text: "{\"phase\": \"validating\"}" }
+        assert ev[1u64] == .Line { id: 2u64, text: "{\"phase\": \"restarting_service\"}" }
+        let .End { end: .Doc { text, .. }, .. } = ev[2u64] else { assert false; return }
+        assert text.contains("running")
+    }
+}
+
+test "a Lines job reports every object and a clean end" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(3u64, "echo '{\"line\": \"a\"}'; echo '{\"gap\": \"log rotated or truncated\"}'", .Lines))
+        assert ev.len() == 3u64
+        assert ev[1u64] == .Line { id: 3u64, text: "{\"gap\": \"log rotated or truncated\"}" }
+        assert ev[2u64] is .End { end: .Doc { .. }, .. }
+    }
+}
+
+test "an error document with a nonzero exit is still the job's document" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(4u64, "echo '{\"schema\": 1, \"code\": 3, \"error\": \"sing-box died\"}'; exit 3", .Final))
+        let .End { end, .. } = ev[0u64] else { assert false; return }
+        let .Doc { exit_code, .. } = end else { assert false; return }
+        assert exit_code == 3
+        let r = try read_end(end)
+        let .Err(e) = r else { assert false; return }
+        assert e.code == .Service && e.message == "sing-box died"
+    }
+}
+
+test "a job that writes no document fails with its stderr as the cause" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(5u64, "echo 'boom: bad flag' >&2; exit 1", .Final))
+        let .End { end: .Failed { error }, .. } = ev[0u64] else { assert false; return }
+        assert error.message.contains("exited with status 1")
+        assert error.cause == "boom: bad flag"
+    }
+}
+
+test "a missing program ends at once with ProgramMissing and a reinstall hint" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(JobRequest { id: 6u64, program: "/nonexistent/singswitch", args: ["--json", "status"] })
+        assert ev.len() == 1u64
+        let .End { end: .Failed { error }, .. } = ev[0u64] else { assert false; return }
+        assert error.kind is .ProgramMissing { .. }
+        assert error.message.contains("/nonexistent/singswitch")
+        assert error.hints[0u64].contains("SINGSWITCH_CLI")
+    }
+}
+
+test "stdin reaches the child for edit --from - and probe --from -" {
+    provide { std.sys.Host } {
+        let req = JobRequest { id: 7u64, program: "/bin/cat", args: [], stdin: .Some("{\"echo\": true}") }
+        let ev = run_to_end(move req)
+        assert ev[0u64] == .End { id: 7u64, end: .Doc { text: "{\"echo\": true}", exit_code: 0 } }
+    }
+}
+
+test "a job past its deadline is killed and reported" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(JobRequest { id: 8u64, program: "/bin/sleep", args: ["5"], timeout_ns: 50_000_000u64 })
+        let .End { end: .Failed { error }, .. } = ev[0u64] else { assert false; return }
+        assert error.message.contains("in time")
+    }
+}
+
+test "cancel_jobs kills the named child and keeps the others" {
+    provide { std.sys.Host } {
+        let kids = Vec.new_linear<std.sys.IoChild>()
+        let meta: Vec<ChildMeta> = []
+        let events: Vec<JobEvent> = []
+        spawn_job(mut kids, mut meta, JobRequest { id: 1u64, program: "/bin/sleep", args: ["5"] }, 0u64, mut events)
+        spawn_job(mut kids, mut meta, JobRequest { id: 2u64, program: "/bin/sleep", args: ["5"] }, 0u64, mut events)
+        cancel_jobs(mut kids, mut meta, [1u64])
+        assert kids.len() == 1u64 && meta.len() == 1u64 && meta[0u64].id == 2u64
+        release_jobs(move kids, move meta)
+        assert events.is_empty()
+    }
+}

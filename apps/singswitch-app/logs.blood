@@ -1,0 +1,135 @@
+/// The Logs view: follow the service or access log, filter by level and text, and read one line
+/// in full. The CLI does the file reading and rotation tracking; its JSON Lines stream feeds
+/// the buffer one record at a time.
+namespace singswitch_app
+
+pub fn logs_view(s: State, t: Theme, mut v: ui.View<Msg>) {
+    v.col("logs", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        logs_top(s, t, mut v)
+        logs_toolbar(s, t, mut v)
+        logs_card(s, t, mut v)
+    }
+}
+
+pub fn log_path(s: State) -> str {
+    match s.logs.stream {
+        .Service => s.layout.error_log_path.clone()
+        .Access => s.layout.access_log_path.clone()
+    }
+}
+
+priv fn logs_top(s: State, t: Theme, mut v: ui.View<Msg>) {
+    v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()) })
+        v.text_box("path", clip(log_path(s), 120u64), .Fill, .Hug, st)
+        segmented(mut v, "stream", ["Service", "Access"], match s.logs.stream { .Service => 0u64, .Access => 1u64 }, 78.0, t) { i =>
+            Msg.SelectLogStream { stream: if i == 0u64 { .Service } else { .Access } }
+        }
+    }
+}
+
+priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
+    v.row("tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        text_input(mut v, "search", "Filter logs", s.logs.search, .Fixed { pt: 190.0 }, false, t) { move text => Msg.LogSearch { text } }
+        let labels = ["All", "Errors", "Warn", "Info"]
+        let choice = match s.logs.level { .All => 0u64, .Error => 1u64, .Warn => 2u64, .Info => 3u64 }
+        segmented(mut v, "level", labels, choice, 64.0, t) { i =>
+            Msg.SetLogLevel { level: if i == 0u64 { .All } else if i == 1u64 { .Error } else if i == 2u64 { .Warn } else { .Info } }
+        }
+        v.space()
+        toggle(mut v, "follow", "Follow new lines", s.logs.follow, t, .SetLogFollow { on: !s.logs.follow })
+        label(mut v, "follow_label", if s.logs.follow { "Following" } else { "Paused" }, t, 12.0, 1u8, t.fg())
+        let shown = visible_logs(s).len()
+        let total = active_logs(s).len()
+        let count_text = if shown == total { "$total" } else { "$shown of $total" }
+        let pill = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(t.border()), bg: .Some(t.muted().with_alpha(0.4)), pad: ui.Insets.xy(8.0, 4.0), font: font(t, 11.5, 3u8), color: .Some(t.fg()) })
+        v.text_box("count", count_text, .Hug, .Hug, pill)
+        button(mut v, "clear", "Clear", .Ghost, t, total > 0u64, .ClearLogs)
+        icon_button(mut v, "reload", "arrow.clockwise", "Reload from disk", t, !s.logs.reloading, t.muted_fg(), .ReloadLogs)
+    }
+}
+
+priv fn logs_card(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, clip_children: true })
+    v.col("log_card", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        let records = visible_logs(s)
+        let total = active_logs(s).len()
+        if records.is_empty() {
+            logs_message(s, t, total, mut v)
+        } else {
+            if s.logs.error is .Some(err) {
+                let bar = v.style(ui.Style { bg: .Some(t.tint(t.danger(), 0.08)), pad: ui.Insets.xy(10.0, 6.0) })
+                v.row("stale", ui.Box { style: bar, w: .Fill }) { mut v =>
+                    let msg = "Reading this log failed; the lines below are stale. ${clip(err, 200u64)}"
+                    let est = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.danger()) })
+                    v.text_box("text", msg, .Fill, .Hug, est)
+                }
+                hairline(mut v, "stale_rule", t)
+            }
+            v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0u64..records.len() { log_row(s, t, records[i], i, mut v) }
+            }
+            hairline(mut v, "rule", t)
+            if selected_log_text(s) is .Some(text) { selected_line(text, t, mut v) }
+        }
+    }
+}
+
+priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
+    let title: str = if s.logs.reloading { "Reading recent logs…" }
+        else if s.logs.error is .Some(_) { "Cannot read the log file" }
+        else if total == 0u64 { "Nothing logged yet." }
+        else { "No lines match this filter." }
+    let detail: str = if s.logs.reloading { log_path(s) }
+        else if s.logs.error is .Some(err) { err.clone() }
+        else if total == 0u64 { log_path(s) }
+        else { "$total line(s) hidden by the current search or level." }
+    v.col("message", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        label(mut v, "title", title, t, 13.5, 1u8, t.fg())
+        let dst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
+        v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 460.0 }, .Hug, dst)
+        if total > 0u64 && !s.logs.reloading { button(mut v, "reset", "Reset filters", .Secondary, t, true, .ResetLogFilters) }
+    }
+}
+
+/// The level word and its colour role: 0 error, 1 warning, 2 info/debug/other.
+pub fn level_tag(level: singswitch.logs.LogLevel) -> (str, u8) {
+    match level {
+        .Error => ("ERR", 0u8)
+        .Warn => ("WRN", 1u8)
+        .Info => ("INF", 2u8)
+        .Debug => ("DBG", 2u8)
+        .Other => ("LOG", 2u8)
+    }
+}
+
+priv fn log_row(s: State, t: Theme, r: LogRecord, i: u64, mut v: ui.View<Msg>) {
+    let selected = s.logs.selected is .Some(id) && id == r.id
+    let bg = if selected { t.tint(t.accent(), 0.6) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style { bg: .Some(bg), hover_bg: if selected { .None } else { .Some(t.secondary_hover()) }, pad: ui.Insets.xy(10.0, 0.0) })
+    let (tag, tone_ix) = level_tag(r.level)
+    let tone = if tone_ix == 0u8 { t.danger() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
+    let id = r.id
+    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 22.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.on_click(.SelectLogLine { id })
+        cell(mut v, "num", "${i + 1u64}", 40.0, t, 11.5, 3u8, t.muted_fg())
+        cell(mut v, "level", tag, 34.0, t, 12.0, 1u8, tone)
+        let st = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(if tone_ix == 2u8 { t.fg() } else { tone }) })
+        v.text("text", clip(r.text, 400u64), st)
+    }
+}
+
+priv fn selected_line(text: str, t: Theme, mut v: ui.View<Msg>) {
+    v.col("selected", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let hst = v.style(ui.Style { font: font(t, 11.5, 1u8), color: .Some(t.muted_fg()) })
+            v.text_box("label", "Selected line", .Fill, .Hug, hst)
+            button(mut v, "copy", "Copy", .Ghost, t, true, .Copy { text: text.clone() })
+            icon_button(mut v, "close", "xmark", "Dismiss detail", t, true, t.muted_fg(), .SelectLogLine { id: 0u64 })
+        }
+        let st = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
+        v.scroll("detail_scroll", ui.Box { w: .Fixed { pt: 900.0 }, h: .Fixed { pt: 120.0 } }) { mut v =>
+            v.text_box("detail", clip(text, MAX_TEXT_BYTES), .Fixed { pt: 900.0 }, .Hug, st)
+        }
+    }
+}

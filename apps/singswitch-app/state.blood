@@ -1,0 +1,561 @@
+/// The app's one state value.
+///
+/// One source of truth: the last `status` and `list` documents from the CLI, the selector
+/// groups, and the operations in flight. Everything a surface shows (card, rows, tray, tooltip)
+/// is derived from those here, so the window and the tray cannot disagree. Busy and probing are
+/// explicit enums, not flags: the Rust app's `busy_phase`, `busy_target`, `stop_requested`,
+/// `was_running_expected`, and `*_in_flight` sets are `Busy`, `Watch`, and `Reading` below.
+namespace singswitch_app
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Connections, Editor, Logs, Nodes, Settings }
+
+/// Where a notice belongs. `Toolbar` spans every view; the others show on their own view.
+@derive(Copy, Eq, Show)
+pub enum Origin { Stage, Toolbar, Editor, Logs, Settings, Update }
+
+/// Only warnings and errors get a strip: success shows in the state it changes.
+@derive(Copy, Eq, Show)
+pub enum Tone { Warning, Error }
+
+@derive(Eq, Show)
+pub struct Notice {
+    pub origin: Origin
+    pub tone: Tone
+    pub message: str
+}
+
+/// A user operation. One runs at a time; the Rust app refused a second one the same way.
+@derive(Eq, Show)
+pub enum Operation {
+    Connect { name: str }
+    Disconnect
+    SyncOne { name: str }
+    SyncAll
+    Delete { name: str }
+    Create { name: str }
+    Pull { name: str, url: str }
+    Import { name: str, link: str }
+    InstallUpdate { version: str }
+}
+
+/// The profile row an operation is about, so only that row's button shows progress.
+pub fn Operation.target(op: Operation) -> Option<str> {
+    match op {
+        .Connect { name } | .SyncOne { name } | .Delete { name } | .Create { name } | .Pull { name, .. } | .Import { name, .. } => .Some(name.clone())
+        .Disconnect | .SyncAll | .InstallUpdate { .. } => .None
+    }
+}
+
+/// What the card and tooltip say while it runs, until the CLI reports a phase.
+pub fn Operation.label(op: Operation) -> str {
+    match op {
+        .Connect { name } => "Activating $name..."
+        .Disconnect => "Stopping sing-box..."
+        .SyncOne { name } => "Syncing $name..."
+        .SyncAll => "Syncing remote profiles..."
+        .Delete { name } => "Deleting $name..."
+        .Create { name } => "Creating $name..."
+        .Pull { name, .. } => "Downloading $name..."
+        .Import { name, .. } => "Importing $name..."
+        .InstallUpdate { version } => "Updating sing-box to $version..."
+    }
+}
+
+@derive(Eq, Show)
+pub enum Busy {
+    Idle
+    Working { op: Operation, job: u64, origin: Origin, phase: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProbeKind { Latency, Speed }
+
+/// One probe result, pinned to the profile-list revision it measured: a config rewritten after
+/// the probe no longer describes what was measured, so the column falls back to a dash.
+@derive(Eq, Show)
+pub enum Reading {
+    Running { job: u64 }
+    Value { revision: u64, value: f64 }
+    Failed { revision: u64, message: str }
+}
+
+@derive(Eq, Show)
+pub struct Probe {
+    pub name: str
+    pub kind: ProbeKind
+    pub reading: Reading
+}
+
+/// What a job in flight feeds when it ends.
+@derive(Eq, Show)
+pub enum Job {
+    Status
+    List
+    Groups
+    Version
+    Doctor
+    UpdateCheck { manual: bool }
+    Probe { name: str, kind: ProbeKind, url: str, revision: u64 }
+    Select { group: str, member: str }
+    AutoSync
+    /// The `Busy` operation; its details live in `State.busy`.
+    Operation
+    /// A desktop notification (best effort; its result is not shown).
+    Notify
+    Ip
+    Logs { stream: LogStream }
+    EditorSave { name: str, activate: bool, content: str }
+    EditorCheck { name: str }
+}
+
+@derive(Eq, Show)
+pub struct LiveJob {
+    pub id: u64
+    pub job: Job
+}
+
+/// Whether the service is expected up, so a drop nobody asked for can be told from a
+/// Disconnect. A poll that started before a Disconnect can land mid-stop; `Stopping` keeps it
+/// from reading as a crash.
+@derive(Copy, Eq, Show)
+pub enum Watch { Off, ExpectUp, Stopping }
+
+@derive(Copy, Eq, Show)
+pub enum AddMode { New, Url, Link }
+
+@derive(Eq, Show)
+pub enum Dialog {
+    None
+    /// The add-profile form; its fields live in `State.add`.
+    Add
+    ConfirmDelete { name: str, live: bool }
+}
+
+/// The add-profile form. `source` is the URL or share link, depending on `mode`.
+@derive(Eq, Show)
+pub struct AddForm {
+    pub mode: AddMode = .New
+    pub name: str = ""
+    pub source: str = ""
+    pub error: str = ""
+}
+
+/// Which log file the Logs view reads.
+@derive(Copy, Eq, Show)
+pub enum LogStream { Service, Access }
+
+/// Minimum severity a log row must have to be shown.
+@derive(Copy, Eq, Show)
+pub enum LogLevelFilter { All, Error, Warn, Info }
+
+pub fn LogLevelFilter.matches(f: LogLevelFilter, level: singswitch.logs.LogLevel) -> bool {
+    match f {
+        .All => true
+        .Error => level == .Error
+        .Warn => level == .Error || level == .Warn
+        .Info => level == .Error || level == .Warn || level == .Info
+    }
+}
+
+pub fn LogLevelFilter.label(f: LogLevelFilter) -> str {
+    match f {
+        .All => "All levels"
+        .Error => "Errors only"
+        .Warn => "Warnings and up"
+        .Info => "Info and up"
+    }
+}
+
+/// One line kept in the Logs view. `id` is stable across filtering and eviction.
+@derive(Eq, Show)
+pub struct LogRecord {
+    pub id: u64
+    pub text: str
+    pub level: singswitch.logs.LogLevel
+}
+
+/// The Logs view's buffer and filters. Streams are kept apart so switching does not lose the
+/// other file's tail.
+@derive(Eq, Show)
+pub struct LogState {
+    pub stream: LogStream = .Service
+    pub follow: bool = true
+    pub level: LogLevelFilter = .All
+    pub search: str = ""
+    pub service: Vec<LogRecord> = []
+    pub access: Vec<LogRecord> = []
+    pub next_id: u64 = 1u64
+    pub selected: Option<u64> = .None
+    /// The live `logs --follow` job, if one is running.
+    pub job: Option<u64> = .None
+    pub job_stream: LogStream = .Service
+    pub error: Option<str> = .None
+    pub reloading: bool = false
+    pub loaded: bool = false
+}
+
+/// The JSON editor tab.
+@derive(Copy, Eq, Show)
+pub enum EditorTab { Guided, Json }
+
+/// A string-valued guided field.
+@derive(Copy, Eq, Show)
+pub enum EditorField {
+    OutboundType
+    OutboundTag, Server, ServerPort, Uuid, Password, Flow, ServerName, Fingerprint,
+    PublicKey, ShortId, TunInterface, TunStack, TunMtu, LogLevel
+}
+
+/// A switch in the guided editor.
+@derive(Copy, Eq, Show)
+pub enum EditorBool {
+    Tls, Utls, Reality, AutoRoute, StrictRoute, RejectIpv6
+}
+
+/// The last validation or save verdict for the open editor buffer.
+@derive(Eq, Show)
+pub enum EditorValidation {
+    None
+    Valid
+    Invalid { message: str }
+}
+
+/// The Editor view's buffer. `json_lines` is edited line by line because the UI's text field
+/// is single-line; the joined text is what `edit --from -` receives.
+@derive(Eq, Show)
+pub struct EditorState {
+    pub tab: EditorTab = .Guided
+    pub profile: Option<str> = .None
+    pub loading_name: Option<str> = .None
+    pub disk: str = ""
+    pub loaded: bool = false
+    pub loading: bool = false
+    pub load_error: Option<str> = .None
+    pub model: singswitch.form.Model = singswitch.form.Model {}
+    pub port_text: str = "443"
+    pub mtu_text: str = "1350"
+    pub json_lines: Vec<str> = []
+    pub dirty: bool = false
+    pub saving: bool = false
+    pub checking: bool = false
+    pub saving_activate: bool = false
+    pub validation: EditorValidation = .None
+    pub missing: Vec<str> = []
+    pub error: Option<str> = .None
+}
+
+/// The public-IP panel's state.
+@derive(Eq, Show)
+pub struct IpState {
+    pub info: Option<singswitch.ip.Info> = .None
+    pub loading: bool = false
+    pub error: Option<str> = .None
+}
+
+/// Host work the main loop does after `update` (services `update` does not hold).
+@derive(Eq, Show)
+pub enum Effect {
+    /// Bring the app and its window forward.
+    Activate
+    SaveSettings
+    SetLoginItem { enabled: bool }
+    /// Read the open profile into the editor. The name lives in `State.editor.loading_name`.
+    LoadEditor
+    /// Write text to the system pasteboard.
+    CopyText { text: str }
+}
+
+@derive(Eq, Show)
+pub struct UpdateState {
+    pub current: Option<str> = .None
+    pub latest: Option<str> = .None
+    pub up_to_date: bool = false
+    pub installed: Option<str> = .None
+    pub checking: bool = false
+    /// Why the last automatic check failed (a manual one raises a notice instead).
+    pub error: Option<str> = .None
+    pub last_check_ns: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub enum DoctorState {
+    Unknown
+    Running
+    Done { report: DoctorReport }
+    Failed { message: str }
+}
+
+/// Clock readings the main loop stamps before each turn, so `update` stays pure.
+@derive(Copy, Eq, Show)
+pub struct Clock {
+    pub mono_ns: u64 = 0u64
+    /// Unix seconds; `0` when the wall clock is unavailable.
+    pub wall_s: u64 = 0u64
+}
+
+/// A selection made before the list that contains it arrived. It may skip one stale list.
+@derive(Eq, Show)
+pub struct Pin {
+    pub name: str
+    pub skips: u8
+}
+
+/// What the app learned about its host at launch.
+pub struct Env {
+    pub cli: str
+    pub layout: singswitch.Layout
+    pub settings_path: str
+    pub settings: Settings
+    pub system_dark: bool = false
+    pub faces: Faces = Faces {}
+    pub has_tray: bool = true
+    pub window_open: bool = true
+    pub login: singswitch.mac.LoginItem = .Unsupported
+}
+
+pub struct State {
+    pub cli: str
+    pub layout: singswitch.Layout
+    pub settings_path: str
+    pub settings: Settings
+    pub system_dark: bool = false
+    pub faces: Faces = Faces {}
+    pub has_tray: bool = true
+    pub login: singswitch.mac.LoginItem = .Unsupported
+    pub clock: Clock = Clock {}
+
+    pub window_open: bool = true
+    pub tab: Tab = .Connections
+    pub dialog: Dialog = .None
+    pub add: AddForm = AddForm {}
+    pub search: str = ""
+    pub expanded: Option<str> = .None
+    /// The profile the Editor view is open on.
+    pub editing: Option<str> = .None
+    pub latency_url_draft: str = ""
+    pub speed_url_draft: str = ""
+    pub url_error: Option<str> = .None
+
+    pub status: Option<Status> = .None
+    pub status_error: Option<str> = .None
+    pub profiles: Vec<ProfileRow> = []
+    /// Whether any list document arrived (an empty list and "not asked yet" look alike).
+    pub profiles_loaded: bool = false
+    pub list_error: Option<str> = .None
+    pub groups: Groups = Groups {}
+    pub disk_revision: u64 = 0u64
+    pub selected: Option<str> = .None
+    pub pin: Option<Pin> = .None
+
+    pub busy: Busy = .Idle
+    pub watch: Watch = .Off
+    pub probes: Vec<Probe> = []
+    pub update: UpdateState = UpdateState {}
+    pub doctor: DoctorState = .Unknown
+    pub notice: Option<Notice> = .None
+    /// When this process last started an automatic sync (wall seconds).
+    pub auto_sync_started_s: Option<u64> = .None
+    pub last_refresh_ns: u64 = 0u64
+    /// A refresh asked for while one ran; it runs when that one ends.
+    pub refresh_again: bool = false
+    /// The next list document bumps `disk_revision` even when unchanged (a write happened).
+    pub bump_next_list: bool = false
+    /// `(active, running, revision)` the groups were last fetched for.
+    pub groups_key: Option<str> = .None
+
+    pub logs: LogState = LogState {}
+    pub editor: EditorState = EditorState {}
+    pub ip: IpState = IpState {}
+
+    pub next_job: u64 = 1u64
+    pub live: Vec<LiveJob> = []
+    pub requests: Vec<JobRequest> = []
+    pub cancel: Vec<u64> = []
+    pub effects: Vec<Effect> = []
+    pub quit: bool = false
+}
+
+pub fn State.new(move env: Env) -> State {
+    let latency = env.settings.latency_probe_url.clone()
+    let speed = env.settings.speed_test_url.clone()
+    State {
+        cli: env.cli
+        layout: env.layout
+        settings_path: env.settings_path
+        settings: env.settings
+        system_dark: env.system_dark
+        faces: env.faces
+        has_tray: env.has_tray
+        login: env.login
+        window_open: env.window_open
+        latency_url_draft: latency
+        speed_url_draft: speed
+    }
+}
+
+/// The theme this frame draws with.
+pub fn State.theme(s: State) -> Theme { Theme.new(s.settings.theme, s.settings.palette, s.system_dark, s.faces) }
+
+/// No status answer and no failure yet: the first frame must not claim "Disconnected".
+pub fn State.is_probing(s: State) -> bool { s.status.is_none() && s.status_error.is_none() }
+
+pub fn State.is_busy(s: State) -> bool { !(s.busy is .Idle) }
+
+pub fn State.running(s: State) -> bool {
+    if s.status is .Some(st) { st.running } else { false }
+}
+
+/// The profile the service runs, only while it runs.
+pub fn State.live_profile(s: State) -> Option<str> {
+    if s.status is .Some(st) && st.running { return st.profile.clone() }
+    .None
+}
+
+pub fn State.rows(s: State) -> [ProfileRow] { s.profiles.view_of() }
+
+pub fn State.find_row(s: State, name: str) -> Option<ProfileRow> {
+    for r in s.rows() { if r.name == name { return .Some(r.clone()) } }
+    .None
+}
+
+priv fn row_ready(s: State, name: str) -> bool {
+    if s.find_row(name) is .Some(r) { r.ready } else { false }
+}
+
+/// The profile Connect uses: the selection, else the active one, else the first ready one.
+pub fn State.ready_target(s: State) -> Option<str> {
+    if s.selected is .Some(n) && row_ready(s, n) { return .Some(n.clone()) }
+    if s.status is .Some(st) && st.profile is .Some(n) && row_ready(s, n) { return .Some(n.clone()) }
+    for r in s.rows() { if r.ready { return .Some(r.name.clone()) } }
+    .None
+}
+
+/// The operation's target row, when one runs.
+pub fn State.busy_target(s: State) -> Option<str> {
+    match s.busy {
+        .Working { op, .. } => op.target()
+        .Idle => .None
+    }
+}
+
+/// The phase text while an operation runs.
+pub fn State.busy_phase(s: State) -> Option<str> {
+    match s.busy {
+        .Working { phase, .. } => .Some(phase.clone())
+        .Idle => .None
+    }
+}
+
+/// The one service-health fact every surface derives from.
+pub fn State.visual(s: State) -> singswitch.mac.Visual {
+    if s.is_busy() || s.is_probing() { return .Transitioning }
+    if s.status_error.is_some() { return .Broken }
+    if s.status is .Some(st) {
+        if st.broken.is_some() || st.state == .Failed { return .Broken }
+        if st.running { return .Connected }
+    }
+    .Disconnected
+}
+
+/// The tray spins while an operation or the first status probe runs. The animation is native
+/// (Core Animation), so this flag is all the app sends.
+pub fn State.spinning(s: State) -> bool { s.visual() == .Transitioning }
+
+/// The short state name the card and the sidebar show.
+pub fn State.status_label(s: State) -> str {
+    if s.is_probing() { return "Checking…" }
+    match s.visual() {
+        .Transitioning => "Working…"
+        .Broken => "Connection issue"
+        .Connected => "Connected"
+        .Disconnected => "Disconnected"
+    }
+}
+
+/// The reason behind a Broken visual, if one is known.
+pub fn State.issue(s: State) -> Option<str> {
+    if s.status_error is .Some(e) { return .Some(e.clone()) }
+    if s.status is .Some(st) {
+        if st.broken is .Some(b) { return .Some(b.clone()) }
+        if st.state == .Failed { return .Some("sing-box failed. Open Logs for the service output.") }
+    }
+    .None
+}
+
+/// Longest tray tooltip, so an unusual profile name cannot make it unreadable.
+pub const TOOLTIP_CAP: u64 = 120u64
+
+pub fn State.tooltip(s: State) -> str {
+    let text = if s.is_probing() {
+        // The icon is up before the first probe answers; naming a state would be a guess.
+        "SingSwitch"
+    } else if s.busy_phase() is .Some(p) {
+        "SingSwitch · $p"
+    } else if s.issue() is .Some(i) {
+        "SingSwitch · $i"
+    } else if !s.running() {
+        match s.selected {
+            .Some(n) => if row_ready(s, n) { "SingSwitch · Disconnected · $n selected" } else { "SingSwitch · $n needs setup" }
+            .None => "SingSwitch · Disconnected"
+        }
+    } else {
+        match s.live_profile() {
+            .Some(n) => "SingSwitch · Connected to $n"
+            .None => "SingSwitch · Connected"
+        }
+    }
+    clip(text, TOOLTIP_CAP)
+}
+
+/// Which surface is showing, for feedback on actions that did not come from a control.
+pub fn State.origin_for_tab(s: State) -> Origin {
+    if !s.window_open { return .Toolbar }
+    match s.tab {
+        .Connections => .Stage
+        .Editor => .Editor
+        .Logs => .Logs
+        .Nodes => .Stage
+        .Settings => .Settings
+    }
+}
+
+/// The notice to draw on `tab`, if any.
+pub fn State.notice_for_tab(s: State, tab: Tab) -> Option<Notice> {
+    let .Some(n) = s.notice else { return .None }
+    let shown = match n.origin {
+        .Toolbar => true
+        .Stage => tab == .Connections || tab == .Nodes
+        .Editor => tab == .Editor
+        .Logs => tab == .Logs
+        .Settings | .Update => tab == .Settings
+    }
+    if shown { .Some(n.clone()) } else { .None }
+}
+
+/// The latest reading of `kind` for `name`.
+pub fn State.reading(s: State, name: str, kind: ProbeKind) -> Option<Reading> {
+    for p in s.probes { if p.name == name && p.kind == kind { return .Some(p.reading.clone()) } }
+    .None
+}
+
+/// Rows the search keeps, by name or server (ASCII case-insensitive).
+pub fn State.visible_rows(s: State) -> Vec<ProfileRow> {
+    let q = std.text.ascii_lower_str(s.search.trim())
+    let out: Vec<ProfileRow> = []
+    for r in s.rows() {
+        let server = r.server ?? ""
+        if q.is_empty() || std.text.ascii_lower_str(r.name).contains(q) || std.text.ascii_lower_str(server).contains(q) {
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+/// Message plus hints, as the CLI prints them.
+pub fn error_text(e: singswitch.Error) -> str {
+    if e.hints.is_empty() { return e.message.clone() }
+    "${e.message} — ${std.text.join(e.hints, "; ")}"
+}
+
+pub fn count_noun(n: u64, one: str, many: str) -> str { "$n ${if n == 1u64 { one } else { many }}" }

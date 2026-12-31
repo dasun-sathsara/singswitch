@@ -1,0 +1,16 @@
+/// `singswitch-app`: the SingSwitch window and menu-bar tray. It runs every blocking operation
+/// as a `singswitch --json` child process (jobs.blood) and reads the documents in
+/// docs/cli-json.md; only bounded local reads happen inline.
+Package {
+    name: "singswitch-app"
+    src: "."
+    entry: "singswitch_app.main"
+    caps: [.Fs, .Process, .Env, .Clock, .Random, .Stdio]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Random, .Stdio]
+    deps: [
+        Dep { name: "singswitch", caps: [.Fs, .Process, .Env, .Clock, .Random] }
+        Dep { name: "singswitch.mac", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

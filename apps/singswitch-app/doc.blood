@@ -1,0 +1,384 @@
+/// Typed readers for the CLI documents the app consumes (docs/cli-json.md).
+///
+/// The CLI is a separate program, so its output is input like any other: every reader checks
+/// types, bounds sizes, ignores fields it does not know, and turns an error document into the
+/// `singswitch.Error` it carries instead of trusting the shape.
+namespace singswitch_app
+
+/// Largest document the app parses; a bigger one is a broken worker, not a profile list.
+pub const MAX_DOC_BYTES: u64 = 4_194_304u64
+/// Longest string kept from a document (messages, names, hints).
+pub const MAX_TEXT_BYTES: u64 = 4096u64
+/// Most list items read from one document field.
+pub const MAX_ITEMS: u64 = 4096u64
+
+@derive(Copy, Eq, Show)
+pub enum RunState { Running, Stopped, Failed }
+
+/// `status --json`.
+@derive(Eq, Show)
+pub struct Status {
+    pub state: RunState = .Stopped
+    pub profile: Option<str> = .None
+    pub running: bool = false
+    pub tun: Option<str> = .None
+    pub server: Option<str> = .None
+    pub pid: Option<u64> = .None
+    pub missing: Vec<str> = []
+    pub broken: Option<str> = .None
+}
+
+/// One row of `list --json`.
+@derive(Eq, Show)
+pub struct ProfileRow {
+    pub name: str
+    /// The profile the service runs right now.
+    pub active: bool = false
+    /// The profile the active config points at, running or not.
+    pub configured: bool = false
+    pub ready: bool = false
+    pub missing: Vec<str> = []
+    pub server: Option<str> = .None
+    pub tun: Option<str> = .None
+    pub source_url: Option<str> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroupKind { Selector, UrlTest, Other }
+
+@derive(Eq, Show)
+pub struct Group {
+    pub tag: str
+    pub kind: GroupKind = .Other
+    pub selected: Option<str> = .None
+    pub members: Vec<str> = []
+}
+
+/// `groups --json`.
+@derive(Eq, Show)
+pub struct Groups {
+    pub running: bool = false
+    pub live: bool = false
+    pub error: Option<str> = .None
+    pub groups: Vec<Group> = []
+}
+
+@derive(Eq, Show)
+pub struct SyncFailure { pub name: str, pub error: str }
+
+/// `sync --json` (one profile or all).
+@derive(Eq, Show)
+pub struct SyncReport {
+    pub synced: Vec<str> = []
+    pub failed: Vec<SyncFailure> = []
+}
+
+/// `update check --json`.
+@derive(Eq, Show)
+pub struct UpdateInfo {
+    pub current: str = ""
+    pub latest: Option<str> = .None
+    pub available: bool = false
+}
+
+@derive(Eq, Show)
+pub struct DoctorCheck {
+    pub name: str
+    pub ok: bool = false
+    pub detail: str = ""
+    pub hint: str = ""
+}
+
+/// `doctor --json`.
+@derive(Eq, Show)
+pub struct DoctorReport {
+    pub ok: bool = false
+    pub checks: Vec<DoctorCheck> = []
+}
+
+/// One `use --progress` phase line.
+@derive(Copy, Eq, Show)
+pub enum Phase { Validating, UpdatingConfig, RestartingService, VerifyingHealth, RollingBack }
+
+/// The same wording the Rust app showed while a switch ran.
+pub fn Phase.label(p: Phase) -> str {
+    match p {
+        .Validating => "Validating..."
+        .UpdatingConfig => "Updating config..."
+        .RestartingService => "Restarting service..."
+        .VerifyingHealth => "Checking tunnel..."
+        .RollingBack => "Rolling back..."
+    }
+}
+
+/// Parses one document. An error document (`error` string plus numeric `code`) fails with the
+/// error it describes; `edit --allow-invalid` also carries `error` but marks itself with `valid`,
+/// so that one stays a success.
+pub fn read_doc(text: str) -> std.json.Value fails { singswitch.Error } {
+    if text.len() > MAX_DOC_BYTES { fail unreadable("its answer was larger than ${MAX_DOC_BYTES} bytes") }
+    let v = std.json.Value.parse(text) catch { e => fail unreadable("its answer was not JSON (${e})") }
+    if !v.is_object() { fail unreadable("its answer was not a JSON object") }
+    if error_in(v) is .Some(e) { fail e }
+    v
+}
+
+priv fn unreadable(why: str) -> singswitch.Error {
+    singswitch.Error.general("the SingSwitch command-line tool gave an answer the app cannot read: $why")
+        .with_hint("reinstall SingSwitch so the app and its command-line tool match")
+}
+
+priv fn error_in(v: std.json.Value) -> Option<singswitch.Error> {
+    let .Some(message) = text_field(v, "error") else { return .None }
+    let .Some(code) = singswitch.json.u64_field(v, "code") else { return .None }
+    if singswitch.json.has(v, "valid") { return .None }
+    let code_u8 = if code > 255u64 { 1u8 } else { code.to_u8() }
+    let e = singswitch.Error.new(singswitch.ExitCode.from_u8(code_u8), message)
+    for h in text_list(v, "hints") { e = e.with_hint(h) }
+    .Some(e)
+}
+
+/// `s` cut to at most `max` bytes on a character boundary, with an ellipsis when cut.
+pub fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let end = s.floor_char_boundary(max)
+    let out = s[0u64..end].clone()
+    out.push("…")
+    out
+}
+
+/// A string member, clipped; `.None` when missing, null, or not a string.
+pub fn text_field(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(s) = singswitch.json.str_field(v, key) else { return .None }
+    .Some(clip(s, MAX_TEXT_BYTES))
+}
+
+/// A string member that is present and non-empty.
+pub fn nonempty_field(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(s) = text_field(v, key) else { return .None }
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+/// The string items of a list member (non-strings skipped, bounded).
+pub fn text_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(f) = singswitch.json.field(v, key) else { return out }
+    for item in singswitch.json.items(f) {
+        if out.len() >= MAX_ITEMS { break }
+        if item is .Str { value } { out.push(clip(value, MAX_TEXT_BYTES)) }
+    }
+    out
+}
+
+priv fn flag(v: std.json.Value, key: str) -> bool { singswitch.json.bool_field(v, key) ?? false }
+
+priv fn number_f64(v: std.json.Value, key: str) -> Option<f64> {
+    let .Some(f) = singswitch.json.field(v, key) else { return .None }
+    let .Some(n) = f.as_f64() else { return .None }
+    if std.f64.is_finite(n) && n >= 0.0 { .Some(n) } else { .None }
+}
+
+priv fn object_items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(f) = singswitch.json.field(v, key) else { return out }
+    for item in singswitch.json.items(f) {
+        if out.len() >= MAX_ITEMS { break }
+        if item.is_object() { out.push(item.clone()) }
+    }
+    out
+}
+
+priv fn missing_field(what: str, key: str) -> singswitch.Error {
+    unreadable("the $what document has no `$key`")
+}
+
+pub fn parse_status(v: std.json.Value) -> Status fails { singswitch.Error } {
+    let .Some(state) = text_field(v, "state") else { fail missing_field("status", "state") }
+    let run = if state == "running" { RunState.Running } else if state == "error" { RunState.Failed } else { RunState.Stopped }
+    Status {
+        state: run
+        profile: nonempty_field(v, "profile")
+        running: flag(v, "running")
+        tun: nonempty_field(v, "tun")
+        server: nonempty_field(v, "server")
+        pid: singswitch.json.u64_field(v, "pid")
+        missing: text_list(v, "missing")
+        broken: nonempty_field(v, "broken")
+    }
+}
+
+/// `list --json`. Rows without a valid profile name are dropped: the app passes names back to
+/// the CLI as arguments, so it only keeps the ones the core would accept.
+pub fn parse_list(v: std.json.Value) -> Vec<ProfileRow> fails { singswitch.Error } {
+    if !singswitch.json.has(v, "profiles") { fail missing_field("list", "profiles") }
+    let rows: Vec<ProfileRow> = []
+    for p in object_items(v, "profiles") {
+        let .Some(name) = text_field(p, "name") else { continue }
+        if !singswitch.profile.is_valid_name(name) { continue }
+        rows.push(ProfileRow {
+            name
+            active: flag(p, "active")
+            configured: flag(p, "configured")
+            ready: flag(p, "ready")
+            missing: text_list(p, "missing")
+            server: nonempty_field(p, "server")
+            tun: nonempty_field(p, "tun")
+            source_url: nonempty_field(p, "source_url")
+        })
+    }
+    rows
+}
+
+pub fn parse_groups(v: std.json.Value) -> Groups {
+    let groups: Vec<Group> = []
+    for g in object_items(v, "groups") {
+        let .Some(tag) = nonempty_field(g, "tag") else { continue }
+        let kind_text = text_field(g, "kind") ?? ""
+        let kind = if kind_text == "selector" { GroupKind.Selector } else if kind_text == "urltest" || kind_text == "url_test" { GroupKind.UrlTest } else { GroupKind.Other }
+        groups.push(Group { tag, kind, selected: nonempty_field(g, "selected"), members: text_list(g, "members") })
+    }
+    Groups { running: flag(v, "running"), live: flag(v, "live"), error: nonempty_field(v, "error"), groups: move groups }
+}
+
+pub fn parse_sync(v: std.json.Value) -> SyncReport {
+    let failed: Vec<SyncFailure> = []
+    for f in object_items(v, "failed") {
+        let .Some(name) = text_field(f, "name") else { continue }
+        failed.push(SyncFailure { name, error: text_field(f, "error") ?? "unknown error" })
+    }
+    SyncReport { synced: text_list(v, "synced"), failed: move failed }
+}
+
+pub fn parse_update(v: std.json.Value) -> UpdateInfo {
+    UpdateInfo { current: text_field(v, "current") ?? "", latest: nonempty_field(v, "latest"), available: flag(v, "available") }
+}
+
+/// `update apply --json`: the version now installed.
+pub fn parse_installed(v: std.json.Value) -> str fails { singswitch.Error } {
+    let .Some(version) = nonempty_field(v, "installed") else { fail missing_field("update apply", "installed") }
+    version
+}
+
+/// `version --json`: the managed sing-box version, `.None` when it is not installed.
+pub fn parse_version(v: std.json.Value) -> Option<str> { nonempty_field(v, "sing_box") }
+
+pub fn parse_doctor(v: std.json.Value) -> DoctorReport {
+    let checks: Vec<DoctorCheck> = []
+    for c in object_items(v, "checks") {
+        let .Some(name) = nonempty_field(c, "name") else { continue }
+        checks.push(DoctorCheck { name, ok: flag(c, "ok"), detail: text_field(c, "detail") ?? "", hint: text_field(c, "hint") ?? "" })
+    }
+    DoctorReport { ok: flag(v, "ok"), checks: move checks }
+}
+
+/// `probe NAME` latency, in milliseconds.
+pub fn parse_latency(v: std.json.Value) -> f64 fails { singswitch.Error } {
+    let .Some(ms) = number_f64(v, "latency_ms") else { fail missing_field("probe", "latency_ms") }
+    ms
+}
+
+/// `probe NAME --speed` throughput, in megabits per second.
+pub fn parse_speed(v: std.json.Value) -> f64 fails { singswitch.Error } {
+    let .Some(mbps) = number_f64(v, "mbps") else { fail missing_field("probe", "mbps") }
+    mbps
+}
+
+/// `ip --json`: the public egress lookup.
+pub fn parse_ip_info(v: std.json.Value) -> singswitch.ip.Info {
+    singswitch.ip.Info {
+        ip: text_field(v, "ip") ?? ""
+        city: text_field(v, "city") ?? ""
+        r#region: text_field(v, "region") ?? ""
+        country: text_field(v, "country") ?? ""
+        location: text_field(v, "loc") ?? ""
+        network: text_field(v, "org") ?? ""
+        postal: text_field(v, "postal") ?? ""
+        timezone: text_field(v, "timezone") ?? ""
+    }
+}
+
+/// `edit --json`: the verdict and readiness of the saved profile.
+@derive(Eq, Show)
+pub struct EditResult {
+    pub reloaded: bool = false
+    pub ready: bool = false
+    pub valid: bool = true
+    pub message: str = ""
+    pub missing: Vec<str> = []
+}
+
+pub fn parse_edit(v: std.json.Value) -> EditResult {
+    EditResult {
+        reloaded: flag(v, "reloaded")
+        ready: flag(v, "ready")
+        valid: bool_field_default(v, "valid", true)
+        message: text_field(v, "message") ?? ""
+        missing: text_list(v, "missing")
+    }
+}
+
+priv fn bool_field_default(v: std.json.Value, key: str, fallback: bool) -> bool {
+    singswitch.json.bool_field(v, key) ?? fallback
+}
+
+/// `logs --json` when not following: `{ "lines": [...] }`.
+pub fn parse_log_lines(v: std.json.Value) -> Vec<str> {
+    text_list(v, "lines")
+}
+
+/// One `logs --follow --json` line: `{ "line": "..." }` or `{ "gap": "..." }`.
+pub fn parse_log_event(v: std.json.Value) -> Option<str> {
+    if str_field(v, "line") is .Some(line) { return .Some(line) }
+    if str_field(v, "gap").is_some() { return .Some("── log rotated or truncated ──") }
+    .None
+}
+
+priv fn str_field(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(x) = singswitch.json.str_field(v, key) else { return .None }
+    .Some(clip(x, MAX_TEXT_BYTES))
+}
+
+/// A `use --progress` phase line, `.None` for any other line (the final document included).
+pub fn parse_phase(v: std.json.Value) -> Option<Phase> {
+    let .Some(p) = text_field(v, "phase") else { return .None }
+    if p == "validating" { .Some(.Validating) }
+    else if p == "updating_config" { .Some(.UpdatingConfig) }
+    else if p == "restarting_service" { .Some(.RestartingService) }
+    else if p == "verifying_health" { .Some(.VerifyingHealth) }
+    else if p == "rolling_back" { .Some(.RollingBack) }
+    else { .None }
+}
+
+/// Splits a byte stream into complete top-level JSON objects, so JSON Lines and pretty-printed
+/// documents read the same way. Returns the objects and how many bytes they used; the rest is
+/// an incomplete tail to keep for the next read. Bytes outside objects are skipped.
+pub fn split_objects(bytes: [u8]) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let depth: u64 = 0u64
+    let in_str = false
+    let escaped = false
+    let start: u64 = 0u64
+    let used: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b = bytes[i]
+        if in_str {
+            if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { in_str = false }
+        } else if b == '"' {
+            if depth > 0u64 { in_str = true }
+        } else if b == '{' {
+            if depth == 0u64 { start = i }
+            depth += 1u64
+        } else if b == '}' && depth > 0u64 {
+            depth -= 1u64
+            if depth == 0u64 {
+                let text = std.text.from_utf8_lossy(bytes[start..i + 1u64])
+                out.push(text)
+                used = i + 1u64
+            }
+        } else if depth == 0u64 {
+            used = i + 1u64
+        }
+        i += 1u64
+    }
+    (out, used)
+}

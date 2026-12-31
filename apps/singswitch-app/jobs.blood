@@ -1,0 +1,271 @@
+/// The job runner: child processes for everything that may block.
+///
+/// UI state only holds `JobRequest`s and the ids of jobs in flight. The main loop owns the
+/// linear `std.sys.IoChild`s (they cannot live in `Runner` state), spawns requests, and polls
+/// the children without blocking once per turn. Output is split into complete JSON objects:
+/// streaming jobs report each object as a `JobEvent.Line`, and every job ends with one
+/// `JobEvent.End` carrying its last document or the failure that stopped it.
+namespace singswitch_app
+
+/// How a job's intermediate documents are delivered.
+@derive(Copy, Eq, Show)
+pub enum StreamMode {
+    /// Only the final document matters.
+    Final
+    /// Every object but the last is a progress line (`use --progress`); the last is the result.
+    Progress
+    /// Every object is delivered as it arrives (`logs --follow`).
+    Lines
+}
+
+/// A child the state wants started. `program` is an absolute path.
+@derive(Eq, Show)
+pub struct JobRequest {
+    pub id: u64
+    pub program: str
+    pub args: Vec<str>
+    pub stdin: Option<str> = .None
+    pub stream: StreamMode = .Final
+    /// Killed after this long; `0` means no limit (follow streams).
+    pub timeout_ns: u64 = 60_000_000_000u64
+    /// Left running when the app quits: killing a profile switch half way is worse than
+    /// letting the CLI finish (it rolls back on its own).
+    pub detach_on_quit: bool = false
+}
+
+/// How a job ended.
+@derive(Eq, Show)
+pub enum JobEnd {
+    /// The last complete JSON object the child wrote (may be an error document).
+    Doc { text: str, exit_code: i64 }
+    /// No usable document: the child could not start, wrote nothing, timed out, or was too loud.
+    Failed { error: singswitch.Error }
+}
+
+@derive(Eq, Show)
+pub enum JobEvent {
+    Line { id: u64, text: str }
+    End { id: u64, end: JobEnd }
+}
+
+/// Bookkeeping for one live child, kept in a `Vec` parallel to the linear child list.
+pub struct ChildMeta {
+    id: u64
+    program: str
+    stream: StreamMode
+    deadline_ns: u64
+    detach_on_quit: bool
+    buf: std.bytes.Bytes
+    /// The newest complete object, held back in `Progress` mode until a later one or the exit.
+    held: Option<str> = .None
+    /// The newest complete object seen so far (the final document in `Final` mode).
+    last: Option<str> = .None
+}
+
+/// Chunks read per child per turn, so one chatty child cannot hold up the loop.
+priv const READS_PER_TURN: u64 = 16u64
+
+/// Starts `req`. A spawn failure becomes an immediate `End`, never a trap.
+pub fn spawn_job(mut kids: Vec<std.sys.IoChild>, mut meta: Vec<ChildMeta>, move req: JobRequest, now_ns: u64, mut events: Vec<JobEvent>) needs { std.sys.Process } {
+    let cmd = std.sys.command(req.program)
+    for a in req.args { std.sys.arg(mut cmd, a) }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    match move spawned {
+        .Err(e) => events.push(.End { id: req.id, end: .Failed { error: spawn_error(req.program, e) } })
+        .Ok(c) => {
+            let child = move c
+            if req.stdin is .Some(text) {
+                let wrote = try child.write_all(text)
+                if wrote is .Err(e) {
+                    child.abort()
+                    events.push(.End { id: req.id, end: .Failed { error: singswitch.Error.from_io(e) } })
+                    return
+                }
+            }
+            child.close_stdin()
+            let deadline = if req.timeout_ns == 0u64 { 0u64 } else { now_ns + req.timeout_ns }
+            kids.push_linear(move child)
+            meta.push(ChildMeta { id: req.id, program: req.program.clone(), stream: req.stream, deadline_ns: deadline, detach_on_quit: req.detach_on_quit, buf: std.bytes.Bytes.new() })
+        }
+    }
+}
+
+/// What a missing or unstartable worker means to the person looking at the window.
+pub fn spawn_error(program: str, e: std.sys.IoError) -> singswitch.Error {
+    if e.kind is .NotFound {
+        return singswitch.Error.general("the SingSwitch command-line tool is missing: $program")
+            .with_hint("reinstall SingSwitch, or set SINGSWITCH_CLI to a singswitch binary")
+            .with_kind(.ProgramMissing { program: program.clone() })
+    }
+    singswitch.Error.general("could not start $program: $e")
+        .with_hint("reinstall SingSwitch, or set SINGSWITCH_CLI to a singswitch binary")
+}
+
+/// Polls every child once without blocking and reports what happened.
+pub fn poll_jobs(mut kids: Vec<std.sys.IoChild>, mut meta: Vec<ChildMeta>, now_ns: u64, mut events: Vec<JobEvent>) needs { std.sys.Process } {
+    let old = std.mem.replace(mut kids, Vec.new_linear<std.sys.IoChild>())
+    let old_meta = std.mem.take(mut meta)
+    let i: u64 = 0u64
+    Vec.drain_with(move old) { move c =>
+        let m = std.mem.replace(mut old_meta[i], empty_meta())
+        i += 1u64
+        let child = move c
+        let failure = read_available(mut child, mut m)
+        split_ready(mut m, mut events)
+        if failure is .Some(e) {
+            child.abort()
+            events.push(.End { id: m.id, end: .Failed { error: e } })
+        } else if m.deadline_ns != 0u64 && now_ns > m.deadline_ns {
+            child.abort()
+            events.push(.End { id: m.id, end: .Failed { error: singswitch.Error.general("the SingSwitch command-line tool did not answer in time") } })
+        } else {
+            let exited = try child.try_wait()
+            match exited {
+                .Ok(.Some(_)) => finish(move child, move m, mut events)
+                .Ok(.None) => {
+                    kids.push_linear(move child)
+                    meta.push(move m)
+                }
+                .Err(e) => {
+                    child.abort()
+                    events.push(.End { id: m.id, end: .Failed { error: singswitch.Error.from_io(e) } })
+                }
+            }
+        }
+    }
+}
+
+priv fn empty_meta() -> ChildMeta {
+    ChildMeta { id: 0u64, program: "", stream: .Final, deadline_ns: 0u64, detach_on_quit: false, buf: std.bytes.Bytes.new() }
+}
+
+/// Reads what the child has written so far; `.Some` when the job must stop.
+priv fn read_available(mut c: std.sys.IoChild, mut m: ChildMeta) -> Option<singswitch.Error> {
+    for _ in 0u64..READS_PER_TURN {
+        let got = try c.read_stdout_within(mut m.buf, 0u64)
+        match got {
+            .Ok(n) => if n == 0u64 { return .None }
+            .Err(e) => {
+                if e.kind is .TimedOut { return .None }
+                return .Some(singswitch.Error.from_io(e))
+            }
+        }
+        if m.buf.len() > MAX_DOC_BYTES {
+            return .Some(singswitch.Error.general("the SingSwitch command-line tool wrote more than ${MAX_DOC_BYTES} bytes").with_kind(.TooLarge { limit: MAX_DOC_BYTES }))
+        }
+    }
+    .None
+}
+
+/// Moves complete objects out of the buffer and emits the ones the stream mode wants now.
+priv fn split_ready(mut m: ChildMeta, mut events: Vec<JobEvent>) {
+    let (objects, used) = split_objects(m.buf.view_of())
+    if used > 0u64 {
+        let rest = m.buf.view_of()[used..m.buf.len()].to_vec()
+        m.buf.clear()
+        m.buf.push_bytes(rest)
+    }
+    for o in move objects {
+        match m.stream {
+            .Final => m.last = .Some(o)
+            .Lines => events.push(.Line { id: m.id, text: o })
+            .Progress => {
+                if std.mem.replace(mut m.held, .Some(o)) is .Some(prev) { events.push(.Line { id: m.id, text: prev }) }
+            }
+        }
+    }
+}
+
+/// Reaps an exited child and emits its end.
+priv fn finish(move c: std.sys.IoChild, move m: ChildMeta, mut events: Vec<JobEvent>) needs { std.sys.Process } {
+    let meta = move m
+    let closed = try c.close()
+    let (code, stderr) = match move closed {
+        .Ok(out) => {
+            meta.buf.push_str(out.stdout)
+            (exit_code_of(out.status), out.stderr)
+        }
+        .Err(e) => {
+            events.push(.End { id: meta.id, end: .Failed { error: singswitch.Error.from_io(e) } })
+            return
+        }
+    }
+    let mode = meta.stream
+    if mode is .Lines {
+        split_ready(mut meta, mut events)
+        events.push(.End { id: meta.id, end: no_document(meta.program, code, stderr) })
+        return
+    }
+    // Everything still buffered is complete now, so the newest object is the result.
+    meta.stream = .Final
+    if std.mem.take(mut meta.held) is .Some(h) { meta.last = .Some(h) }
+    split_ready(mut meta, mut events)
+    if std.mem.take(mut meta.last) is .Some(text) {
+        events.push(.End { id: meta.id, end: .Doc { text, exit_code: code } })
+    } else {
+        events.push(.End { id: meta.id, end: no_document(meta.program, code, stderr) })
+    }
+}
+
+priv fn exit_code_of(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64()
+        .Signal { number } => -(number.to_i64())
+        .Unknown => -1
+    }
+}
+
+/// The end of a job that wrote no document: a clean exit is fine for line streams; anything
+/// else is reported with the tail of its stderr as the cause.
+priv fn no_document(program: str, code: i64, stderr: str) -> JobEnd {
+    if code == 0 { return .Doc { text: "{}", exit_code: 0 } }
+    let tail = clip(singswitch.first_line(stderr.trim()), 400u64)
+    let what = if code < 0 { "was stopped by signal ${-code}" } else { "exited with status $code" }
+    let e = singswitch.Error.general("$program $what without a result")
+    .Failed { error: if tail.is_empty() { e } else { e.with_cause(tail) } }
+}
+
+/// Kills the children `ids` names (the state no longer wants their results).
+pub fn cancel_jobs(mut kids: Vec<std.sys.IoChild>, mut meta: Vec<ChildMeta>, ids: [u64]) needs { std.sys.Process } {
+    if ids.len == 0u64 { return }
+    let old = std.mem.replace(mut kids, Vec.new_linear<std.sys.IoChild>())
+    let old_meta = std.mem.take(mut meta)
+    let i: u64 = 0u64
+    Vec.drain_with(move old) { move c =>
+        let m = std.mem.replace(mut old_meta[i], empty_meta())
+        i += 1u64
+        if !has_id(ids, m.id) {
+            kids.push_linear(move c)
+            meta.push(move m)
+        } else {
+            c.abort()
+        }
+    }
+}
+
+priv fn has_id(ids: [u64], id: u64) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+/// Longest the app waits at quit for a switch that is already running.
+pub const QUIT_WAIT_NS: u64 = 120_000_000_000u64
+
+/// On quit: let the children that change the system finish (bounded), kill the rest. Detaching
+/// is not enough: the child's stdout pipe closes with this process and its next progress line
+/// would end it by `SIGPIPE` half way through a switch.
+pub fn release_jobs(move kids: Vec<std.sys.IoChild>, move meta: Vec<ChildMeta>) needs { std.sys.Process } {
+    let i: u64 = 0u64
+    Vec.drain_with(move kids) { move c =>
+        let keep = i < meta.len() && meta[i].detach_on_quit
+        i += 1u64
+        let child = move c
+        let done = keep && ((try child.wait_within(QUIT_WAIT_NS)) is .Ok(.Some(_)))
+        if done {
+            let closed = try child.close()
+            let _ = closed.is_ok()
+        } else {
+            child.abort()
+        }
+    }
+}

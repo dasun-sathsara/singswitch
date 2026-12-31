@@ -36,13 +36,33 @@ The app's main thread runs `ui.app.Runner`, which pumps AppKit. It never blocks.
   (`docs/cli-json.md`) that both scripts and the app read, crash isolation, and no shared
   mutable state across threads. The CLI's exit code and JSON error body carry the same
   `singswitch.Error` the app shows.
-- **Inline work.** Reading and parsing profile files, the form model, readiness, and log-tail
-  reads happen inline: they are bounded local reads.
+- **Inline work.** Reading and parsing profile files, the form model, readiness, and clipboard
+  writes happen inline: they are bounded local reads/OS calls. Log tails, validation, public IP
+  lookups, and saves are jobs.
 - **Tray.** `singswitch.mac` owns an `NSStatusItem` and its `NSMenu`. The app pushes a menu
   model and a visual state; the native side owns drawing and animation (a Core Animation
   keyframe track, so a busy main thread cannot stutter it). Clicks land in a native queue and a
   self-pipe whose read end the app registers with `Shell.fd`, so a click wakes the loop
   without polling.
+
+## App modules (`apps/singswitch-app`)
+
+| File | Contents |
+| --- | --- |
+| `main.blood` | `ui.app.Runner` entry, window/tray shell, job pump, effects (profile read, clipboard), tray sync |
+| `state.blood`, `msg.blood` | One state value and a pure `update(mut State, Msg)` |
+| `ops.blood` | Job orchestration: refresh, switch, sync, probes, update, logs, editor, IP |
+| `jobs.blood` | Child-process runner outside UI state; streams final documents, progress phases, and JSON Lines |
+| `doc.blood` | Typed readers for every CLI document |
+| `view.blood`, `connections.blood`, `editor.blood`, `logs.blood`, `nodes.blood`, `settings_view.blood` | Views |
+| `widgets.blood`, `theme.blood` | Aster/Slate/Ember themes, Geist faces, shared controls |
+| `tray.blood` | Tray menu/tooltip model pushed to `singswitch.mac` |
+| `settings.blood` | Reads and writes the Rust app's `ui-settings.json` schema |
+| `snap.blood`, `fixtures.blood` | Headless PNG snapshots and test fixtures |
+
+The Editor has a guided form over `singswitch.form.Model` and a JSON tab; the Logs view follows the
+CLI's JSON Lines stream and keeps 5,000 records per stream; the Nodes view switches selector
+members over the Clash API; the Connections view shows the public egress IP.
 
 ## Core modules (`pkg/singswitch`)
 

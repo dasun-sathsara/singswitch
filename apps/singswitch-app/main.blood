@@ -1,0 +1,241 @@
+/// Entry point and main loop: the `ui.app.Runner` window, the tray, and the job pump.
+///
+/// `blood build singswitch_app.main -o singswitch-app`. `--background` (or `--minimized`)
+/// starts with only the tray, as a login item does.
+namespace singswitch_app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, singswitch.mac.TraySys, singswitch.mac.AppSys } {
+        provide { singswitch.mac.Tray.Live, singswitch.mac.App.Live } {
+            run_app()
+        }
+    }
+}
+
+priv fn report(what: str, detail: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("singswitch-app: $what: $detail")
+}
+
+/// The worker: `SINGSWITCH_CLI` when it names an absolute path, else the `singswitch` binary
+/// beside this one (both live in `Contents/MacOS` in the bundle).
+pub fn cli_path(override_path: Option<str>, exe: Option<str>) -> str {
+    if override_path is .Some(p) && p.starts_with("/") { return p.clone() }
+    if exe is .Some(e) && (try std.path.parent(e)) is .Ok(dir) { return std.path.join(dir, "singswitch") }
+    "/Applications/SingSwitch.app/Contents/MacOS/singswitch"
+}
+
+/// Where the bundled Geist files may be: an explicit folder, the bundle's Resources, or a
+/// `fonts` folder beside the binary.
+pub fn font_dirs(override_dir: Option<str>, exe: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if override_dir is .Some(d) && d.starts_with("/") { out.push(d.clone()) }
+    if exe is .Some(e) && (try std.path.parent(e)) is .Ok(dir) {
+        out.push(std.path.normalize(std.path.join(dir, "../Resources/fonts")))
+        out.push(std.path.join(dir, "fonts"))
+    }
+    out
+}
+
+pub const GEIST_FILES: [str; 4] = ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-Bold.ttf", "GeistMono-Regular.ttf"]
+
+/// The first folder holding every Geist file, if any.
+pub fn find_font_dir(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
+    for d in dirs {
+        let all = for f in GEIST_FILES { if !(std.sys.Fs.exists(std.path.join(d, f)) ?? false) { break false } } else { true }
+        if all { return .Some(d.clone()) }
+    }
+    .None
+}
+
+/// Registers Geist with the runner, or keeps the system faces when the files are missing.
+priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, exe: Option<str>) -> Faces needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
+    let .Some(dir) = find_font_dir(font_dirs(std.sys.Env.var("SINGSWITCH_FONTS_DIR"), exe).view_of()) else { return Faces {} }
+    r.font(FACE_GEIST, std.path.join(dir, GEIST_FILES[0]), 0u8)
+    r.font(FACE_GEIST_MEDIUM, std.path.join(dir, GEIST_FILES[1]), 1u8)
+    r.font(FACE_GEIST_BOLD, std.path.join(dir, GEIST_FILES[2]), 3u8)
+    r.font(FACE_GEIST_MONO, std.path.join(dir, GEIST_FILES[3]), 0u8)
+    Faces.geist()
+}
+
+priv fn launched_in_background() -> bool needs { std.sys.Env } {
+    for a in std.os.args() { if a == "--background" || a == "--minimized" { return true } }
+    false
+}
+
+/// The Runner `shell`: the window only while it is open, the tray fd, and timers. The 30 ms
+/// pump timer exists only while a job is live, so an idle app does not poll.
+pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, tray_fd: i32) {
+    if s.window_open {
+        let t = s.theme()
+        sh.window_with(.Main, "SingSwitch", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: s.settings.window_width, h: s.settings.window_height }
+                min: .Some(ui.Size { w: MIN_WINDOW_WIDTH, h: MIN_WINDOW_HEIGHT })
+            }
+            theme: if t.dark { .Dark } else { .Light }
+        })
+        // Closing the window hides the app into the tray instead of quitting.
+        sh.on_close(.WindowClosed)
+    }
+    sh.on_quit(.Quit)
+    if tray_fd >= 0i32 { sh.fd(tray_fd, .TrayWake) }
+    if !s.live.is_empty() || !s.requests.is_empty() { sh.every("jobs", std.time.millis(30), .PumpJobs) }
+    sh.every("tick", if s.window_open { std.time.seconds(5) } else { std.time.seconds(60) }, .Tick)
+}
+
+priv fn stamp_clock(mut s: State) needs { std.sys.Clock } {
+    let wall = std.time.wall_ns()
+    s.clock = Clock { mono_ns: std.sys.Clock.now(), wall_s: if wall > 0 { (wall / 1_000_000_000).to_u64() } else { 0u64 } }
+}
+
+/// Spawns requested jobs, polls live ones, and applies what they reported. Returns whether
+/// the state changed.
+priv fn pump(mut s: State, mut kids: Vec<std.sys.IoChild>, mut meta: Vec<ChildMeta>) -> bool needs { std.sys.Process } {
+    let events: Vec<JobEvent> = []
+    let cancel = std.mem.take(mut s.cancel)
+    cancel_jobs(mut kids, mut meta, cancel.view_of())
+    let requests = std.mem.take(mut s.requests)
+    let spawned = !requests.is_empty()
+    for req in move requests { spawn_job(mut kids, mut meta, move req, s.clock.mono_ns, mut events) }
+    if kids.len() > 0u64 { poll_jobs(mut kids, mut meta, s.clock.mono_ns, mut events) }
+    let changed = spawned || !events.is_empty()
+    for e in move events {
+        match move e {
+            .Line { id, text } => update(mut s, .JobLine { id, text })
+            .End { id, end } => update(mut s, .JobDone { id, end })
+        }
+    }
+    changed
+}
+
+priv fn login_error(e: singswitch.mac.Error) -> str {
+    match e {
+        .Unbundled => "Open at login needs SingSwitch to run from its app bundle."
+        .Unsupported => "Open at login needs macOS 13 or later."
+        _ => "Could not change Open at login: $e"
+    }
+}
+
+/// Runs the host work `update` queued. Returns whether the state changed.
+priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, singswitch.mac.App } {
+    if s.effects.is_empty() { return false }
+    let save = false
+    for e in move std.mem.take(mut s.effects) {
+        match e {
+            .Activate => singswitch.mac.App.activate() catch { x => report("activate", "$x") }
+            .SaveSettings => save = true
+            .SetLoginItem { enabled } => {
+                let error: Option<str> = try { singswitch.mac.App.set_login_item(enabled)?; Option<str>.None } catch { x => .Some(login_error(x)) }
+                update(mut s, .LoginSettled { login: singswitch.mac.App.login_item(), error })
+            }
+            .LoadEditor => {
+                if s.editor.loading_name is .Some(name) {
+                    let res: Result<str, singswitch.Error> = try singswitch.profile.read(s.layout.profiles_dir, name)
+                    match move res {
+                        .Ok(content) => update(mut s, .EditorLoaded { name: name.clone(), content: move content })
+                        .Err(e) => update(mut s, .EditorLoadFailed { name: name.clone(), message: error_text(e) })
+                    }
+                }
+            }
+            .CopyText { text } => {
+                let _ = r.with_window(.Main, { mut sh => let _ = sh.clipboard_write(text) })
+            }
+        }
+    }
+    // `LoginSettled` queues one more save; it is covered by this one.
+    s.effects.retain { e => !(e is .SaveSettings) }
+    if save || !s.effects.is_empty() {
+        let error: Option<str> = try { save_settings(s.settings_path, s.settings)?; Option<str>.None } catch { x => .Some(error_text(x)) }
+        if error.is_some() { update(mut s, .SettingsSaved { error }) }
+    }
+    true
+}
+
+/// Pushes what changed to the tray.
+priv fn sync_tray(s: State, mut shown: TrayShown) needs { singswitch.mac.Tray, std.sys.Stdio } {
+    let (visual, tooltip, menu) = tray_diff(shown, s)
+    if visual is .Some((v, spin)) {
+        let ok = try singswitch.mac.Tray.set_visual(v, spin)
+        match ok {
+            .Ok(_) => { shown.visual = .Some(v); shown.spinning = spin }
+            .Err(e) => report("tray visual", "$e")
+        }
+    }
+    if tooltip is .Some(tip) {
+        let ok = try singswitch.mac.Tray.set_tooltip(tip)
+        match ok {
+            .Ok(_) => shown.tooltip = tip.clone()
+            .Err(e) => report("tray tooltip", "$e")
+        }
+    }
+    if move menu is .Some(m) {
+        let ok = try singswitch.mac.Tray.set_menu(m.items.view_of())
+        match ok {
+            .Ok(_) => { shown.menu = m; shown.has_menu = true }
+            .Err(e) => report("tray menu", "$e")
+        }
+    }
+}
+
+/// Turns queued tray events into messages. Returns whether any arrived.
+priv fn drain_tray(mut s: State, shown: TrayShown) -> bool needs { singswitch.mac.Tray } {
+    let any = false
+    while singswitch.mac.Tray.next_event() is .Some(ev) {
+        any = true
+        match ev {
+            .Clicked { tag } => if shown.menu.action(tag) is .Some(a) { update(mut s, a.msg()) }
+            .AppearanceChanged { dark } => update(mut s, .Appearance { dark })
+            .MenuOpened | .MenuClosed | .ReduceMotionChanged { .. } => {}
+        }
+    }
+    any
+}
+
+priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.WindowHost, singswitch.mac.Tray, singswitch.mac.App } {
+    let exe: Option<str> = try { .Some(singswitch.mac.App.executable_path()?) } catch { e => { report("executable path", "$e"); .None } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = settings_path(home)
+    let tray_fd: i32 = try { singswitch.mac.Tray.open()? } catch { e => { report("tray", "$e"); -1i32 } }
+    let has_tray = tray_fd >= 0i32
+    let r = ui.app.Runner.open<Win, Msg>()
+    r.set_quit_policy(.Explicit)
+    let faces = register_fonts(mut r, exe)
+    let s = State.new(Env {
+        cli: cli_path(std.sys.Env.var("SINGSWITCH_CLI"), exe)
+        layout: singswitch.Layout.detect()
+        settings_path: path.clone()
+        settings: load_settings(path)
+        system_dark: singswitch.mac.App.dark_mode()
+        faces
+        has_tray
+        // Without a tray a hidden window could never come back.
+        window_open: !has_tray || !launched_in_background()
+        login: singswitch.mac.App.login_item()
+    })
+    start_up(mut s)
+    let kids = Vec.new_linear<std.sys.IoChild>()
+    let meta: Vec<ChildMeta> = []
+    let shown = TrayShown {}
+    let dock: Option<bool> = .None
+    loop {
+        stamp_clock(mut s)
+        let changed = pump(mut s, mut kids, mut meta)
+        if has_tray && drain_tray(mut s, shown) { changed = true }
+        if run_effects(mut s, mut r) { changed = true }
+        if changed { r.invalidate_all() }
+        if has_tray { sync_tray(s, mut shown) }
+        // The Dock icon shows while the window does; with only the tray left the app is an
+        // accessory, like other menu-bar apps.
+        if !(dock is .Some(d) && d == s.window_open) {
+            singswitch.mac.App.set_dock_visible(s.window_open) catch { e => report("dock", "$e") }
+            dock = .Some(s.window_open)
+        }
+        if s.quit { r.request_quit() }
+        let more = r.next(mut s, { st, mut sh => shell(st, mut sh, tray_fd) }, draw_window, update_cmds)
+        if !more { break }
+    }
+    release_jobs(move kids, move meta)
+    r.close()
+    if has_tray { singswitch.mac.Tray.close() }
+    0u8
+}

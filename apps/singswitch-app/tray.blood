@@ -1,0 +1,167 @@
+/// The menu-bar menu, as a pure function of the state.
+///
+/// `build_menu` returns the rows and a tag table: a row's tag is its index in `actions` plus
+/// one, so a click maps back to exactly the action of the menu the user saw. The main loop
+/// pushes the menu, visual, and tooltip to `singswitch.mac.Tray` only when they change.
+namespace singswitch_app
+
+/// Everyday switches stay one click away; larger libraries go into a submenu.
+pub const INLINE_PROFILE_LIMIT: u64 = 4u64
+
+@derive(Eq, Show)
+pub enum TrayAction {
+    Connect { name: str }
+    Disconnect
+    SetUp { name: str }
+    ViewLogs
+    SelectMember { group: str, member: str }
+    Open
+    Quit
+}
+
+pub fn TrayAction.msg(a: TrayAction) -> Msg {
+    match a {
+        .Connect { name } => .Connect { name: name.clone(), origin: .Toolbar }
+        .Disconnect => .Disconnect
+        .SetUp { name } => .EditProfile { name: name.clone() }
+        .ViewLogs => .ViewLogs
+        .SelectMember { group, member } => .SelectMember { group: group.clone(), member: member.clone() }
+        .Open => .OpenWindow
+        .Quit => .Quit
+    }
+}
+
+@derive(Eq, Show)
+pub struct Menu {
+    pub items: Vec<singswitch.mac.MenuItem> = []
+    pub actions: Vec<TrayAction> = []
+}
+
+/// The action behind a clicked tag, if the tag belongs to `m`.
+pub fn Menu.action(m: Menu, tag: u32) -> Option<TrayAction> {
+    if tag == 0u32 { return .None }
+    let i = tag.to_u64() - 1u64
+    if i < m.actions.len() { .Some(m.actions[i].clone()) } else { .None }
+}
+
+priv fn add(mut m: Menu, title: str, move a: TrayAction, enabled: bool, checked: bool) -> singswitch.mac.MenuItem {
+    m.actions.push(move a)
+    .Action { title: title.clone(), tag: m.actions.len().to_u32(), enabled, checked }
+}
+
+/// The first row: what the app observed, never a guess before the first probe.
+pub fn status_line(s: State) -> str {
+    if s.is_probing() { return "Checking…" }
+    match s.visual() {
+        .Connected => match s.live_profile() {
+            .Some(n) => "Connected to $n"
+            .None => "Connected"
+        }
+        .Disconnected => "Disconnected"
+        .Transitioning => "Updating connection…"
+        .Broken => "Connection issue"
+    }
+}
+
+pub fn build_menu(s: State) -> Menu {
+    let m = Menu {}
+    let items: Vec<singswitch.mac.MenuItem> = [.Header { title: status_line(s) }]
+    let busy = s.is_busy()
+    let running = s.running()
+    let live = s.live_profile()
+    let target: Option<str> = if running { .None } else { s.ready_target() }
+
+    if running {
+        items.push(add(mut m, "Disconnect", .Disconnect, !busy, false))
+    } else if target is .Some(name) {
+        items.push(add(mut m, "Connect to $name", .Connect { name: name.clone() }, !busy, false))
+    } else if setup_candidate(s) is .Some(name) {
+        items.push(add(mut m, "Set up $name…", .SetUp { name: name.clone() }, !busy, false))
+    }
+
+    if s.visual() == .Broken { items.push(add(mut m, "View logs", .ViewLogs, true, false)) }
+
+    if running { push_groups(mut m, mut items, s, busy) }
+
+    let alternatives: Vec<str> = []
+    for r in s.rows() {
+        let is_live = live is .Some(n) && n == r.name
+        let is_target = target is .Some(n) && n == r.name
+        if r.ready && !is_live && !is_target { alternatives.push(r.name.clone()) }
+    }
+    alternatives.sort()
+    if !alternatives.is_empty() {
+        items.push(.Separator)
+        let verb = if running { "Switch to" } else { "Connect to" }
+        if alternatives.len() <= INLINE_PROFILE_LIMIT {
+            for n in alternatives { items.push(add(mut m, "$verb $n", .Connect { name: n.clone() }, !busy, false)) }
+        } else {
+            let sub: Vec<singswitch.mac.MenuItem> = []
+            for n in alternatives { sub.push(add(mut m, n, .Connect { name: n.clone() }, !busy, false)) }
+            let title = if running { "Switch profile" } else { "Connect to another profile" }
+            items.push(.Submenu { title, enabled: !busy, items: move sub })
+        }
+    }
+
+    // Latency probes live in the window's LATENCY column, where a result has somewhere to land.
+    items.push(.Separator)
+    items.push(add(mut m, "Open SingSwitch", .Open, true, false))
+    items.push(add(mut m, "Quit SingSwitch", .Quit, true, false))
+    m.items = move items
+    m
+}
+
+/// The profile "Set up …" opens when nothing is ready: the selection, else the first one.
+priv fn setup_candidate(s: State) -> Option<str> {
+    if s.selected is .Some(n) && s.find_row(n).is_some() { return .Some(n.clone()) }
+    if s.rows().len > 0u64 { return .Some(s.rows()[0u64].name.clone()) }
+    .None
+}
+
+/// Selector groups as submenus with the current member checked; more than four go under Nodes.
+priv fn push_groups(mut m: Menu, mut items: Vec<singswitch.mac.MenuItem>, s: State, busy: bool) {
+    let subs: Vec<singswitch.mac.MenuItem> = []
+    for g in s.groups.groups {
+        if g.kind != .Selector || g.members.is_empty() { continue }
+        let title = match g.selected {
+            .Some(sel) => "${g.tag} · $sel"
+            .None => g.tag.clone()
+        }
+        let rows: Vec<singswitch.mac.MenuItem> = []
+        for member in g.members {
+            let checked = g.selected is .Some(sel) && sel == member
+            rows.push(add(mut m, member, .SelectMember { group: g.tag.clone(), member: member.clone() }, !busy, checked))
+        }
+        subs.push(.Submenu { title, enabled: !busy, items: move rows })
+    }
+    if subs.is_empty() { return }
+    items.push(.Separator)
+    if subs.len() <= INLINE_PROFILE_LIMIT {
+        for x in move subs { items.push(move x) }
+    } else {
+        items.push(.Submenu { title: "Nodes", enabled: !busy, items: move subs })
+    }
+}
+
+/// What was last pushed to the tray, so unchanged values are not sent again. Resending the
+/// visual restarted the spin animation, which is part of why the Rust tray jittered.
+@derive(Eq, Show)
+pub struct TrayShown {
+    pub visual: Option<singswitch.mac.Visual> = .None
+    pub spinning: bool = false
+    pub tooltip: str = ""
+    pub menu: Menu = Menu {}
+    pub has_menu: bool = false
+}
+
+/// What changed since `shown`: `(visual, tooltip, menu)` to push, each `.None` when unchanged.
+pub fn tray_diff(shown: TrayShown, s: State) -> (Option<(singswitch.mac.Visual, bool)>, Option<str>, Option<Menu>) {
+    let v = s.visual()
+    let spin = s.spinning()
+    let visual: Option<(singswitch.mac.Visual, bool)> = if shown.visual is .Some(old) && old == v && shown.spinning == spin { .None } else { .Some((v, spin)) }
+    let tip = s.tooltip()
+    let tooltip: Option<str> = if tip == shown.tooltip { .None } else { .Some(tip) }
+    let menu = build_menu(s)
+    let changed: Option<Menu> = if shown.has_menu && shown.menu == menu { .None } else { .Some(menu) }
+    (visual, tooltip, changed)
+}

@@ -24,12 +24,12 @@ if ! id -u "$TARGET_USER" >/dev/null 2>&1; then
 fi
 
 if [[ ! -d "$APP_SRC" ]]; then
-    echo "error: missing ${APP_SRC}; build first with cargo build --release && ./scripts/bundle-macos.sh" >&2
+    echo "error: missing ${APP_SRC}; build first with make bundle" >&2
     exit 1
 fi
 if [[ ! -x "$SING_BOX_SRC" ]]; then
     echo "error: missing sing-box inside the app bundle at ${SING_BOX_SRC}" >&2
-    echo "hint: rebuild the bundle with scripts/build-mac.sh" >&2
+    echo "hint: rebuild the bundle with make bundle" >&2
     exit 1
 fi
 

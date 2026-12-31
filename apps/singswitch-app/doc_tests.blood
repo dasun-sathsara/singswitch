@@ -1,0 +1,112 @@
+namespace singswitch_app
+
+test "read_doc turns an error document into the singswitch.Error it carries" {
+    let r = try read_doc(r#"{"schema": 1, "code": 2, "error": "profile needs a server", "hints": ["singswitch edit home"]}"#)
+    let .Err(e) = r else { assert false; return }
+    assert e.code == .Validation
+    assert e.message == "profile needs a server"
+    assert e.hints == ["singswitch edit home"]
+    assert error_text(e) == "profile needs a server — singswitch edit home"
+}
+
+test "read_doc keeps edit --allow-invalid documents and null errors as successes" {
+    let v = read_doc(r#"{"schema": 1, "profile": "home", "valid": false, "error": "bad outbound", "code": 2}"#)?
+    assert singswitch.json.bool_field(v, "valid") == .Some(false)
+    let g = read_doc(r#"{"schema": 1, "error": null, "groups": []}"#)?
+    assert parse_groups(g).error.is_none()
+}
+
+test "read_doc refuses non-JSON, non-objects, and oversized documents without trapping" {
+    for bad in ["not json", "[1, 2]", "", "{\"schema\": 1"] {
+        let r = try read_doc(bad)
+        assert r.is_err()
+    }
+    let big = "{\"x\": \""
+    big.push(std.text.repeat("a", MAX_DOC_BYTES))
+    big.push("\"}")
+    let r = try read_doc(big)
+    let .Err(e) = r else { assert false; return }
+    assert e.message.contains("larger than")
+}
+
+test "parse_status reads every field and tolerates unknown and null ones" {
+    let st = parse_status(read_doc(FIXTURE_STATUS_RUNNING)?)?
+    assert st.state == .Running && st.running
+    assert st.profile == .Some("home-vless")
+    assert st.tun == .Some("utun9") && st.server == .Some("104.28.19.42:443")
+    assert st.pid == .Some(4123u64)
+    let stopped = parse_status(read_doc(r#"{"schema": 1, "state": "error", "profile": null, "running": false, "missing": ["server", 7], "broken": "config.json links outside the store", "future": {"x": 1}}"#)?)?
+    assert stopped.state == .Failed && !stopped.running
+    assert stopped.profile.is_none()
+    assert stopped.missing == ["server"]
+    assert stopped.broken == .Some("config.json links outside the store")
+}
+
+test "parse_status fails when state is missing" {
+    let r = try parse_status(read_doc(r#"{"schema": 1, "running": true}"#)?)
+    assert r.is_err()
+}
+
+test "parse_list keeps valid rows in order and drops names the core would refuse" {
+    let rows = parse_list(read_doc(FIXTURE_LIST)?)?
+    assert rows.len() == 4u64
+    assert rows[0u64].name == "home-vless" && rows[0u64].active && rows[0u64].ready
+    assert rows[0u64].source_url == .Some("https://example.com/home.json")
+    assert rows[3u64].name == "backup-shadowsocks" && !rows[3u64].ready
+    assert rows[3u64].missing == ["password"]
+    let odd = parse_list(read_doc(r#"{"schema": 1, "profiles": [{"name": "--force"}, {"name": "../x"}, {"name": 3}, "x", {"name": "ok"}]}"#)?)?
+    assert odd.len() == 1u64 && odd[0u64].name == "ok" && !odd[0u64].ready
+    let missing = try parse_list(read_doc(r#"{"schema": 1}"#)?)
+    assert missing.is_err()
+}
+
+test "parse_groups, parse_sync, parse_update, parse_doctor read their documents" {
+    let g = parse_groups(read_doc(FIXTURE_GROUPS)?)
+    assert g.running && g.live && g.groups.len() == 2u64
+    assert g.groups[0u64].kind == .Selector && g.groups[0u64].selected == .Some("hk-1")
+    assert g.groups[1u64].kind == .UrlTest
+    let sync = parse_sync(read_doc(r#"{"schema": 1, "synced": ["a"], "failed": [{"name": "b", "error": "HTTP 404"}]}"#)?)
+    assert sync.synced == ["a"] && sync.failed.len() == 1u64 && sync.failed[0u64].error == "HTTP 404"
+    let one = parse_sync(read_doc(r#"{"schema": 1, "synced": ["a"], "reloaded": true}"#)?)
+    assert one.failed.is_empty()
+    let u = parse_update(read_doc(FIXTURE_UPDATE)?)
+    assert u.current == "1.12.4" && u.latest == .Some("1.12.5") && u.available
+    assert parse_installed(read_doc(r#"{"schema": 1, "installed": "1.12.5", "restarted": true}"#)?)? == "1.12.5"
+    assert parse_version(read_doc(r#"{"schema": 1, "version": "0.1.0", "sing_box": "", "platform": "macos/aarch64"}"#)?).is_none()
+    let d = parse_doctor(read_doc(FIXTURE_DOCTOR)?)
+    assert !d.ok && d.checks.len() == 3u64 && d.checks[2u64].hint == "sudo chmod 755 /var/log/sing-box"
+}
+
+test "probe documents give milliseconds and megabits, refusing negative or missing numbers" {
+    assert parse_latency(read_doc(r#"{"schema": 1, "profile": "home", "outbound": "proxy", "latency_ms": 182.4}"#)?)? == 182.4
+    assert parse_speed(read_doc(r#"{"schema": 1, "bytes": 10485760, "elapsed_ms": 2210.0, "mbps": 37.96}"#)?)? == 37.96
+    assert (try parse_latency(read_doc(r#"{"schema": 1, "latency_ms": -1}"#)?)).is_err()
+    assert (try parse_speed(read_doc(r#"{"schema": 1}"#)?)).is_err()
+}
+
+test "parse_phase reads every use --progress phase and ignores the final document" {
+    assert parse_phase(read_doc(r#"{"phase": "validating"}"#)?) == .Some(.Validating)
+    assert parse_phase(read_doc(r#"{"phase": "updating_config"}"#)?) == .Some(.UpdatingConfig)
+    assert parse_phase(read_doc(r#"{"phase": "restarting_service"}"#)?) == .Some(.RestartingService)
+    assert parse_phase(read_doc(r#"{"phase": "verifying_health"}"#)?) == .Some(.VerifyingHealth)
+    assert parse_phase(read_doc(r#"{"phase": "rolling_back"}"#)?) == .Some(.RollingBack)
+    assert parse_phase(read_doc(r#"{"schema": 1, "profile": "home", "state": "running"}"#)?).is_none()
+    assert Phase.VerifyingHealth.label() == "Checking tunnel..."
+}
+
+test "split_objects splits JSON Lines and pretty documents and keeps an incomplete tail" {
+    let text = "{\"phase\": \"validating\"}\n{\"a\": \"}{\\\"\"}\n{\n  \"schema\": 1,\n  \"x\": {\"y\": 2}\n}\n{\"tail\": "
+    let (objects, used) = split_objects(std.bytes.of_str(text).view_of())
+    assert objects.len() == 3u64
+    assert objects[1u64] == "{\"a\": \"}{\\\"\"}"
+    assert objects[2u64].contains("\"y\": 2")
+    assert text[used..text.len()] == "{\"tail\": "
+    let (none, used0) = split_objects(std.bytes.of_str("noise ").view_of())
+    assert none.is_empty() && used0 == 6u64
+}
+
+test "clip cuts on a character boundary and marks the cut" {
+    assert clip("abc", 5u64) == "abc"
+    assert clip("abcdef", 3u64) == "abc…"
+    assert clip("සිංහල", 4u64) == "ස…"
+}

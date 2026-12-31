@@ -1,0 +1,108 @@
+/// The Nodes view: the active profile's selector and URL-test groups, with live selections from
+/// the Clash API when the daemon exposes it. Switching a selector member is runtime-only; it
+/// never rewrites the profile file.
+namespace singswitch_app
+
+pub fn nodes_view(s: State, t: Theme, mut v: ui.View<Msg>) {
+    v.col("nodes", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let summary = if !s.running() {
+                "Connect to a profile to use its selector groups."
+            } else if s.groups.error is .Some(_) {
+                "Some live state is unavailable."
+            } else if s.groups.groups.is_empty() {
+                "The active profile declares no selector or URL-test groups."
+            } else {
+                "${count_noun(s.groups.groups.len(), "group", "groups")} · ${if s.groups.live { "live from the Clash API" } else { "declared in the active profile" }}"
+            }
+            let st = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()) })
+            v.text_box("summary", summary, .Fill, .Hug, st)
+            button(mut v, "refresh", "Refresh", .Secondary, t, s.running(), .Refresh)
+        }
+        if s.groups.error is .Some(err) {
+            let box_st = v.style(ui.Style { radius: 8.0, bg: .Some(t.tint(t.warning(), 0.10)), border_w: 1.0, border: .Some(t.warning().with_alpha(0.35)), pad: ui.Insets.xy(12.0, 8.0) })
+            v.row("live_error", ui.Box { style: box_st, w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                let est = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.fg()) })
+                v.text_box("text", clip(err, 300u64), .Fill, .Hug, est)
+            }
+        }
+        if !s.running() {
+            empty_nodes(t, mut v, "Not connected", "Use mismatch: connect to a profile in Connections, then come back here to switch its nodes.")
+        } else if s.groups.groups.is_empty() {
+            empty_nodes(t, mut v, "No groups", "The active profile has no selector or URL-test outbounds. Groups appear here when its config declares them.")
+        } else {
+            v.scroll("groups", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0u64..s.groups.groups.len() { group_card(s, t, s.groups.groups[i], i, mut v) }
+            }
+        }
+    }
+}
+
+priv fn empty_nodes(t: Theme, mut v: ui.View<Msg>, title: str, detail: str) {
+    let st = card_style(mut v, t, 24.0)
+    v.col("empty", ui.Box { style: st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        label(mut v, "title", title, t, 15.0, 1u8, t.fg())
+        let dst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
+        v.text_box("detail", detail, .Fixed { pt: 460.0 }, .Hug, dst)
+    }
+}
+
+pub fn group_kind_label(k: GroupKind) -> str {
+    match k {
+        .Selector => "SELECTOR"
+        .UrlTest => "URL-TEST"
+        .Other => "GROUP"
+    }
+}
+
+priv fn group_card(s: State, t: Theme, g: Group, ix: u64, mut v: ui.View<Msg>) {
+    let st = card_style(mut v, t, 16.0)
+    v.col_ix(ix, ui.Box { style: st, w: .Fill, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            label(mut v, "tag", g.tag, t, 14.0, 1u8, t.fg())
+            let kind_st = v.style(ui.Style { radius: 5.0, bg: .Some(t.muted()), pad: ui.Insets.xy(7.0, 3.0), font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()) })
+            v.text_box("kind", group_kind_label(g.kind), .Hug, .Hug, kind_st)
+            v.space()
+            let selected = g.selected ?? "none"
+            let sel_st = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()) })
+            v.text_box("selected", "Selected: $selected", .Hug, .Hug, sel_st)
+        }
+        hairline(mut v, "rule", t)
+        let busy = s.is_busy()
+        if g.kind == .Selector {
+            for mi in 0u64..g.members.len() {
+                member_row(s, t, g, g.members[mi], mi, true, busy, mut v)
+            }
+        } else {
+            for mi in 0u64..g.members.len() {
+                member_row(s, t, g, g.members[mi], mi, false, busy, mut v)
+            }
+        }
+    }
+}
+
+priv fn member_row(s: State, t: Theme, g: Group, member: str, ix: u64, selectable: bool, busy: bool, mut v: ui.View<Msg>) {
+    let chosen = g.selected is .Some(sel) && sel == member
+    let can_click = selectable && s.running() && !busy && !chosen
+    let bg = if chosen { t.tint(t.success(), 0.08) } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: if can_click { .Some(t.secondary_hover()) } else { .None }
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row_ix(ix, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if can_click { v.on_click(.SelectMember { group: g.tag.clone(), member: member.clone() }) }
+        let tone = if chosen { t.success() } else { t.muted_fg() }
+        let ist = v.style(ui.Style { color: .Some(tone) })
+        v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            if chosen { v.icon("icon", "checkmark.circle.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 13.0 }) }
+            else if selectable { v.icon("circle", "circle", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.0 }) }
+            else { v.icon("icon", "arrow.triangle.2.circlepath", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.0 }) }
+        }
+        let mst = v.style(ui.Style { font: font(t, 12.5, if chosen { 1u8 } else { 0u8 }), color: .Some(if chosen { t.fg() } else { t.muted_fg() }) })
+        v.text_box("name", clip(member, 120u64), .Fill, .Hug, mst)
+        if selectable && chosen { label(mut v, "current", "Current", t, 11.5, 1u8, t.success()) }
+        if !selectable { label(mut v, "auto", "Auto", t, 11.5, 0u8, t.muted_fg()) }
+    }
+}

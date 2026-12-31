@@ -1,0 +1,342 @@
+/// Messages and the update function. `update` is pure: it changes the state and queues job
+/// requests and effects; the main loop runs them.
+namespace singswitch_app
+
+@derive(Eq, Show)
+pub enum Msg {
+    // Window, tray, system.
+    WindowClosed
+    OpenWindow
+    Quit
+    /// The tray's wake fd is readable; the main loop drains its events.
+    TrayWake
+    Tick
+    /// The job pump's 30 ms timer while any job is live.
+    PumpJobs
+    Appearance { dark: bool }
+    LoginSettled { login: singswitch.mac.LoginItem, error: Option<str> }
+    SettingsSaved { error: Option<str> }
+    // Jobs.
+    JobLine { id: u64, text: str }
+    JobDone { id: u64, end: JobEnd }
+    // Navigation.
+    SelectTab { tab: Tab }
+    SelectProfile { name: str }
+    ToggleDetails { name: str }
+    DismissNotice
+    Search { query: str }
+    // Connections.
+    Connect { name: str, origin: Origin }
+    ToggleService
+    Disconnect
+    SyncOne { name: str }
+    SyncAll
+    Probe { name: str, kind: ProbeKind }
+    EditProfile { name: str }
+    ViewLogs
+    AskDelete { name: str }
+    ConfirmDelete
+    SelectMember { group: str, member: str }
+    Refresh
+    // The add-profile dialog.
+    OpenAdd { mode: AddMode }
+    AddMode { mode: AddMode }
+    AddName { text: str }
+    AddSource { text: str }
+    SubmitAdd
+    CloseDialog
+    // Settings.
+    SetTheme { pref: ThemePref }
+    SetPalette { palette: Palette }
+    SetNotifications { on: bool }
+    SetAutoSync { minutes: u32 }
+    SetLatencyEnabled { on: bool }
+    SetSpeedEnabled { on: bool }
+    SetUpdateChecks { on: bool }
+    LatencyUrl { text: str }
+    SpeedUrl { text: str }
+    SaveUrls
+    SetSpeedBytes { bytes: u64 }
+    SetLaunchAtLogin { on: bool }
+    CheckUpdate
+    InstallUpdate
+    RunDoctor
+    // Logs.
+    SelectLogStream { stream: LogStream }
+    SetLogFollow { on: bool }
+    SetLogLevel { level: LogLevelFilter }
+    LogSearch { text: str }
+    SelectLogLine { id: u64 }
+    ClearLogs
+    ReloadLogs
+    ResetLogFilters
+    // Editor.
+    ReloadEditor
+    EditorLoaded { name: str, content: str }
+    EditorLoadFailed { name: str, message: str }
+    EditorTab { tab: EditorTab }
+    EditorField { field: EditorField, text: str }
+    EditorBool { field: EditorBool, on: bool }
+    EditorLine { index: u64, text: str }
+    EditorAddLine
+    EditorRemoveLine { index: u64 }
+    EditorFormat
+    EditorRevert
+    EditorValidate
+    EditorSave { activate: bool }
+    // Public IP and clipboard.
+    RefreshIp
+    SetAutoRefreshIp { on: bool }
+    Copy { text: str }
+}
+
+/// The Runner callback shape; `Cmds` is unused because effects go through `State.effects`.
+pub fn update_cmds(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { update(mut s, move msg) }
+
+pub fn update(mut s: State, move msg: Msg) {
+    match move msg {
+        .WindowClosed => {
+            s.window_open = false
+            s.dialog = .None
+            cancel_log_job(mut s)
+            // With no tray there is nothing left to reopen the window from.
+            if !s.has_tray { s.quit = true }
+        }
+        .OpenWindow => open_window(mut s)
+        .Quit => s.quit = true
+        .TrayWake | .PumpJobs => {}
+        .Tick => tick(mut s)
+        .Appearance { dark } => s.system_dark = dark
+        .LoginSettled { login, error } => {
+            // The registration is the fact that survives a relaunch; the switch follows it.
+            s.login = login
+            s.settings.launch_at_login = login is .Enabled | .RequiresApproval
+            s.effects.push(.SaveSettings)
+            if error is .Some(e) { set_notice(mut s, .Settings, .Error, e) }
+        }
+        .SettingsSaved { error } => if error is .Some(e) { set_notice(mut s, .Settings, .Error, "Could not save settings: $e") }
+        .JobLine { id, text } => job_line(mut s, id, text)
+        .JobDone { id, end } => job_done(mut s, id, end)
+        .SelectTab { tab } => select_tab(mut s, tab)
+        .SelectProfile { name } => {
+            s.selected = .Some(name.clone())
+            if s.tab == .Editor { s.editing = .Some(name); ensure_editor(mut s) }
+        }
+        .ToggleDetails { name } => {
+            let open = s.expanded is .Some(n) && n == name
+            s.expanded = if open { .None } else { .Some(name.clone()) }
+            s.selected = .Some(name)
+        }
+        .DismissNotice => s.notice = .None
+        .Search { query } => s.search = clip(query, 256u64)
+        .Connect { name, origin } => connect(mut s, name, origin)
+        .ToggleService => toggle_service(mut s, s.origin_for_tab())
+        .Disconnect => disconnect(mut s, s.origin_for_tab())
+        .SyncOne { name } => { let _ = begin(mut s, .SyncOne { name }, .Stage) }
+        .SyncAll => { let _ = begin(mut s, .SyncAll, .Stage) }
+        .Probe { name, kind } => probe(mut s, name, kind)
+        .EditProfile { name } => {
+            s.selected = .Some(name.clone())
+            s.editing = .Some(name)
+            s.tab = .Editor
+            open_window(mut s)
+            ensure_editor(mut s)
+        }
+        .ViewLogs => {
+            select_tab(mut s, .Logs)
+            open_window(mut s)
+        }
+        .AskDelete { name } => {
+            let live = s.live_profile() is .Some(n) && n == name
+            s.dialog = .ConfirmDelete { name, live }
+        }
+        .ConfirmDelete => {
+            if std.mem.replace(mut s.dialog, .None) is .ConfirmDelete { name, .. } {
+                let _ = begin(mut s, .Delete { name }, .Stage)
+            }
+        }
+        .SelectMember { group, member } => select_member(mut s, group, member)
+        .Refresh => { refresh(mut s, false); maybe_refresh_groups(mut s, true) }
+        .OpenAdd { mode } => {
+            s.add = AddForm { mode }
+            s.dialog = .Add
+        }
+        .AddMode { mode } => { s.add.mode = mode; s.add.error = "" }
+        .AddName { text } => { s.add.name = clip(text, 256u64); s.add.error = "" }
+        .AddSource { text } => { s.add.source = clip(text, 65536u64); s.add.error = "" }
+        .SubmitAdd => submit_add(mut s)
+        .CloseDialog => s.dialog = .None
+        .SetTheme { pref } => { s.settings.theme = pref; s.effects.push(.SaveSettings) }
+        .SetPalette { palette } => { s.settings.palette = palette; s.effects.push(.SaveSettings) }
+        .SetNotifications { on } => { s.settings.notifications = on; s.effects.push(.SaveSettings) }
+        .SetAutoSync { minutes } => {
+            s.settings.auto_sync_interval_minutes = clamp_minutes(minutes)
+            // A new schedule starts counting now, not from the last run under the old one.
+            s.auto_sync_started_s = if s.clock.wall_s == 0u64 { .None } else { .Some(s.clock.wall_s) }
+            s.effects.push(.SaveSettings)
+        }
+        .SetLatencyEnabled { on } => { s.settings.latency_testing_enabled = on; s.effects.push(.SaveSettings) }
+        .SetSpeedEnabled { on } => { s.settings.speed_testing_enabled = on; s.effects.push(.SaveSettings) }
+        .SetUpdateChecks { on } => { s.settings.update_checks_enabled = on; s.effects.push(.SaveSettings) }
+        .LatencyUrl { text } => { s.latency_url_draft = clip(text, 4096u64); s.url_error = .None }
+        .SpeedUrl { text } => { s.speed_url_draft = clip(text, 4096u64); s.url_error = .None }
+        .SaveUrls => save_urls(mut s)
+        .SetSpeedBytes { bytes } => {
+            let b = std.num.clamp(bytes, singswitch.check.MIN_SPEED_BYTES, singswitch.check.MAX_SPEED_BYTES)
+            if b != s.settings.speed_test_bytes {
+                s.settings.speed_test_bytes = b
+                clear_readings(mut s, .Speed)
+                s.effects.push(.SaveSettings)
+            }
+        }
+        .SetLaunchAtLogin { on } => {
+            // Shown at once; `LoginSettled` then sets it from what the system registered.
+            s.settings.launch_at_login = on
+            s.effects.push(.SetLoginItem { enabled: on })
+        }
+        .CheckUpdate => check_update(mut s, true)
+        .InstallUpdate => {
+            if !s.update.checking && s.update.latest is .Some(v) {
+                let _ = begin(mut s, .InstallUpdate { version: v.clone() }, .Update)
+            }
+        }
+        .RunDoctor => run_doctor(mut s)
+        .SelectLogStream { stream } => logs_select_stream(mut s, stream)
+        .SetLogFollow { on } => logs_set_follow(mut s, on)
+        .SetLogLevel { level } => s.logs.level = level
+        .LogSearch { text } => s.logs.search = clip(text, 256u64)
+        .SelectLogLine { id } => s.logs.selected = if id == 0u64 { .None } else { .Some(id) }
+        .ClearLogs => logs_clear(mut s)
+        .ReloadLogs => logs_reload(mut s)
+        .ResetLogFilters => logs_reset_filters(mut s)
+        .ReloadEditor => {
+            if s.editor.profile is .Some(name) {
+                let target = name.clone()
+                s.editor.loaded = false
+                s.editor.load_error = .None
+                load_editor(mut s, target)
+            }
+        }
+        .EditorLoaded { name, content } => editor_loaded(mut s, name, content)
+        .EditorLoadFailed { name, message } => editor_load_failed(mut s, name, message)
+        .EditorTab { tab } => editor_switch_tab(mut s, tab)
+        .EditorField { field, text } => editor_field(mut s, field, text)
+        .EditorBool { field, on } => editor_bool(mut s, field, on)
+        .EditorLine { index, text } => editor_line(mut s, index, text)
+        .EditorAddLine => editor_add_line(mut s)
+        .EditorRemoveLine { index } => editor_remove_line(mut s, index)
+        .EditorFormat => editor_format(mut s)
+        .EditorRevert => editor_revert(mut s)
+        .EditorValidate => editor_validate(mut s)
+        .EditorSave { activate } => editor_save(mut s, activate)
+        .RefreshIp => refresh_ip(mut s, true)
+        .SetAutoRefreshIp { on } => {
+            s.settings.auto_refresh_ip = on
+            s.effects.push(.SaveSettings)
+            if on { refresh_ip(mut s, true) }
+        }
+        .Copy { text } => s.effects.push(.CopyText { text })
+    }
+}
+
+priv fn open_window(mut s: State) {
+    let was = s.window_open
+    s.window_open = true
+    s.effects.push(.Activate)
+    // Someone is looking now: catch up at once instead of on the slow hidden cadence.
+    if !was {
+        refresh(mut s, false)
+        if s.tab == .Logs { logs_enter(mut s) }
+        if s.settings.auto_refresh_ip && s.ip.info.is_none() && !s.ip.loading && s.ip.error.is_none() { refresh_ip(mut s, false) }
+    }
+}
+
+priv fn select_tab(mut s: State, tab: Tab) {
+    let was = s.tab
+    s.tab = tab
+    if tab == .Settings && s.doctor is .Unknown { run_doctor(mut s) }
+    if tab == .Nodes { maybe_refresh_groups(mut s, true) }
+    if tab == .Editor { ensure_editor(mut s) }
+    if tab == .Logs { logs_enter(mut s) }
+    if was == .Logs && tab != .Logs { cancel_log_job(mut s) }
+}
+
+/// Validates the add dialog and starts the matching operation.
+priv fn submit_add(mut s: State) {
+    if !(s.dialog is .Add) { return }
+    let mode = s.add.mode
+    let name = s.add.name.trim()
+    let source = s.add.source.trim()
+    if add_problem(mode, name, source) is .Some(p) {
+        s.add.error = p
+        return
+    }
+    if s.find_row(name).is_some() {
+        s.add.error = "A profile named $name already exists."
+        return
+    }
+    let op = match mode {
+        .New => Operation.Create { name: name.clone() }
+        .Url => Operation.Pull { name: name.clone(), url: valid_url(source) ?? source.clone() }
+        .Link => Operation.Import { name: name.clone(), link: source.clone() }
+    }
+    if s.is_busy() {
+        s.add.error = "Wait for the current operation to finish."
+        return
+    }
+    s.dialog = .None
+    let _ = begin(mut s, op, .Stage)
+}
+
+/// Why the add dialog cannot submit, or `.None`.
+pub fn add_problem(mode: AddMode, name: str, source: str) -> Option<str> {
+    if name.is_empty() { return .Some("Enter a profile name.") }
+    let named: Result<(), singswitch.Error> = try singswitch.profile.validate_name(name)
+    if named is .Err(e) { return .Some(e.message.clone()) }
+    match mode {
+        .New => .None
+        .Url => {
+            if source.is_empty() { return .Some("Enter the configuration URL.") }
+            if valid_url(source).is_none() { return .Some("Use the full https:// address of the raw configuration file.") }
+            .None
+        }
+        .Link => {
+            if source.is_empty() { return .Some("Paste the share link.") }
+            if !is_share_link(source) { return .Some("Paste a vless://, vmess://, trojan://, ss:// or hysteria2:// link.") }
+            .None
+        }
+    }
+}
+
+/// The schemes `singswitch import` reads. Checked here too so a pasted flag or path never
+/// reaches the CLI as an argument.
+pub fn is_share_link(s: str) -> bool {
+    let lower = std.text.ascii_lower_str(s)
+    for scheme in ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://"] {
+        if lower.starts_with(scheme) { return true }
+    }
+    false
+}
+
+priv fn save_urls(mut s: State) {
+    let .Some(lat) = valid_url(s.latency_url_draft) else {
+        s.url_error = .Some("The latency endpoint must be a complete HTTP or HTTPS URL.")
+        return
+    }
+    let .Some(spd) = valid_url(s.speed_url_draft) else {
+        s.url_error = .Some("The speed endpoint must be a complete HTTP or HTTPS URL.")
+        return
+    }
+    s.url_error = .None
+    if lat != s.settings.latency_probe_url {
+        s.settings.latency_probe_url = lat.clone()
+        clear_readings(mut s, .Latency)
+    }
+    if spd != s.settings.speed_test_url {
+        s.settings.speed_test_url = spd.clone()
+        clear_readings(mut s, .Speed)
+    }
+    s.latency_url_draft = lat
+    s.speed_url_draft = spd
+    s.effects.push(.SaveSettings)
+}

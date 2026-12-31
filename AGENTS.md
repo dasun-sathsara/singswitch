@@ -10,7 +10,9 @@ This file binds every change to this repository, by a human or an agent. Read
 - `blood guide`, `blood guide std`, and `blood guide <topic>` are the language reference.
   `blood map --sig 'std.json.*'` prints exact signatures. Read them before guessing an API.
 - The gate is `make check`: `blood check`, `blood lint`, and `blood test` over the whole
-  workspace. It must pass before every commit, and CI runs the same target.
+  workspace. It must pass before every commit.
+- Build with `make build`; create the signed `.app` with `make bundle`; install with
+  `make install` (see `README.md`).
 
 ## Hard rules
 

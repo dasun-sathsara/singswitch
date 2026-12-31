@@ -1,0 +1,173 @@
+/// Window preferences, stored where the Rust app kept them so the two read one file:
+/// `~/Library/Application Support/singswitch/ui-settings.json`, same keys and value shapes.
+namespace singswitch_app
+
+@derive(Copy, Eq, Show)
+pub enum ThemePref { Light, Dark, System }
+
+/// Product palette layered over the light or dark mode. Every palette remaps the same roles,
+/// so switching it cannot change hierarchy or what success, warning, and error look like.
+@derive(Copy, Eq, Show)
+pub enum Palette { Aster, Slate, Ember }
+
+pub fn Palette.label(p: Palette) -> str {
+    match p {
+        .Aster => "Aster"
+        .Slate => "Slate"
+        .Ember => "Ember"
+    }
+}
+
+/// Wider than the Rust app's 960 pt: the sidebar takes 184 pt the top tabs did not.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1000.0
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 640.0
+pub const MIN_WINDOW_WIDTH: f32 = 980.0
+pub const MIN_WINDOW_HEIGHT: f32 = 540.0
+/// Shortest interval that still counts as "on": every sync re-downloads each remote profile and
+/// a changed active profile restarts the daemon, so a shorter one keeps dropping the tunnel.
+pub const MIN_AUTO_SYNC_MINUTES: u32 = 5u32
+/// Longest interval: once a day.
+pub const MAX_AUTO_SYNC_MINUTES: u32 = 1440u32
+pub const DEFAULT_SPEED_TEST_BYTES: u64 = 4_194_304u64
+
+@derive(Eq, Show)
+pub struct Settings {
+    pub theme: ThemePref = .Light
+    pub palette: Palette = .Aster
+    pub launch_at_login: bool = false
+    /// Kept for the Rust app that shares this file; this app has no public-IP lookup yet.
+    pub auto_refresh_ip: bool = true
+    pub latency_testing_enabled: bool = true
+    pub latency_probe_url: str = singswitch.check.DEFAULT_LATENCY_PROBE_URL
+    pub speed_testing_enabled: bool = true
+    pub speed_test_url: str = singswitch.check.DEFAULT_SPEED_TEST_URL
+    pub speed_test_bytes: u64 = DEFAULT_SPEED_TEST_BYTES
+    pub update_checks_enabled: bool = true
+    pub window_width: f32 = DEFAULT_WINDOW_WIDTH
+    pub window_height: f32 = DEFAULT_WINDOW_HEIGHT
+    /// Minutes between automatic remote-profile syncs; `0` is off.
+    pub auto_sync_interval_minutes: u32 = 0u32
+    /// Unix seconds of the last successful automatic sync. Persisted so a relaunch cannot
+    /// re-run a sync that just happened.
+    pub last_auto_sync_at: Option<u64> = .None
+    /// Failure notifications while the window is hidden.
+    pub notifications: bool = true
+}
+
+/// The settings file under `home`.
+pub fn settings_path(home: str) -> str {
+    std.path.join(home, "Library/Application Support/singswitch/ui-settings.json")
+}
+
+/// Reads settings, falling back field by field: the file is hand-editable, so one bad value
+/// resets that value, not every preference.
+pub fn parse_settings(text: str) -> Settings {
+    let d = Settings {}
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return d }
+    if !v.is_object() { return d }
+    let theme = singswitch.json.str_field(v, "theme") ?? ""
+    if theme == "dark" { d.theme = .Dark } else if theme == "system" { d.theme = .System } else if theme == "light" { d.theme = .Light }
+    let palette = singswitch.json.str_field(v, "palette") ?? ""
+    if palette == "slate" { d.palette = .Slate } else if palette == "ember" { d.palette = .Ember }
+    d.launch_at_login = singswitch.json.bool_field(v, "launch_at_login") ?? d.launch_at_login
+    d.auto_refresh_ip = singswitch.json.bool_field(v, "auto_refresh_ip") ?? d.auto_refresh_ip
+    d.latency_testing_enabled = singswitch.json.bool_field(v, "latency_testing_enabled") ?? d.latency_testing_enabled
+    d.speed_testing_enabled = singswitch.json.bool_field(v, "speed_testing_enabled") ?? d.speed_testing_enabled
+    d.update_checks_enabled = singswitch.json.bool_field(v, "update_checks_enabled") ?? d.update_checks_enabled
+    d.notifications = singswitch.json.bool_field(v, "notifications") ?? d.notifications
+    if singswitch.json.str_field(v, "latency_probe_url") is .Some(u) { d.latency_probe_url = u }
+    if singswitch.json.str_field(v, "speed_test_url") is .Some(u) { d.speed_test_url = u }
+    if singswitch.json.u64_field(v, "speed_test_bytes") is .Some(n) { d.speed_test_bytes = n }
+    if number_field(v, "window_width") is .Some(w) { d.window_width = w }
+    if number_field(v, "window_height") is .Some(h) { d.window_height = h }
+    if singswitch.json.u64_field(v, "auto_sync_interval_minutes") is .Some(m) {
+        d.auto_sync_interval_minutes = if m > MAX_AUTO_SYNC_MINUTES.to_u64() { MAX_AUTO_SYNC_MINUTES } else { m.to_u32() }
+    }
+    d.last_auto_sync_at = singswitch.json.u64_field(v, "last_auto_sync_at")
+    normalise(mut d)
+    d
+}
+
+priv fn number_field(v: std.json.Value, key: str) -> Option<f32> {
+    let .Some(f) = singswitch.json.field(v, key) else { return .None }
+    let .Some(n) = f.as_f64() else { return .None }
+    if std.f64.is_finite(n) && n > 0.0 && n < 16384.0 { .Some(n.to_f32()) } else { .None }
+}
+
+/// Holds every value to the range the rest of the app assumes.
+pub fn normalise(mut s: Settings) {
+    if s.auto_sync_interval_minutes != 0u32 {
+        s.auto_sync_interval_minutes = clamp_minutes(s.auto_sync_interval_minutes)
+    }
+    s.latency_probe_url = valid_url(s.latency_probe_url) ?? singswitch.check.DEFAULT_LATENCY_PROBE_URL
+    s.speed_test_url = valid_url(s.speed_test_url) ?? singswitch.check.DEFAULT_SPEED_TEST_URL
+    s.speed_test_bytes = std.num.clamp(s.speed_test_bytes, singswitch.check.MIN_SPEED_BYTES, singswitch.check.MAX_SPEED_BYTES)
+    if s.window_width < MIN_WINDOW_WIDTH { s.window_width = MIN_WINDOW_WIDTH }
+    if s.window_height < MIN_WINDOW_HEIGHT { s.window_height = MIN_WINDOW_HEIGHT }
+}
+
+pub fn clamp_minutes(m: u32) -> u32 {
+    if m == 0u32 { 0u32 } else { std.num.clamp(m, MIN_AUTO_SYNC_MINUTES, MAX_AUTO_SYNC_MINUTES) }
+}
+
+/// The URL in normal form, or `.None` when it is not an HTTP(S) URL.
+pub fn valid_url(raw: str) -> Option<str> {
+    let u = singswitch.remote.normalise_profile_url(raw) catch { singswitch.Error { .. } => return .None }
+    .Some(u)
+}
+
+priv fn theme_text(t: ThemePref) -> str {
+    match t {
+        .Light => "light"
+        .Dark => "dark"
+        .System => "system"
+    }
+}
+
+priv fn palette_text(p: Palette) -> str {
+    match p {
+        .Aster => "aster"
+        .Slate => "slate"
+        .Ember => "ember"
+    }
+}
+
+/// Pretty JSON in the Rust app's key order.
+pub fn encode_settings(s: Settings) -> str {
+    let v = singswitch.json.empty_object()
+    let _ = singswitch.json.set(mut v, "theme", singswitch.json.str_value(theme_text(s.theme)))
+    let _ = singswitch.json.set(mut v, "palette", singswitch.json.str_value(palette_text(s.palette)))
+    let _ = singswitch.json.set(mut v, "launch_at_login", singswitch.json.bool_value(s.launch_at_login))
+    let _ = singswitch.json.set(mut v, "auto_refresh_ip", singswitch.json.bool_value(s.auto_refresh_ip))
+    let _ = singswitch.json.set(mut v, "latency_testing_enabled", singswitch.json.bool_value(s.latency_testing_enabled))
+    let _ = singswitch.json.set(mut v, "latency_probe_url", singswitch.json.str_value(s.latency_probe_url))
+    let _ = singswitch.json.set(mut v, "speed_testing_enabled", singswitch.json.bool_value(s.speed_testing_enabled))
+    let _ = singswitch.json.set(mut v, "speed_test_url", singswitch.json.str_value(s.speed_test_url))
+    let _ = singswitch.json.set(mut v, "speed_test_bytes", singswitch.json.u64_value(s.speed_test_bytes))
+    let _ = singswitch.json.set(mut v, "update_checks_enabled", singswitch.json.bool_value(s.update_checks_enabled))
+    let _ = singswitch.json.set(mut v, "window_width", std.json.Value.from_f64(s.window_width.to_f64()))
+    let _ = singswitch.json.set(mut v, "window_height", std.json.Value.from_f64(s.window_height.to_f64()))
+    let _ = singswitch.json.set(mut v, "auto_sync_interval_minutes", singswitch.json.u64_value(s.auto_sync_interval_minutes.to_u64()))
+    let stamp = match s.last_auto_sync_at {
+        .Some(t) => singswitch.json.u64_value(t)
+        .None => std.json.Value.Null
+    }
+    let _ = singswitch.json.set(mut v, "last_auto_sync_at", move stamp)
+    let _ = singswitch.json.set(mut v, "notifications", singswitch.json.bool_value(s.notifications))
+    singswitch.json.pretty(v)
+}
+
+/// Loads settings; a missing or unreadable file gives the defaults.
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return Settings {}
+    }
+    parse_settings(text)
+}
+
+/// Writes settings atomically (a torn file would reset every preference on the next load).
+pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { singswitch.Error } {
+    let dir = std.path.parent(path) catch { std.NotFound { .. } => fail singswitch.Error.general("no folder for $path") }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail singswitch.Error.general("could not create $dir: $e") }
+    singswitch.activate.write_file_atomic(path, std.bytes.of_str(encode_settings(s)), 0o644u32)?
+}

@@ -1,0 +1,359 @@
+/// The window palette: Aster, Slate, and Ember, each in light and dark (ported from the Rust
+/// app's `theme.rs`), plus the type faces the views use.
+///
+/// The mode follows the system appearance (`App.dark_mode` at launch, then the tray's
+/// `AppearanceChanged` events) unless the user picks Light or Dark.
+namespace singswitch_app
+
+/// One palette in packed `0xRRGGBB` sRGB, named after the roles the Rust theme assigned.
+@derive(Eq, Show)
+pub struct Colors {
+    pub background: u32
+    pub foreground: u32
+    pub muted: u32
+    pub muted_foreground: u32
+    pub border: u32
+    pub input: u32
+    pub secondary: u32
+    pub secondary_foreground: u32
+    pub secondary_hover: u32
+    pub secondary_active: u32
+    pub warning_foreground: u32
+    pub popover: u32
+    pub popover_foreground: u32
+    pub title_bar: u32
+    pub title_bar_border: u32
+    pub accent: u32
+    pub accent_foreground: u32
+    pub primary: u32
+    pub primary_hover: u32
+    pub primary_active: u32
+    pub primary_foreground: u32
+    pub success: u32
+    pub warning: u32
+    pub danger: u32
+    pub button_danger: u32
+    pub button_danger_hover: u32
+    pub button_danger_active: u32
+    pub button_danger_foreground: u32
+    pub ring: u32
+    pub selection: u32
+    pub caret: u32
+    pub switch: u32
+    pub switch_thumb: u32
+}
+
+/// Type faces. Geist is registered into user slots when its files are found; otherwise the
+/// system faces stand in.
+@derive(Copy, Eq, Show)
+pub struct Faces {
+    pub regular: u8 = ui.FACE_REGULAR
+    pub medium: u8 = ui.FACE_MEDIUM
+    pub bold: u8 = ui.FACE_SEMIBOLD
+    pub mono: u8 = ui.FACE_MONO
+}
+
+/// User font slots for the bundled Geist files.
+pub const FACE_GEIST: u8 = 16u8
+pub const FACE_GEIST_MEDIUM: u8 = 17u8
+pub const FACE_GEIST_BOLD: u8 = 18u8
+pub const FACE_GEIST_MONO: u8 = 19u8
+
+/// Faces after the Geist files registered.
+pub fn Faces.geist() -> Faces {
+    Faces { regular: FACE_GEIST, medium: FACE_GEIST_MEDIUM, bold: FACE_GEIST_BOLD, mono: FACE_GEIST_MONO }
+}
+
+/// The resolved theme a frame draws with.
+@derive(Eq, Show)
+pub struct Theme {
+    pub dark: bool
+    pub palette: Palette
+    pub c: Colors
+    pub faces: Faces = Faces {}
+}
+
+/// Whether the window draws dark for `pref`, given the system appearance.
+pub fn resolve_dark(pref: ThemePref, system_dark: bool) -> bool {
+    match pref {
+        .Light => false
+        .Dark => true
+        .System => system_dark
+    }
+}
+
+pub fn Theme.new(pref: ThemePref, palette: Palette, system_dark: bool, faces: Faces) -> Theme {
+    let dark = resolve_dark(pref, system_dark)
+    Theme { dark, palette, c: palette_colors(palette, dark), faces }
+}
+
+pub fn palette_colors(p: Palette, dark: bool) -> Colors {
+    match p {
+        .Aster => if dark { aster_dark() } else { aster_light() }
+        .Slate => if dark { slate_dark() } else { slate_light() }
+        .Ember => if dark { ember_dark() } else { ember_light() }
+    }
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn Theme.bg(t: Theme) -> ui.Color { rgb(t.c.background) }
+pub fn Theme.fg(t: Theme) -> ui.Color { rgb(t.c.foreground) }
+pub fn Theme.muted(t: Theme) -> ui.Color { rgb(t.c.muted) }
+pub fn Theme.muted_fg(t: Theme) -> ui.Color { rgb(t.c.muted_foreground) }
+pub fn Theme.border(t: Theme) -> ui.Color { rgb(t.c.border) }
+pub fn Theme.input(t: Theme) -> ui.Color { rgb(t.c.input) }
+pub fn Theme.surface(t: Theme) -> ui.Color { rgb(t.c.popover) }
+pub fn Theme.sidebar(t: Theme) -> ui.Color { rgb(t.c.title_bar) }
+pub fn Theme.secondary(t: Theme) -> ui.Color { rgb(t.c.secondary) }
+pub fn Theme.secondary_hover(t: Theme) -> ui.Color { rgb(t.c.secondary_hover) }
+pub fn Theme.secondary_active(t: Theme) -> ui.Color { rgb(t.c.secondary_active) }
+pub fn Theme.accent(t: Theme) -> ui.Color { rgb(t.c.accent) }
+pub fn Theme.accent_fg(t: Theme) -> ui.Color { rgb(t.c.accent_foreground) }
+pub fn Theme.primary(t: Theme) -> ui.Color { rgb(t.c.primary) }
+pub fn Theme.primary_hover(t: Theme) -> ui.Color { rgb(t.c.primary_hover) }
+pub fn Theme.primary_active(t: Theme) -> ui.Color { rgb(t.c.primary_active) }
+pub fn Theme.primary_fg(t: Theme) -> ui.Color { rgb(t.c.primary_foreground) }
+/// The success colour at text grade (each palette keeps it at 4.5:1 on its surface).
+pub fn Theme.success(t: Theme) -> ui.Color { rgb(t.c.success) }
+pub fn Theme.warning(t: Theme) -> ui.Color { rgb(t.c.warning) }
+pub fn Theme.danger(t: Theme) -> ui.Color { rgb(t.c.danger) }
+pub fn Theme.danger_bg(t: Theme) -> ui.Color { rgb(t.c.button_danger) }
+pub fn Theme.danger_bg_hover(t: Theme) -> ui.Color { rgb(t.c.button_danger_hover) }
+pub fn Theme.danger_bg_active(t: Theme) -> ui.Color { rgb(t.c.button_danger_active) }
+pub fn Theme.danger_fg(t: Theme) -> ui.Color { rgb(t.c.button_danger_foreground) }
+pub fn Theme.ring(t: Theme) -> ui.Color { rgb(t.c.ring) }
+pub fn Theme.selection(t: Theme) -> ui.Color { rgb(t.c.selection) }
+pub fn Theme.caret(t: Theme) -> ui.Color { rgb(t.c.caret) }
+pub fn Theme.switch_off(t: Theme) -> ui.Color { rgb(t.c.switch) }
+pub fn Theme.switch_thumb(t: Theme) -> ui.Color { rgb(t.c.switch_thumb) }
+/// A whisper tint of `c` over the card surface, for state-coloured fills.
+pub fn Theme.tint(t: Theme, c: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(t.surface(), c, alpha) }
+
+priv fn aster_light() -> Colors {
+    Colors {
+        background: 0xF1F3F7u32
+        foreground: 0x1B1F2Au32
+        muted: 0xE6E9F0u32
+        muted_foreground: 0x575F73u32
+        border: 0xCFD5E2u32
+        input: 0xBEC6D8u32
+        secondary: 0xE3E7F0u32
+        secondary_foreground: 0x1B1F2Au32
+        secondary_hover: 0xD8DDEAu32
+        secondary_active: 0xCCD3E3u32
+        warning_foreground: 0xFFFFFFu32
+        popover: 0xFCFCFEu32
+        popover_foreground: 0x1B1F2Au32
+        title_bar: 0xECEFF5u32
+        title_bar_border: 0xCFD5E2u32
+        accent: 0xE7EAF5u32
+        accent_foreground: 0x3A4470u32
+        primary: 0x4C588Cu32
+        primary_hover: 0x404B79u32
+        primary_active: 0x353E66u32
+        primary_foreground: 0xFFFFFFu32
+        success: 0x4C588Cu32
+        warning: 0x8F6224u32
+        danger: 0xA63A3Au32
+        button_danger: 0xF7E4E4u32
+        button_danger_hover: 0xF1D5D5u32
+        button_danger_active: 0xEBC5C5u32
+        button_danger_foreground: 0x8F2D36u32
+        ring: 0x5B6799u32
+        selection: 0xDCE1F0u32
+        caret: 0x404B79u32
+        switch: 0x7A8296u32
+        switch_thumb: 0xFFFFFFu32
+    }
+}
+
+priv fn aster_dark() -> Colors {
+    Colors {
+        background: 0x10131Au32
+        foreground: 0xEDEFF5u32
+        muted: 0x1F2430u32
+        muted_foreground: 0x9CA4B8u32
+        border: 0x2C3344u32
+        input: 0x374055u32
+        secondary: 0x222836u32
+        secondary_foreground: 0xEDEFF5u32
+        secondary_hover: 0x2B3243u32
+        secondary_active: 0x353D52u32
+        warning_foreground: 0x131722u32
+        popover: 0x171B24u32
+        popover_foreground: 0xEDEFF5u32
+        title_bar: 0x131720u32
+        title_bar_border: 0x262D3Cu32
+        accent: 0x252B3Fu32
+        accent_foreground: 0xC6CEE8u32
+        primary: 0x909CC9u32
+        primary_hover: 0xA4AFD6u32
+        primary_active: 0xB8C1E2u32
+        primary_foreground: 0x131722u32
+        success: 0x909CC9u32
+        warning: 0xD4A857u32
+        danger: 0xD9777Fu32
+        button_danger: 0x3D2227u32
+        button_danger_hover: 0x4A2930u32
+        button_danger_active: 0x573139u32
+        button_danger_foreground: 0xEABCC2u32
+        ring: 0x9CA8D2u32
+        selection: 0x2F3752u32
+        caret: 0xB8C1E2u32
+        switch: 0x626B82u32
+        switch_thumb: 0x131722u32
+    }
+}
+
+priv fn slate_light() -> Colors {
+    Colors {
+        background: 0xEDF2F2u32
+        foreground: 0x182426u32
+        muted: 0xE1E9E9u32
+        muted_foreground: 0x4E6163u32
+        border: 0xC4D3D3u32
+        input: 0xB0C2C2u32
+        secondary: 0xDDE6E6u32
+        secondary_foreground: 0x182426u32
+        secondary_hover: 0xD1DDDDu32
+        secondary_active: 0xC4D2D2u32
+        warning_foreground: 0xFFFFFFu32
+        popover: 0xFAFDFCu32
+        popover_foreground: 0x182426u32
+        title_bar: 0xE7EDEDu32
+        title_bar_border: 0xC4D3D3u32
+        accent: 0xDFECEEu32
+        accent_foreground: 0x26545Cu32
+        primary: 0x336D77u32
+        primary_hover: 0x2B5C65u32
+        primary_active: 0x234D54u32
+        primary_foreground: 0xFFFFFFu32
+        success: 0x336D77u32
+        warning: 0x8F6224u32
+        danger: 0xA63A3Au32
+        button_danger: 0xF7E4E4u32
+        button_danger_hover: 0xF1D5D5u32
+        button_danger_active: 0xEBC5C5u32
+        button_danger_foreground: 0x8F2D36u32
+        ring: 0x3D7882u32
+        selection: 0xD4E5E7u32
+        caret: 0x2B5C65u32
+        switch: 0x718588u32
+        switch_thumb: 0xFFFFFFu32
+    }
+}
+
+priv fn slate_dark() -> Colors {
+    Colors {
+        background: 0x0E1416u32
+        foreground: 0xE8F0F0u32
+        muted: 0x1B272Au32
+        muted_foreground: 0x92A7A8u32
+        border: 0x28393Du32
+        input: 0x33474Cu32
+        secondary: 0x1E2C30u32
+        secondary_foreground: 0xE8F0F0u32
+        secondary_hover: 0x26373Cu32
+        secondary_active: 0x2F4349u32
+        warning_foreground: 0x0D1D22u32
+        popover: 0x141D20u32
+        popover_foreground: 0xE8F0F0u32
+        title_bar: 0x11191Bu32
+        title_bar_border: 0x233336u32
+        accent: 0x1D3035u32
+        accent_foreground: 0xB8DCE2u32
+        primary: 0x72A6B0u32
+        primary_hover: 0x87B6BFu32
+        primary_active: 0x9DC6CEu32
+        primary_foreground: 0x0D1D22u32
+        success: 0x72A6B0u32
+        warning: 0xD4A857u32
+        danger: 0xD9777Fu32
+        button_danger: 0x3D2227u32
+        button_danger_hover: 0x4A2930u32
+        button_danger_active: 0x573139u32
+        button_danger_foreground: 0xEABCC2u32
+        ring: 0x7FB1BAu32
+        selection: 0x253E45u32
+        caret: 0x9DC6CEu32
+        switch: 0x526A70u32
+        switch_thumb: 0x0D1D22u32
+    }
+}
+
+priv fn ember_light() -> Colors {
+    Colors {
+        background: 0xF4F0ECu32
+        foreground: 0x241D19u32
+        muted: 0xEAE3DCu32
+        muted_foreground: 0x675B53u32
+        border: 0xD6CBBFu32
+        input: 0xC4B6A8u32
+        secondary: 0xE7DFD7u32
+        secondary_foreground: 0x241D19u32
+        secondary_hover: 0xDCD2C8u32
+        secondary_active: 0xCFC3B7u32
+        warning_foreground: 0xFFFFFFu32
+        popover: 0xFDFCFBu32
+        popover_foreground: 0x241D19u32
+        title_bar: 0xEFEAE4u32
+        title_bar_border: 0xD6CBBFu32
+        accent: 0xF0E2DAu32
+        accent_foreground: 0x7D412Au32
+        primary: 0x9E5438u32
+        primary_hover: 0x86452Du32
+        primary_active: 0x703925u32
+        primary_foreground: 0xFFFFFFu32
+        success: 0x9E5438u32
+        warning: 0x8F6224u32
+        danger: 0xA33B46u32
+        button_danger: 0xF7E4E4u32
+        button_danger_hover: 0xF1D5D5u32
+        button_danger_active: 0xEBC5C5u32
+        button_danger_foreground: 0x8F2D36u32
+        ring: 0xA85F43u32
+        selection: 0xEAD7CDu32
+        caret: 0x86452Du32
+        switch: 0x857A73u32
+        switch_thumb: 0xFFFFFFu32
+    }
+}
+
+priv fn ember_dark() -> Colors {
+    Colors {
+        background: 0x151210u32
+        foreground: 0xF2ECE8u32
+        muted: 0x261F1Cu32
+        muted_foreground: 0xB0A299u32
+        border: 0x3B2F2Au32
+        input: 0x4A3B35u32
+        secondary: 0x2B2320u32
+        secondary_foreground: 0xF2ECE8u32
+        secondary_hover: 0x352B27u32
+        secondary_active: 0x413530u32
+        warning_foreground: 0x221510u32
+        popover: 0x1D1816u32
+        popover_foreground: 0xF2ECE8u32
+        title_bar: 0x191513u32
+        title_bar_border: 0x332824u32
+        accent: 0x362721u32
+        accent_foreground: 0xE9C9B8u32
+        primary: 0xCE8E70u32
+        primary_hover: 0xD9A288u32
+        primary_active: 0xE3B7A1u32
+        primary_foreground: 0x221510u32
+        success: 0xCE8E70u32
+        warning: 0xD4A857u32
+        danger: 0xD9777Fu32
+        button_danger: 0x3D2227u32
+        button_danger_hover: 0x4A2930u32
+        button_danger_active: 0x573139u32
+        button_danger_foreground: 0xEABCC2u32
+        ring: 0xD4997Du32
+        selection: 0x453129u32
+        caret: 0xE3B7A1u32
+        switch: 0x726158u32
+        switch_thumb: 0x221510u32
+    }
+}

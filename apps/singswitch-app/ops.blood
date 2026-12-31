@@ -1,0 +1,1172 @@
+/// Starting jobs and applying what they report back.
+///
+/// Each `start_*` turns an intent into a `JobRequest` for the main loop and records the job id;
+/// each `on_*` applies a finished job's document to the state. Nothing here blocks.
+namespace singswitch_app
+
+/// Path of `osascript`, for best-effort failure notifications.
+pub const OSASCRIPT: str = "/usr/bin/osascript"
+
+priv const FAST_TIMEOUT_NS: u64 = 60_000_000_000u64
+/// A switch may wait on a person typing an administrator password.
+priv const SWITCH_TIMEOUT_NS: u64 = 600_000_000_000u64
+priv const UPDATE_TIMEOUT_NS: u64 = 900_000_000_000u64
+/// A selection refresh while the window is open, and while only the tray is.
+pub const ACTIVE_REFRESH_NS: u64 = 5_000_000_000u64
+/// The hidden poll only guards against a daemon that died unnoticed.
+pub const BACKGROUND_REFRESH_NS: u64 = 180_000_000_000u64
+pub const UPDATE_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000u64
+
+/// Queues `args` for the CLI and records what the result is for. Returns the job id.
+pub fn start_job(mut s: State, move job: Job, args: Vec<str>, stdin: Option<str>, stream: StreamMode, timeout_ns: u64, detach: bool) -> u64 {
+    let id = s.next_job
+    s.next_job += 1u64
+    s.live.push(LiveJob { id, job: move job })
+    s.requests.push(JobRequest { id, program: s.cli.clone(), args: cli_args(args), stdin: stdin.clone(), stream, timeout_ns, detach_on_quit: detach })
+    id
+}
+
+priv fn cli_args(rest: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["--json"]
+    for a in rest { out.push(a.clone()) }
+    out
+}
+
+pub fn job_running(s: State, pred: Job -> bool) -> bool {
+    for j in s.live { if pred(j.job) { return true } }
+    false
+}
+
+/// Removes and returns the job `id` names.
+pub fn take_job(mut s: State, id: u64) -> Option<Job> {
+    let i: u64 = 0u64
+    while i < s.live.len() {
+        if s.live[i].id == id {
+            let j = s.live.remove(i) catch { std.NotFound { .. } => return .None }
+            return .Some(j.job)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Ask for fresh `status` and `list` documents; a request during a refresh runs after it.
+pub fn refresh(mut s: State, bump: bool) {
+    if bump { s.bump_next_list = true }
+    if job_running(s, { j => j is .Status | .List }) {
+        s.refresh_again = true
+        return
+    }
+    s.last_refresh_ns = s.clock.mono_ns
+    let _ = start_job(mut s, .Status, ["status"], .None, .Final, FAST_TIMEOUT_NS, false)
+    let _ = start_job(mut s, .List, ["list"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+/// The groups follow the active profile: fetch again when it, its state, or the store changed.
+pub fn maybe_refresh_groups(mut s: State, force: bool) {
+    let key = "${s.live_profile() ?? ""}|${s.running()}|${s.disk_revision}"
+    if !force && s.groups_key is .Some(k) && k == key { return }
+    if !s.running() {
+        s.groups = Groups {}
+        s.groups_key = .Some(key)
+        return
+    }
+    if job_running(s, { j => j is .Groups }) { return }
+    s.groups_key = .Some(key)
+    let _ = start_job(mut s, .Groups, ["groups"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+/// Launch work: the first probe, the managed sing-box version (or an update check), doctor.
+pub fn start_up(mut s: State) {
+    refresh(mut s, false)
+    if s.settings.update_checks_enabled { check_update(mut s, false) } else { start_version(mut s) }
+    run_doctor(mut s)
+    if s.settings.auto_refresh_ip { refresh_ip(mut s, false) }
+}
+
+pub fn start_version(mut s: State) {
+    let _ = start_job(mut s, .Version, ["version"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+pub fn run_doctor(mut s: State) {
+    if s.doctor is .Running { return }
+    s.doctor = .Running
+    let _ = start_job(mut s, .Doctor, ["doctor"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+pub fn check_update(mut s: State, manual: bool) {
+    if s.update.checking || (s.busy is .Working { op: .InstallUpdate { .. }, .. }) { return }
+    if manual { clear_notice_for(mut s, .Update) }
+    s.update.checking = true
+    s.update.up_to_date = false
+    s.update.last_check_ns = s.clock.mono_ns
+    let _ = start_job(mut s, .UpdateCheck { manual }, ["update", "check"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+// ---- notices ------------------------------------------------------------------------------
+
+pub fn set_notice(mut s: State, origin: Origin, tone: Tone, message: str) {
+    s.notice = .Some(Notice { origin, tone, message: clip(message, MAX_TEXT_BYTES) })
+}
+
+/// Clears the notice only when it belongs to `origin`: one slot backs every origin, and a
+/// Connect must not discard an unread Settings failure.
+pub fn clear_notice_for(mut s: State, origin: Origin) {
+    if s.notice is .Some(n) && n.origin == origin { s.notice = .None }
+}
+
+/// A desktop notification for a failure the user cannot see: only while the window is hidden.
+pub fn notify_failure(mut s: State, title: str, message: str) {
+    if s.window_open || !s.settings.notifications { return }
+    let id = s.next_job
+    s.next_job += 1u64
+    s.live.push(LiveJob { id, job: .Notify })
+    s.requests.push(JobRequest { id, program: OSASCRIPT, args: ["-e", singswitch.notify.script(title, message)], timeout_ns: 10_000_000_000u64 })
+}
+
+// ---- operations ---------------------------------------------------------------------------
+
+/// Starts `op` unless one already runs. `origin` is where its outcome is reported.
+pub fn begin(mut s: State, move op: Operation, origin: Origin) -> bool {
+    if s.is_busy() { return false }
+    let args = op_args(op, s.settings)
+    let stream = if op is .Connect { .. } { StreamMode.Progress } else { StreamMode.Final }
+    let timeout = match op {
+        .Connect { .. } | .Disconnect => SWITCH_TIMEOUT_NS
+        .InstallUpdate { .. } => UPDATE_TIMEOUT_NS
+        _ => SWITCH_TIMEOUT_NS
+    }
+    // Read-only work may die with the app; anything that changes the system finishes.
+    let detach = !(op is .Create { .. } | .Delete { .. })
+    clear_notice_for(mut s, origin)
+    let phase = op.label()
+    let job = start_job(mut s, .Operation, args, .None, stream, timeout, detach)
+    s.busy = .Working { op: move op, job, origin, phase }
+    true
+}
+
+/// The CLI arguments (after `--json`) for `op`.
+pub fn op_args(op: Operation, settings: Settings) -> Vec<str> {
+    let _ = settings
+    match op {
+        .Connect { name } => ["use", name.clone(), "--progress"]
+        .Disconnect => ["off"]
+        .SyncOne { name } => ["sync", name.clone()]
+        .SyncAll => ["sync"]
+        // The window asked for confirmation already; the CLI refuses without --force when it
+        // has no terminal, and --force also stops sing-box first when this profile runs, which
+        // is what the dialog says.
+        .Delete { name } => ["rm", name.clone(), "--force"]
+        .Create { name } => ["add", name.clone()]
+        .Pull { name, url } => ["pull", name.clone(), url.clone()]
+        .Import { name, link } => ["import", name.clone(), link.clone()]
+        .InstallUpdate { .. } => ["update", "apply"]
+    }
+}
+
+pub fn connect(mut s: State, name: str, origin: Origin) {
+    if s.is_busy() { return }
+    if !row_ready_by_name(s, name) {
+        set_notice(mut s, origin, .Warning, "$name is not ready. Finish its setup first.")
+        return
+    }
+    if begin(mut s, .Connect { name: name.clone() }, origin) { s.watch = .Off }
+}
+
+priv fn row_ready_by_name(s: State, name: str) -> bool {
+    if s.find_row(name) is .Some(r) { r.ready } else { false }
+}
+
+/// Connect to the ready target, or say why there is none.
+pub fn connect_target(mut s: State, origin: Origin) {
+    match s.ready_target() {
+        .Some(name) => connect(mut s, name, origin)
+        .None => {
+            s.tab = .Connections
+            set_notice(mut s, .Toolbar, .Warning, "No ready profile. Create or finish configuring a profile first.")
+        }
+    }
+}
+
+pub fn disconnect(mut s: State, origin: Origin) {
+    if begin(mut s, .Disconnect, origin) { s.watch = .Stopping }
+}
+
+/// Toolbar and menu toggle: Disconnect while running, else Connect.
+pub fn toggle_service(mut s: State, origin: Origin) {
+    if s.is_busy() { return }
+    if s.running() { disconnect(mut s, origin) } else { connect_target(mut s, origin) }
+}
+
+/// Starts a latency or speed probe for `name`; a second click on the same row is ignored.
+pub fn probe(mut s: State, name: str, kind: ProbeKind) {
+    let enabled = match kind {
+        .Latency => s.settings.latency_testing_enabled
+        .Speed => s.settings.speed_testing_enabled
+    }
+    if !enabled { return }
+    if s.reading(name, kind) is .Some(.Running { .. }) { return }
+    let .Some(row) = s.find_row(name) else { return }
+    if row.server.is_none() { return }
+    let args: Vec<str> = []
+    let url = match kind {
+        .Latency => s.settings.latency_probe_url.clone()
+        .Speed => s.settings.speed_test_url.clone()
+    }
+    match kind {
+        .Latency => args = ["probe", name.clone(), "--url", url.clone()]
+        .Speed => {
+            let bytes = "${s.settings.speed_test_bytes}"
+            args = ["probe", name.clone(), "--url", url.replace("{bytes}", bytes), "--speed", "--bytes", bytes]
+        }
+    }
+    let revision = s.disk_revision
+    let job = start_job(mut s, .Probe { name: name.clone(), kind, url, revision }, args, .None, .Final, FAST_TIMEOUT_NS, false)
+    set_reading(mut s, name, kind, .Running { job })
+}
+
+priv fn set_reading(mut s: State, name: str, kind: ProbeKind, move reading: Reading) {
+    let i: u64 = 0u64
+    while i < s.probes.len() {
+        if s.probes[i].name == name && s.probes[i].kind == kind {
+            s.probes[i].reading = move reading
+            return
+        }
+        i += 1u64
+    }
+    s.probes.push(Probe { name: name.clone(), kind, reading: move reading })
+}
+
+priv fn drop_reading(mut s: State, name: str, kind: ProbeKind) {
+    s.probes.retain { p => !(p.name == name && p.kind == kind) }
+}
+
+/// Drops readings of one kind when its endpoint or sample size changed.
+pub fn clear_readings(mut s: State, kind: ProbeKind) {
+    s.probes.retain { p => p.kind != kind || p.reading is .Running { .. } }
+}
+
+/// Switches a selector group through the Clash API (runtime only; no profile file changes).
+pub fn select_member(mut s: State, group: str, member: str) {
+    if !s.running() { return }
+    let _ = start_job(mut s, .Select { group: group.clone(), member: member.clone() }, ["select", group.clone(), member.clone()], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+/// Whether an automatic sync is due now; records the attempt so a failing sync still waits a
+/// full interval. Wall clock, not monotonic: a closed lid freezes the monotonic clock and would
+/// stretch "every hour" by every nap.
+pub fn auto_sync_due(mut s: State) -> bool {
+    let minutes = s.settings.auto_sync_interval_minutes
+    if minutes == 0u32 || s.is_busy() || s.clock.wall_s == 0u64 { return false }
+    if job_running(s, { j => j is .AutoSync }) { return false }
+    let now = s.clock.wall_s
+    let last = s.auto_sync_started_s ?? (s.settings.last_auto_sync_at ?? 0u64)
+    // A stamp in the future (clock moved back, or the file edited) counts as "just ran".
+    let elapsed = if last == 0u64 { std.u64.MAX } else if now >= last { now - last } else { 0u64 }
+    if elapsed < minutes.to_u64() * 60u64 { return false }
+    s.auto_sync_started_s = .Some(now)
+    true
+}
+
+/// The periodic tick: refresh, automatic sync, update checks. Nothing here spins the UI: a
+/// scheduled sync is not a user operation, so it does not set `busy`.
+pub fn tick(mut s: State) {
+    let interval = if s.window_open { ACTIVE_REFRESH_NS } else { BACKGROUND_REFRESH_NS }
+    if !s.is_busy() && s.clock.mono_ns >= s.last_refresh_ns + interval { refresh(mut s, false) }
+    if auto_sync_due(mut s) {
+        let _ = start_job(mut s, .AutoSync, ["sync"], .None, .Final, SWITCH_TIMEOUT_NS, true)
+    }
+    if s.settings.update_checks_enabled && s.clock.mono_ns >= s.update.last_check_ns + UPDATE_CHECK_INTERVAL_NS {
+        check_update(mut s, false)
+    }
+}
+
+// ---- results ------------------------------------------------------------------------------
+
+/// Reads a finished job's document, failing with the error it carries or the reason it has none.
+pub fn read_end(end: JobEnd) -> std.json.Value fails { singswitch.Error } {
+    match end {
+        .Doc { text, .. } => read_doc(text)?
+        .Failed { error } => fail error.clone()
+    }
+}
+
+/// Applies a progress line from job `id`.
+pub fn job_line(mut s: State, id: u64, text: str) {
+    if s.logs.job is .Some(jid) && jid == id {
+        let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return }
+        if parse_log_event(v) is .Some(line) { append_log(mut s, s.logs.job_stream, line) }
+        return
+    }
+    let .Working { job, .. } = s.busy else { return }
+    if job != id { return }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return }
+    let .Some(phase) = parse_phase(v) else { return }
+    if s.busy is .Working { op, job, origin, .. } {
+        s.busy = .Working { op: op.clone(), job, origin, phase: phase.label() }
+    }
+}
+
+/// Applies the end of job `id`.
+pub fn job_done(mut s: State, id: u64, end: JobEnd) {
+    let .Some(job) = take_job(mut s, id) else { return }
+    let result: Result<std.json.Value, singswitch.Error> = try read_end(end)
+    match job {
+        .Status => on_status(mut s, move result)
+        .List => on_list(mut s, move result)
+        .Groups => on_groups(mut s, move result)
+        .Version => if result is .Ok(v) { s.update.current = parse_version(v) }
+        .Doctor => s.doctor = match move result {
+            .Ok(v) => .Done { report: parse_doctor(v) }
+            .Err(e) => .Failed { message: error_text(e) }
+        }
+        .UpdateCheck { manual } => on_update_check(mut s, manual, move result)
+        .Probe { name, kind, url, revision } => on_probe(mut s, name, kind, url, revision, move result)
+        .Select { .. } => on_select(mut s, move result)
+        .AutoSync => on_auto_sync(mut s, move result)
+        .Operation => on_operation(mut s, id, move result)
+        // Best effort: a notification that cannot be shown is not worth a second one.
+        .Notify => {}
+        .Ip => on_ip(mut s, move result)
+        .Logs { stream } => on_logs_done(mut s, id, stream, move result)
+        .EditorSave { name, activate, content } => on_editor_save(mut s, name, activate, content, move result)
+        .EditorCheck { name } => on_editor_check(mut s, name, move result)
+    }
+    if s.refresh_again && !job_running(s, { j => j is .Status | .List }) {
+        s.refresh_again = false
+        refresh(mut s, false)
+    }
+}
+
+/// The prefix that marks a failed status probe's notice, so the next success can clear it.
+pub const PROBE_ERROR_PREFIX: str = "Could not read the service state: "
+
+priv fn on_status(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    let parsed: Result<Status, singswitch.Error> = match move result {
+        .Ok(v) => try parse_status(v)
+        .Err(e) => .Err(e)
+    }
+    match move parsed {
+        .Ok(st) => apply_status(mut s, move st)
+        .Err(e) => {
+            let message = "$PROBE_ERROR_PREFIX${error_text(e)}"
+            // Only on change: a probe that keeps failing must not keep replacing what the
+            // user is reading.
+            let repeated = s.status_error is .Some(old) && old == message
+            s.status_error = .Some(message.clone())
+            if !repeated { set_notice(mut s, s.origin_for_tab(), .Error, message) }
+        }
+    }
+}
+
+/// Applies a status answer: the unexpected-drop alert lives here.
+pub fn apply_status(mut s: State, move st: Status) {
+    if s.status_error.is_some() {
+        s.status_error = .None
+        if s.notice is .Some(n) && n.message.starts_with(PROBE_ERROR_PREFIX) { s.notice = .None }
+    }
+    let dropped = s.watch == .ExpectUp && !st.running && !s.is_busy()
+    if st.running {
+        if s.watch != .Stopping { s.watch = .ExpectUp }
+    } else if s.watch == .Stopping && !s.is_busy() {
+        s.watch = .Off
+    }
+    s.status = .Some(move st)
+    if dropped {
+        s.watch = .Off
+        let message = "sing-box stopped unexpectedly. Check Logs."
+        set_notice(mut s, s.origin_for_tab(), .Error, message)
+        notify_failure(mut s, "sing-box disconnected", message)
+    }
+    maybe_refresh_groups(mut s, false)
+}
+
+priv fn on_list(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    let parsed: Result<Vec<ProfileRow>, singswitch.Error> = match move result {
+        .Ok(v) => try parse_list(v)
+        .Err(e) => .Err(e)
+    }
+    match move parsed {
+        .Ok(rows) => {
+            s.list_error = .None
+            apply_list(mut s, move rows)
+        }
+        .Err(e) => s.list_error = .Some(error_text(e))
+    }
+}
+
+/// Applies a profile list: readings for vanished names go, the revision moves on change, and
+/// the selection is repaired (held once for a profile just created).
+pub fn apply_list(mut s: State, move rows: Vec<ProfileRow>) {
+    let changed = !s.profiles_loaded || s.profiles != rows
+    if changed {
+        s.probes.retain { p => rows.find_index { r => r.name == p.name }.is_some() }
+    }
+    if changed || s.bump_next_list {
+        s.disk_revision += 1u64
+        s.bump_next_list = false
+    }
+    s.profiles = move rows
+    s.profiles_loaded = true
+    repair_selection(mut s)
+    maybe_refresh_groups(mut s, false)
+}
+
+priv fn has_row(s: State, name: str) -> bool { s.find_row(name).is_some() }
+
+priv fn repair_selection(mut s: State) {
+    if std.mem.take(mut s.pin) is .Some(pin) {
+        if has_row(s, pin.name) {
+            s.selected = .Some(pin.name)
+            return
+        }
+        if pin.skips > 0u8 {
+            s.pin = .Some(Pin { name: pin.name, skips: pin.skips - 1u8 })
+            return
+        }
+    }
+    let keep = if s.selected is .Some(n) { has_row(s, n) } else { false }
+    if keep { return }
+    // A dangling active link must not pin the selection to a name with no profile behind it.
+    let active: Option<str> = if s.status is .Some(st) { st.profile.clone() } else { .None }
+    if active is .Some(a) && has_row(s, a) {
+        s.selected = .Some(a)
+        return
+    }
+    let first: Option<str> = if s.rows().len > 0u64 { .Some(s.rows()[0u64].name.clone()) } else { .None }
+    s.selected = first
+}
+
+/// Holds `name` selected against a list that predates it.
+pub fn pin_selection(mut s: State, name: str) {
+    s.pin = .Some(Pin { name: name.clone(), skips: 1u8 })
+    s.selected = .Some(name.clone())
+}
+
+priv fn on_groups(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    match move result {
+        .Ok(v) => s.groups = parse_groups(v)
+        .Err(e) => s.groups = Groups { error: .Some(error_text(e)) }
+    }
+}
+
+priv fn on_update_check(mut s: State, manual: bool, move result: Result<std.json.Value, singswitch.Error>) {
+    s.update.checking = false
+    match move result {
+        .Ok(v) => {
+            let info = parse_update(v)
+            if !info.current.is_empty() { s.update.current = .Some(info.current.clone()) }
+            s.update.error = .None
+            if info.available {
+                s.update.installed = .None
+                s.update.latest = info.latest
+                s.update.up_to_date = false
+            } else {
+                s.update.latest = .None
+                s.update.up_to_date = true
+            }
+        }
+        .Err(e) => if manual { set_notice(mut s, .Update, .Error, error_text(e)) } else { s.update.error = .Some(error_text(e)) }
+    }
+}
+
+priv fn on_probe(mut s: State, name: str, kind: ProbeKind, url: str, revision: u64, move result: Result<std.json.Value, singswitch.Error>) {
+    let current_url = match kind {
+        .Latency => s.settings.latency_probe_url.clone()
+        .Speed => s.settings.speed_test_url.clone()
+    }
+    // A reading for an older config or endpoint describes something no longer on screen.
+    if revision != s.disk_revision || url != current_url {
+        drop_reading(mut s, name, kind)
+        return
+    }
+    let value: Result<f64, singswitch.Error> = match move result {
+        .Ok(v) => match kind {
+            .Latency => try parse_latency(v)
+            .Speed => try parse_speed(v)
+        }
+        .Err(e) => .Err(e)
+    }
+    match move value {
+        .Ok(x) => set_reading(mut s, name, kind, .Value { revision, value: x })
+        .Err(e) => set_reading(mut s, name, kind, .Failed { revision, message: error_text(e) })
+    }
+}
+
+priv fn on_select(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    if result is .Err(e) {
+        let message = error_text(e)
+        set_notice(mut s, .Stage, .Error, message)
+        notify_failure(mut s, "Could not switch node", message)
+    }
+    // The daemon is the authority on the new selection; ask it.
+    maybe_refresh_groups(mut s, true)
+}
+
+priv fn on_auto_sync(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    match move result {
+        .Ok(v) => {
+            let report = parse_sync(v)
+            if !report.failed.is_empty() {
+                set_notice(mut s, .Toolbar, .Warning, "Automatic sync failed for ${count_noun(report.failed.len(), "profile", "profiles")}")
+            } else if !report.synced.is_empty() {
+                // Persist on success only: a failure keeps its age, so the next try is a full
+                // interval away even across a relaunch.
+                if s.auto_sync_started_s is .Some(stamp) {
+                    s.settings.last_auto_sync_at = .Some(stamp)
+                    s.effects.push(.SaveSettings)
+                }
+            }
+        }
+        .Err(e) => set_notice(mut s, .Toolbar, .Error, error_text(e))
+    }
+    refresh(mut s, true)
+}
+
+priv fn on_operation(mut s: State, id: u64, move result: Result<std.json.Value, singswitch.Error>) {
+    let .Working { op, job, origin, .. } = std.mem.replace(mut s.busy, .Idle) else { return }
+    if job != id { return }
+    match move result {
+        .Ok(v) => op_succeeded(mut s, op, origin, v)
+        .Err(e) => op_failed(mut s, op, origin, e)
+    }
+}
+
+priv fn op_succeeded(mut s: State, op: Operation, origin: Origin, v: std.json.Value) {
+    match op {
+        .Connect { name } => {
+            // The CLI's answer is the authority until the next status document arrives.
+            if s.status is .Some(st) {
+                s.status = .Some(Status { state: .Running, running: true, profile: .Some(name.clone()), ..st.clone() })
+            }
+            s.watch = .ExpectUp
+            s.selected = .Some(name.clone())
+            refresh(mut s, false)
+            if s.settings.auto_refresh_ip { s.ip.info = .None; s.ip.error = .None; refresh_ip(mut s, false) }
+        }
+        .Disconnect => {
+            if s.status is .Some(st) {
+                s.status = .Some(Status { state: .Stopped, running: false, pid: .None, ..st.clone() })
+            }
+            // A keepalive can bring the service straight back; leaving `Stopping` set would
+            // silence later crash alerts.
+            s.watch = .Off
+            refresh(mut s, false)
+            if s.settings.auto_refresh_ip { s.ip.info = .None; s.ip.error = .None; refresh_ip(mut s, false) }
+        }
+        .SyncAll => {
+            let report = parse_sync(v)
+            if !report.failed.is_empty() {
+                let details = std.text.join([ "${f.name}: ${f.error}" for f in report.failed ], "; ")
+                set_notice(mut s, origin, .Warning, "Synced ${count_noun(report.synced.len(), "profile", "profiles")}; failed: $details")
+            }
+            refresh(mut s, true)
+        }
+        .SyncOne { .. } => refresh(mut s, true)
+        .Delete { name } => {
+            if s.selected is .Some(n) && n == name { s.selected = .None }
+            if s.expanded is .Some(n) && n == name { s.expanded = .None }
+            refresh(mut s, true)
+        }
+        .Create { name } | .Pull { name, .. } | .Import { name, .. } => {
+            pin_selection(mut s, name)
+            s.tab = .Connections
+            s.editing = .None
+            refresh(mut s, true)
+        }
+        .InstallUpdate { version } => {
+            let installed = parse_installed(v) ?? version.clone()
+            s.update.current = .Some(installed.clone())
+            s.update.installed = .Some(installed)
+            s.update.latest = .None
+            s.update.up_to_date = true
+            refresh(mut s, false)
+        }
+    }
+}
+
+priv fn op_failed(mut s: State, op: Operation, origin: Origin, e: singswitch.Error) {
+    let text = error_text(e)
+    match op {
+        .Connect { .. } => {
+            // A service failure already left its own trace in the logs; others are news.
+            if e.code != .Service { notify_failure(mut s, "sing-box activation failed", e.message) }
+        }
+        .Disconnect => {
+            // The stop did not happen; keep watching for a crash.
+            s.watch = if s.running() { .ExpectUp } else { .Off }
+        }
+        _ => {}
+    }
+    let where = if op is .InstallUpdate { .. } { Origin.Update } else { origin }
+    set_notice(mut s, where, .Error, text)
+    refresh(mut s, true)
+}
+
+
+// ---- logs -------------------------------------------------------------------------------
+
+/// Lines kept per stream; evicting from the front keeps memory bounded on a long follow.
+pub const MAX_LOG_RECORDS: u64 = 5_000u64
+priv const LOG_TAIL_LINES: u64 = 200u64
+
+/// The records of the stream the Logs view is showing.
+pub fn active_logs(s: State) -> [LogRecord] {
+    match s.logs.stream {
+        .Service => s.logs.service.view_of()
+        .Access => s.logs.access.view_of()
+    }
+}
+
+/// Records passing the level and search filters, in arrival order.
+pub fn visible_logs(s: State) -> Vec<LogRecord> {
+    let out: Vec<LogRecord> = []
+    let query = s.logs.search.trim().clone()
+    for r in active_logs(s) {
+        if !s.logs.level.matches(r.level) { continue }
+        if !singswitch.logs.contains_ignore_ascii_case(r.text, query) { continue }
+        out.push(r.clone())
+    }
+    out
+}
+
+pub fn visible_log_count(s: State) -> u64 { visible_logs(s).len() }
+
+/// The full text of the selected line, if it is still in the buffer.
+pub fn selected_log_text(s: State) -> Option<str> {
+    let .Some(id) = s.logs.selected else { return .None }
+    for r in active_logs(s) { if r.id == id { return .Some(r.text.clone()) } }
+    .None
+}
+
+pub fn cancel_job(mut s: State, id: u64) {
+    s.live.retain { j => j.id != id }
+    s.requests.retain { r => r.id != id }
+    if (s.cancel.find_index { x => x == id }).is_none() { s.cancel.push(id) }
+}
+
+pub fn cancel_log_job(mut s: State) {
+    if std.mem.replace(mut s.logs.job, .None) is .Some(id) { cancel_job(mut s, id) }
+    s.logs.reloading = false
+}
+
+priv fn clear_log_buffer(mut s: State, stream: LogStream) {
+    match stream {
+        .Service => s.logs.service.clear()
+        .Access => s.logs.access.clear()
+    }
+}
+
+/// Starts `logs` for the active stream. A following job draws the tail then stays live.
+pub fn logs_start(mut s: State, tail: u64, clear: bool) {
+    cancel_log_job(mut s)
+    let stream = s.logs.stream
+    if clear {
+        clear_log_buffer(mut s, stream)
+        s.logs.selected = .None
+        s.logs.loaded = false
+        s.logs.error = .None
+    }
+    if !(s.window_open && s.tab == .Logs) { return }
+    s.logs.reloading = true
+    let args: Vec<str> = ["logs", "-n", "$tail"]
+    if stream == .Access { args.push("--access") }
+    let mode: StreamMode = if s.logs.follow { args.push("--follow"); .Lines } else { .Final }
+    let timeout = if s.logs.follow { 0u64 } else { FAST_TIMEOUT_NS }
+    let id = start_job(mut s, .Logs { stream }, args, .None, mode, timeout, false)
+    s.logs.job = .Some(id)
+    s.logs.job_stream = stream
+}
+
+pub fn logs_enter(mut s: State) {
+    if !(s.window_open && s.tab == .Logs) { return }
+    if s.logs.job.is_some() { return }
+    logs_start(mut s, LOG_TAIL_LINES, true)
+}
+
+pub fn logs_select_stream(mut s: State, stream: LogStream) {
+    if s.logs.stream == stream { return }
+    s.logs.stream = stream
+    s.logs.selected = .None
+    s.logs.error = .None
+    logs_start(mut s, LOG_TAIL_LINES, true)
+}
+
+pub fn logs_set_follow(mut s: State, on: bool) {
+    if s.logs.follow == on { return }
+    s.logs.follow = on
+    if on {
+        if s.logs.job.is_none() && s.window_open && s.tab == .Logs {
+            let tail: u64 = if s.logs.loaded && !active_logs(s).is_empty() { 0u64 } else { LOG_TAIL_LINES }
+            logs_start(mut s, tail, false)
+        }
+    } else {
+        cancel_log_job(mut s)
+    }
+}
+
+pub fn logs_reload(mut s: State) {
+    logs_start(mut s, LOG_TAIL_LINES, true)
+}
+
+pub fn logs_clear(mut s: State) {
+    let stream = s.logs.stream
+    clear_log_buffer(mut s, stream)
+    s.logs.selected = .None
+}
+
+pub fn logs_reset_filters(mut s: State) {
+    s.logs.search = ""
+    s.logs.level = .All
+}
+
+priv fn trim_service(mut s: State) {
+    if s.logs.service.len() > MAX_LOG_RECORDS {
+        let _ = s.logs.service.remove(0u64) catch { std.NotFound { .. } => return }
+    }
+}
+
+priv fn trim_access(mut s: State) {
+    if s.logs.access.len() > MAX_LOG_RECORDS {
+        let _ = s.logs.access.remove(0u64) catch { std.NotFound { .. } => return }
+    }
+}
+
+pub fn append_log(mut s: State, stream: LogStream, text: str) {
+    let id = s.logs.next_id
+    s.logs.next_id += 1u64
+    let broken = text.starts_with("── log rotated")
+    let level = if broken { singswitch.logs.LogLevel.Other } else { singswitch.logs.classify(text) }
+    let rec = LogRecord { id, text: clip(text, MAX_TEXT_BYTES), level }
+    match stream {
+        .Service => { s.logs.service.push(move rec); trim_service(mut s) }
+        .Access => { s.logs.access.push(move rec); trim_access(mut s) }
+    }
+    s.logs.loaded = true
+}
+
+priv fn on_logs_done(mut s: State, id: u64, stream: LogStream, move result: Result<std.json.Value, singswitch.Error>) {
+    if !(s.logs.job is .Some(j) && j == id) { return }
+    s.logs.job = .None
+    s.logs.reloading = false
+    s.logs.loaded = true
+    match move result {
+        .Ok(v) => {
+            for l in parse_log_lines(v) { append_log(mut s, stream, l) }
+            if stream == s.logs.stream { s.logs.error = .None }
+        }
+        .Err(e) => if stream == s.logs.stream { s.logs.error = .Some(error_text(e)) }
+    }
+}
+
+// ---- public IP --------------------------------------------------------------------------
+
+pub fn refresh_ip(mut s: State, manual: bool) {
+    if s.ip.loading { return }
+    if !manual && !s.settings.auto_refresh_ip { return }
+    s.ip.loading = true
+    s.ip.error = .None
+    let _ = start_job(mut s, .Ip, ["ip"], .None, .Final, FAST_TIMEOUT_NS, false)
+}
+
+priv fn on_ip(mut s: State, move result: Result<std.json.Value, singswitch.Error>) {
+    s.ip.loading = false
+    match move result {
+        .Ok(v) => { s.ip.info = .Some(parse_ip_info(v)); s.ip.error = .None }
+        .Err(e) => s.ip.error = .Some(error_text(e))
+    }
+}
+
+// ---- editor -----------------------------------------------------------------------------
+
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() { out.push(l.clone()) }
+    if out.is_empty() { out.push("") }
+    out
+}
+
+pub fn join_lines(lines: [str]) -> str {
+    let text = ""
+    for i in 0u64..lines.len() {
+        if i > 0u64 { text.push("\n") }
+        text.push(lines[i])
+    }
+    text.push("\n")
+    text
+}
+
+pub fn missing_labels(m: singswitch.form.Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in m.missing() { out.push(singswitch.readiness.Field.label(f)) }
+    out
+}
+
+priv fn refresh_missing(mut s: State) {
+    if !s.editor.loaded || s.editor.tab != .Guided { return }
+    let m = s.editor.model.clone()
+    s.editor.missing = missing_labels(m)
+}
+
+pub fn ensure_editor(mut s: State) {
+    let target: Option<str> = if s.editing is .Some(n) { .Some(n.clone()) }
+        else if s.selected is .Some(n) { .Some(n.clone()) }
+        else if s.rows().len > 0u64 { .Some(s.rows()[0u64].name.clone()) }
+        else { .None }
+    let .Some(name) = target else { s.editor = EditorState {}; return }
+    s.editing = .Some(name.clone())
+    if s.editor.loaded && s.editor.profile == .Some(name.clone()) && s.editor.load_error.is_none() { return }
+    if s.editor.loading && s.editor.loading_name == .Some(name.clone()) { return }
+    load_editor(mut s, name)
+}
+
+pub fn load_editor(mut s: State, name: str) {
+    s.editor = EditorState { profile: .Some(name.clone()), loading_name: .Some(name.clone()), loading: true }
+    s.effects.push(.LoadEditor)
+}
+
+pub fn editor_loaded(mut s: State, name: str, move content: str) {
+    if !(s.editor.loading_name is .Some(loading) && loading == name) { return }
+    let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(content)
+    match move parsed {
+        .Ok(m) => {
+            let port = "${m.server_port}"
+            let mtu = "${m.tun_mtu}"
+            let missing = missing_labels(m)
+            s.editor.model = move m
+            s.editor.port_text = port
+            s.editor.mtu_text = mtu
+            s.editor.missing = missing
+            s.editor.tab = .Guided
+            s.editor.error = .None
+        }
+        .Err(e) => {
+            s.editor.model = singswitch.form.Model {}
+            s.editor.missing = []
+            s.editor.tab = .Json
+            s.editor.error = .Some("JSON syntax error: ${e.message}")
+        }
+    }
+    s.editor.json_lines = split_lines(content)
+    s.editor.disk = content
+    s.editor.loaded = true
+    s.editor.loading = false
+    s.editor.loading_name = .None
+    s.editor.load_error = .None
+    s.editor.dirty = false
+    s.editor.validation = .None
+    s.editor.saving = false
+    s.editor.checking = false
+}
+
+pub fn editor_load_failed(mut s: State, name: str, move message: str) {
+    if !(s.editor.loading_name is .Some(loading) && loading == name) { return }
+    s.editor.loading = false
+    s.editor.loading_name = .None
+    s.editor.loaded = false
+    s.editor.load_error = .Some(message)
+}
+
+pub fn editor_model(s: State) -> Result<singswitch.form.Model, str> {
+    let m = s.editor.model.clone()
+    let port_raw = s.editor.port_text.trim()
+    let port: u16 = if port_raw.is_empty() { singswitch.form.DEFAULT_SERVER_PORT } else {
+        let n = std.num.parse_u64(port_raw) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("Server port must be a number.") }
+        if n > 65535u64 { return .Err("Server port must be between 0 and 65535.") }
+        n.to_u16()
+    }
+    let mtu_raw = s.editor.mtu_text.trim()
+    let mtu: u32 = if mtu_raw.is_empty() { singswitch.form.DEFAULT_TUN_MTU } else {
+        let n = std.num.parse_u64(mtu_raw) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("TUN MTU must be a number.") }
+        if n > std.u32.MAX.to_u64() { return .Err("TUN MTU is too large.") }
+        n.to_u32()
+    }
+    m.server_port = port
+    m.tun_mtu = mtu
+    m.outbound_type = m.outbound_type.trim().clone()
+    m.outbound_tag = m.outbound_tag.trim().clone()
+    m.server = m.server.trim().clone()
+    m.uuid = m.uuid.trim().clone()
+    m.password = m.password.trim().clone()
+    m.flow = m.flow.trim().clone()
+    m.server_name = m.server_name.trim().clone()
+    m.utls_fingerprint = m.utls_fingerprint.trim().clone()
+    m.reality_public_key = m.reality_public_key.trim().clone()
+    m.reality_short_id = m.reality_short_id.trim().clone()
+    m.tun_interface_name = m.tun_interface_name.trim().clone()
+    m.tun_stack = m.tun_stack.trim().clone()
+    m.log_level = m.log_level.trim().clone()
+    .Ok(m)
+}
+
+pub fn editor_content(s: State, m: singswitch.form.Model) -> Result<str, str> {
+    match s.editor.tab {
+        .Guided => {
+            let current = join_lines(s.editor.json_lines.view_of())
+            let applied: Result<singswitch.form.Applied, singswitch.Error> = try singswitch.form.Model.apply_to_json_str(m, current)
+            match applied {
+                .Ok(a) => if a.skipped.is_empty() { .Ok(a.text) } else {
+                    .Err("This config has no ${std.text.join(a.skipped, " or ")} section to write to. Edit the JSON directly.")
+                }
+                .Err(e) => .Err(e.message)
+            }
+        }
+        .Json => {
+            let text = join_lines(s.editor.json_lines.view_of())
+            let _ = std.json.Value.parse(text) catch { e => return .Err("JSON syntax error: $e") }
+            .Ok(text)
+        }
+    }
+}
+
+priv fn editor_invalid(mut s: State, message: str) {
+    s.editor.error = .Some(message.clone())
+    s.editor.validation = .None
+}
+
+pub fn editor_switch_tab(mut s: State, tab: EditorTab) {
+    if !s.editor.loaded || s.editor.tab == tab { return }
+    match tab {
+        .Json => {
+            let model = match editor_model(s) { .Ok(m) => m, .Err(msg) => { editor_invalid(mut s, msg); return } }
+            let current = join_lines(s.editor.json_lines.view_of())
+            let applied: Result<singswitch.form.Applied, singswitch.Error> = try singswitch.form.Model.apply_to_json_str(model, current)
+            match applied {
+                .Ok(a) => {
+                    if !a.skipped.is_empty() {
+                        editor_invalid(mut s, "This config has no ${std.text.join(a.skipped, " or ")} section to write to. Edit the JSON directly.")
+                        return
+                    }
+                    s.editor.json_lines = split_lines(a.text)
+                    s.editor.error = .None
+                    s.editor.validation = .None
+                    s.editor.tab = .Json
+                }
+                .Err(e) => editor_invalid(mut s, e.message)
+            }
+        }
+        .Guided => {
+            let text = join_lines(s.editor.json_lines.view_of())
+            let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(text)
+            match move parsed {
+                .Ok(m) => {
+                    let port = "${m.server_port}"
+                    let mtu = "${m.tun_mtu}"
+                    let missing = missing_labels(m)
+                    s.editor.model = move m
+                    s.editor.port_text = port
+                    s.editor.mtu_text = mtu
+                    s.editor.missing = missing
+                    s.editor.tab = .Guided
+                    s.editor.error = .None
+                    s.editor.validation = .None
+                }
+                .Err(e) => editor_invalid(mut s, "JSON syntax error: ${e.message}")
+            }
+        }
+    }
+}
+
+pub fn editor_field(mut s: State, field: EditorField, text: str) {
+    if !s.editor.loaded { return }
+    match field {
+        .OutboundType => s.editor.model.outbound_type = clip(text, 64u64)
+        .OutboundTag => s.editor.model.outbound_tag = clip(text, 64u64)
+        .Server => s.editor.model.server = clip(text, 1024u64)
+        .ServerPort => s.editor.port_text = clip(text, 16u64)
+        .Uuid => s.editor.model.uuid = clip(text, 256u64)
+        .Password => s.editor.model.password = clip(text, 1024u64)
+        .Flow => s.editor.model.flow = clip(text, 128u64)
+        .ServerName => s.editor.model.server_name = clip(text, 1024u64)
+        .Fingerprint => s.editor.model.utls_fingerprint = clip(text, 128u64)
+        .PublicKey => s.editor.model.reality_public_key = clip(text, 256u64)
+        .ShortId => s.editor.model.reality_short_id = clip(text, 128u64)
+        .TunInterface => s.editor.model.tun_interface_name = clip(text, 64u64)
+        .TunStack => s.editor.model.tun_stack = clip(text, 32u64)
+        .TunMtu => s.editor.mtu_text = clip(text, 16u64)
+        .LogLevel => s.editor.model.log_level = clip(text, 32u64)
+    }
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+    refresh_missing(mut s)
+}
+
+pub fn editor_bool(mut s: State, field: EditorBool, on: bool) {
+    if !s.editor.loaded { return }
+    match field {
+        .Tls => s.editor.model.tls_enabled = on
+        .Utls => s.editor.model.utls_enabled = on
+        .Reality => s.editor.model.reality_enabled = on
+        .AutoRoute => { s.editor.model.tun_auto_route = on; s.editor.model.tun_route_keys_present = true }
+        .StrictRoute => { s.editor.model.tun_strict_route = on; s.editor.model.tun_route_keys_present = true }
+        .RejectIpv6 => s.editor.model.reject_ipv6 = on
+    }
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+    refresh_missing(mut s)
+}
+
+pub fn editor_line(mut s: State, index: u64, text: str) {
+    if index >= s.editor.json_lines.len() { return }
+    s.editor.json_lines[index] = clip(text, 8192u64)
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+}
+
+pub fn editor_add_line(mut s: State) {
+    if !s.editor.loaded || s.editor.json_lines.len() >= 4096u64 { return }
+    s.editor.json_lines.push("")
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+}
+
+pub fn editor_remove_line(mut s: State, index: u64) {
+    if !s.editor.loaded || index >= s.editor.json_lines.len() { return }
+    if s.editor.json_lines.len() <= 1u64 {
+        s.editor.json_lines[0u64] = ""
+    } else {
+        let _ = s.editor.json_lines.remove(index) catch { std.NotFound { .. } => return }
+    }
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+}
+
+pub fn editor_format(mut s: State) {
+    if !s.editor.loaded { return }
+    let text = join_lines(s.editor.json_lines.view_of())
+    let parsed = std.json.Value.parse(text) catch { e => { editor_invalid(mut s, "JSON syntax error: $e"); return } }
+    s.editor.json_lines = split_lines(singswitch.json.pretty(parsed))
+    s.editor.dirty = true
+    s.editor.validation = .None
+    s.editor.error = .None
+}
+
+pub fn editor_revert(mut s: State) {
+    if !s.editor.loaded { return }
+    let content = s.editor.disk.clone()
+    let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(content)
+    match move parsed {
+        .Ok(m) => {
+            let port = "${m.server_port}"
+            let mtu = "${m.tun_mtu}"
+            let missing = missing_labels(m)
+            s.editor.model = move m
+            s.editor.port_text = port
+            s.editor.mtu_text = mtu
+            s.editor.missing = missing
+            s.editor.tab = .Guided
+        }
+        .Err(_) => {
+            s.editor.model = singswitch.form.Model {}
+            s.editor.missing = []
+            s.editor.tab = .Json
+        }
+    }
+    s.editor.json_lines = split_lines(content)
+    s.editor.dirty = false
+    s.editor.validation = .None
+    s.editor.error = .None
+}
+
+pub fn editor_validate(mut s: State) {
+    if s.editor.saving || s.editor.checking || !s.editor.loaded { return }
+    let .Some(name) = s.editor.profile.clone() else { return }
+    let model = match editor_model(s) { .Ok(m) => m, .Err(msg) => { editor_invalid(mut s, msg); return } }
+    let content = match editor_content(s, model) { .Ok(c) => c, .Err(msg) => { editor_invalid(mut s, msg); return } }
+    s.editor.checking = true
+    s.editor.error = .None
+    let _ = start_job(mut s, .EditorCheck { name: name.clone() }, ["check", name, "--from", "-"], .Some(content), .Final, FAST_TIMEOUT_NS, false)
+}
+
+pub fn editor_save(mut s: State, activate: bool) {
+    if s.editor.saving || s.editor.checking || !s.editor.loaded { return }
+    let .Some(name) = s.editor.profile.clone() else { return }
+    let model = match editor_model(s) { .Ok(m) => m, .Err(msg) => { editor_invalid(mut s, msg); return } }
+    let content = match editor_content(s, model) { .Ok(c) => c, .Err(msg) => { editor_invalid(mut s, msg); return } }
+    let incomplete = !model.missing().is_empty()
+    let is_active = match s.status { .Some(st) => st.profile == .Some(name.clone()), .None => false }
+    let allow_invalid = incomplete && !is_active
+    let args: Vec<str> = ["edit", name.clone(), "--from", "-"]
+    if allow_invalid { args.push("--allow-invalid") }
+    s.editor.json_lines = split_lines(content)
+    s.editor.saving = true
+    s.editor.saving_activate = activate
+    s.editor.error = .None
+    s.editor.validation = .None
+    let _ = start_job(mut s, .EditorSave { name, activate, content: content.clone() }, args, .Some(content), .Final, SWITCH_TIMEOUT_NS, true)
+}
+
+priv fn on_editor_save(mut s: State, name: str, activate: bool, content: str, move result: Result<std.json.Value, singswitch.Error>) {
+    if !(s.editor.saving && s.editor.saving_activate == activate) {
+        // A different save cannot overlap: the editor allows one at a time.
+    }
+    s.editor.saving = false
+    s.editor.saving_activate = false
+    match move result {
+        .Ok(v) => {
+            let r = parse_edit(v)
+            s.editor.disk = content.clone()
+            s.editor.json_lines = split_lines(content)
+            s.editor.dirty = false
+            s.editor.missing = r.missing.clone()
+            let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(content)
+            match move parsed {
+                .Ok(m) => {
+                    let port = "${m.server_port}"
+                    let mtu = "${m.tun_mtu}"
+                    s.editor.model = move m
+                    s.editor.port_text = port
+                    s.editor.mtu_text = mtu
+                }
+                .Err(_) => {}
+            }
+            if r.valid {
+                s.editor.validation = .Valid
+                clear_notice_for(mut s, .Editor)
+            } else {
+                let why = if r.message.is_empty() { "sing-box rejected the document" } else { r.message.clone() }
+                s.editor.validation = .Invalid { message: why.clone() }
+                s.editor.error = .None
+                set_notice(mut s, .Editor, .Warning, "Saved $name as a draft; sing-box rejects it: $why")
+            }
+            refresh(mut s, true)
+            if activate && r.valid && r.ready {
+                if begin(mut s, .Connect { name: name.clone() }, .Editor) { s.watch = .Off }
+            }
+        }
+        .Err(e) => {
+            let message = error_text(e)
+            s.editor.validation = .Invalid { message: message.clone() }
+            set_notice(mut s, .Editor, .Error, message)
+        }
+    }
+}
+
+priv fn on_editor_check(mut s: State, name: str, move result: Result<std.json.Value, singswitch.Error>) {
+    let _ = name
+    s.editor.checking = false
+    match move result {
+        .Ok(v) => {
+            let valid = singswitch.json.bool_field(v, "valid") ?? true
+            if valid {
+                s.editor.validation = .Valid
+                s.editor.error = .None
+                s.editor.missing = text_list(v, "missing")
+            } else {
+                let message = text_field(v, "error") ?? "The configuration is not valid."
+                s.editor.validation = .Invalid { message }
+                s.editor.error = .None
+            }
+        }
+        .Err(e) => {
+            let message = error_text(e)
+            s.editor.validation = .Invalid { message }
+            s.editor.error = .None
+        }
+    }
+}

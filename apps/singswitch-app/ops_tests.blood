@@ -1,0 +1,408 @@
+namespace singswitch_app
+
+priv fn fresh() -> State { State.new(fixture_env(false)) }
+
+/// The argv (after the program) of every queued request.
+priv fn queued(s: State) -> Vec<str> { [std.text.join(r.args, " ") for r in s.requests] }
+
+/// Ends the job whose argv joins to `args` with `doc`.
+priv fn answer(mut s: State, args: str, doc: str) {
+    let id = for r in s.requests { if std.text.join(r.args, " ") == args { break r.id } } else { 0u64 }
+    assert id != 0u64
+    s.requests.retain { r => r.id != id }
+    update(mut s, .JobDone { id, end: .Doc { text: doc.clone(), exit_code: 0 } })
+}
+
+priv fn answer_error(mut s: State, args: str, e: singswitch.Error) {
+    let id = for r in s.requests { if std.text.join(r.args, " ") == args { break r.id } } else { 0u64 }
+    assert id != 0u64
+    s.requests.retain { r => r.id != id }
+    update(mut s, .JobDone { id, end: .Failed { error: e.clone() } })
+}
+
+priv fn connected() -> State {
+    let s = fresh()
+    deliver(mut s, .Status, FIXTURE_STATUS_RUNNING)
+    deliver(mut s, .List, FIXTURE_LIST)
+    settle(mut s)
+    s
+}
+
+test "start_up asks the CLI for status, the list, an update check, and doctor" {
+    let s = fresh()
+    start_up(mut s)
+    assert queued(s) == ["--json status", "--json list", "--json update check", "--json doctor", "--json ip"]
+    assert s.requests[0u64].program == s.cli
+    assert s.is_probing() && s.visual() == .Transitioning && s.spinning()
+    assert s.status_label() == "Checking…"
+    assert s.tooltip() == "SingSwitch"
+}
+
+test "a missing CLI shows a Broken state and one notice, not a crash or an endless spinner" {
+    let s = fresh()
+    start_up(mut s)
+    let e = spawn_error(s.cli, std.sys.IoError { kind: .NotFound, path: s.cli.clone() })
+    answer_error(mut s, "--json status", e)
+    answer_error(mut s, "--json list", e)
+    assert !s.is_probing()
+    assert s.visual() == .Broken
+    assert s.status_label() == "Connection issue"
+    let .Some(n) = s.notice else { assert false; return }
+    assert n.tone == .Error && n.message.starts_with(PROBE_ERROR_PREFIX) && n.message.contains("missing")
+    // The same failure again must not replace a notice the user is reading.
+    set_notice(mut s, .Settings, .Warning, "other")
+    refresh(mut s, false)
+    answer_error(mut s, "--json status", e)
+    answer_error(mut s, "--json list", e)
+    assert s.notice is .Some(Notice { message: "other", .. })
+    // The next success clears the probe's own notice.
+    set_notice(mut s, .Stage, .Error, s.status_error ?? "")
+    refresh(mut s, false)
+    answer(mut s, "--json status", FIXTURE_STATUS_STOPPED)
+    assert s.notice.is_none() && s.status_error.is_none()
+    assert s.visual() == .Disconnected
+}
+
+test "connect runs use --progress, shows its phases, and lands connected" {
+    let s = fresh()
+    deliver(mut s, .Status, FIXTURE_STATUS_STOPPED)
+    deliver(mut s, .List, FIXTURE_LIST)
+    settle(mut s)
+    update(mut s, .Connect { name: "tokyo-node", origin: .Stage })
+    assert queued(s) == ["--json use tokyo-node --progress"]
+    assert s.requests[0u64].stream == .Progress && s.requests[0u64].detach_on_quit
+    let id = s.requests[0u64].id
+    assert s.busy_target() == .Some("tokyo-node")
+    assert s.busy_phase() == .Some("Activating tokyo-node...")
+    assert s.visual() == .Transitioning && s.spinning()
+    // A second operation is refused while one runs.
+    update(mut s, .Connect { name: "home-vless", origin: .Stage })
+    update(mut s, .SyncAll)
+    assert s.requests.len() == 1u64
+    s.requests.clear()
+    update(mut s, .JobLine { id, text: "{\"phase\": \"verifying_health\"}" })
+    assert s.busy_phase() == .Some("Checking tunnel...")
+    update(mut s, .JobDone { id, end: .Doc { text: "{\"schema\": 1, \"profile\": \"tokyo-node\", \"state\": \"running\"}", exit_code: 0 } })
+    assert !s.is_busy()
+    assert s.running() && s.live_profile() == .Some("tokyo-node")
+    assert s.watch == .ExpectUp && s.selected == .Some("tokyo-node")
+    assert queued(s) == ["--json status", "--json list", "--json ip"]
+    assert s.notice.is_none()
+}
+
+test "a failed connect reports where it was asked and notifies only while the window is hidden" {
+    let s = connected()
+    update(mut s, .Connect { name: "tokyo-node", origin: .Stage })
+    let id = s.requests[0u64].id
+    s.requests.clear()
+    update(mut s, .JobDone { id, end: .Doc { text: "{\"schema\": 1, \"code\": 2, \"error\": \"tokyo-node failed sing-box check\", \"hints\": [\"singswitch edit tokyo-node\"]}", exit_code: 2 } })
+    assert !s.is_busy()
+    let .Some(n) = s.notice else { assert false; return }
+    assert n.origin == .Stage && n.message == "tokyo-node failed sing-box check — singswitch edit tokyo-node"
+    assert !(s.requests.find_index { r => r.program == OSASCRIPT }.is_some())
+
+    let hidden = connected()
+    hidden.window_open = false
+    update(mut hidden, .Connect { name: "tokyo-node", origin: .Toolbar })
+    let hid = hidden.requests[0u64].id
+    update(mut hidden, .JobDone { id: hid, end: .Failed { error: singswitch.Error.permission("administrator approval was declined") } })
+    assert hidden.requests.find_index { r => r.program == OSASCRIPT }.is_some()
+}
+
+test "connect refuses a profile that is not ready" {
+    let s = connected()
+    update(mut s, .Connect { name: "backup-shadowsocks", origin: .Stage })
+    assert s.requests.is_empty() && !s.is_busy()
+    assert s.notice is .Some(Notice { tone: .Warning, .. })
+}
+
+test "a disconnect is not reported as a crash, even when a poll lands mid-stop" {
+    let s = connected()
+    assert s.watch == .ExpectUp
+    update(mut s, .Disconnect)
+    assert queued(s) == ["--json off"] && s.watch == .Stopping
+    let id = s.requests[0u64].id
+    s.requests.clear()
+    // A poll that started before the click still says running, then one says stopped.
+    deliver(mut s, .Status, FIXTURE_STATUS_RUNNING)
+    deliver(mut s, .Status, FIXTURE_STATUS_STOPPED)
+    assert s.watch == .Stopping && s.notice.is_none()
+    update(mut s, .JobDone { id, end: .Doc { text: "{\"schema\": 1, \"state\": \"stopped\"}", exit_code: 0 } })
+    assert s.watch == .Off && !s.running() && s.notice.is_none()
+}
+
+test "an unexpected drop raises a notice and, with the window hidden, a notification" {
+    let s = connected()
+    s.window_open = false
+    deliver(mut s, .Status, FIXTURE_STATUS_STOPPED)
+    let .Some(n) = s.notice else { assert false; return }
+    assert n.message == "sing-box stopped unexpectedly. Check Logs." && n.origin == .Toolbar
+    assert s.requests.find_index { r => r.program == OSASCRIPT && std.text.join(r.args, " ").contains("sing-box disconnected") }.is_some()
+    assert s.watch == .Off
+    // Notifications turned off: nothing is posted.
+    let quiet = connected()
+    quiet.window_open = false
+    quiet.settings.notifications = false
+    deliver(mut quiet, .Status, FIXTURE_STATUS_STOPPED)
+    assert quiet.requests.find_index { r => r.program == OSASCRIPT }.is_none()
+}
+
+test "a probe runs once per row, lands in its column, and goes stale with the config" {
+    let s = connected()
+    update(mut s, .Probe { name: "tokyo-node", kind: .Latency })
+    assert queued(s) == ["--json probe tokyo-node --url https://www.gstatic.com/generate_204"]
+    update(mut s, .Probe { name: "tokyo-node", kind: .Latency })
+    assert s.requests.len() == 1u64
+    let r = s.find_row("tokyo-node") ?? ProfileRow { name: "" }
+    assert probe_text(s, r, .Latency) == ("Testing…", 0u8)
+    answer(mut s, "--json probe tokyo-node --url https://www.gstatic.com/generate_204", "{\"schema\": 1, \"latency_ms\": 182.6}")
+    assert probe_text(s, r, .Latency) == ("183 ms", 1u8)
+    // A changed profile list moves the revision; the old number no longer describes the config.
+    deliver(mut s, .List, FIXTURE_LIST.replace("162.159.192.1:8443", "162.159.192.9:8443"))
+    let r2 = s.find_row("tokyo-node") ?? ProfileRow { name: "" }
+    assert probe_text(s, r2, .Latency) == ("—", 0u8)
+}
+
+test "a probe result for an older revision or endpoint is dropped" {
+    let s = connected()
+    update(mut s, .Probe { name: "tokyo-node", kind: .Speed })
+    assert queued(s) == ["--json probe tokyo-node --url https://speed.cloudflare.com/__down?bytes=4194304 --speed --bytes 4194304"]
+    let args = queued(s)[0u64]
+    s.bump_next_list = true
+    deliver(mut s, .List, FIXTURE_LIST)
+    answer(mut s, args, "{\"schema\": 1, \"mbps\": 37.96}")
+    assert s.reading("tokyo-node", .Speed).is_none()
+}
+
+test "probes are refused when disabled, and failures show as Failed with the detail kept" {
+    let s = connected()
+    s.settings.latency_testing_enabled = false
+    update(mut s, .Probe { name: "tokyo-node", kind: .Latency })
+    assert s.requests.is_empty()
+    let r = s.find_row("tokyo-node") ?? ProfileRow { name: "" }
+    assert probe_text(s, r, .Latency) == ("Off", 0u8)
+    update(mut s, .Probe { name: "tokyo-node", kind: .Speed })
+    answer_error(mut s, queued(s)[0u64], singswitch.Error.general("download stalled"))
+    assert probe_text(s, r, .Speed) == ("Failed", 2u8)
+    assert s.reading("tokyo-node", .Speed) is .Some(.Failed { message: "download stalled", .. })
+}
+
+test "sync all reports partial failures as one warning and refreshes with a revision bump" {
+    let s = connected()
+    update(mut s, .SyncAll)
+    answer(mut s, "--json sync", "{\"schema\": 1, \"synced\": [\"home-vless\"], \"failed\": [{\"name\": \"office\", \"error\": \"HTTP 404\"}]}")
+    let .Some(n) = s.notice else { assert false; return }
+    assert n.tone == .Warning && n.message == "Synced 1 profile; failed: office: HTTP 404"
+    assert s.bump_next_list
+    let before = s.disk_revision
+    answer(mut s, "--json list", FIXTURE_LIST)
+    assert s.disk_revision == before + 1u64
+}
+
+test "delete asks first, names a running profile, and passes --force after confirmation" {
+    let s = connected()
+    update(mut s, .AskDelete { name: "home-vless" })
+    assert s.dialog == .ConfirmDelete { name: "home-vless", live: true }
+    update(mut s, .CloseDialog)
+    assert s.dialog == .None && s.requests.is_empty()
+    update(mut s, .AskDelete { name: "tokyo-node" })
+    update(mut s, .ConfirmDelete)
+    assert queued(s) == ["--json rm tokyo-node --force"] && s.dialog == .None
+    s.selected = .Some("tokyo-node")
+    answer(mut s, "--json rm tokyo-node --force", "{\"schema\": 1, \"deleted\": \"tokyo-node\", \"was_active\": false}")
+    answer(mut s, "--json list", FIXTURE_LIST.replace("tokyo-node", "tokyo-old"))
+    assert s.selected == .Some("home-vless")
+}
+
+test "the add dialog validates its input before any job starts" {
+    let s = connected()
+    update(mut s, .OpenAdd { mode: .New })
+    update(mut s, .SubmitAdd)
+    assert s.add.error == "Enter a profile name." && s.requests.is_empty()
+    update(mut s, .AddName { text: "-rf" })
+    update(mut s, .SubmitAdd)
+    assert s.add.error.contains("dash")
+    update(mut s, .AddName { text: "tokyo-node" })
+    update(mut s, .SubmitAdd)
+    assert s.add.error == "A profile named tokyo-node already exists."
+    update(mut s, .AddMode { mode: .Url })
+    update(mut s, .AddName { text: "office" })
+    update(mut s, .AddSource { text: "--output=/etc/passwd" })
+    update(mut s, .SubmitAdd)
+    assert s.add.error.contains("https://") && s.requests.is_empty()
+    update(mut s, .AddMode { mode: .Link })
+    update(mut s, .SubmitAdd)
+    assert s.add.error.contains("vless://")
+}
+
+test "pull and import start the matching CLI command and hold the new selection" {
+    let s = connected()
+    update(mut s, .OpenAdd { mode: .Url })
+    update(mut s, .AddName { text: " office " })
+    update(mut s, .AddSource { text: " https://example.com/office.json " })
+    update(mut s, .SubmitAdd)
+    assert s.dialog == .None
+    assert queued(s) == ["--json pull office https://example.com/office.json"]
+    answer(mut s, "--json pull office https://example.com/office.json", "{\"schema\": 1, \"profile\": \"office\", \"url\": \"https://example.com/office.json\", \"missing\": []}")
+    assert s.selected == .Some("office")
+    // A list from before the pull does not take the selection away, once.
+    answer(mut s, "--json list", FIXTURE_LIST)
+    assert s.selected == .Some("office")
+    deliver(mut s, .List, FIXTURE_LIST)
+    assert s.selected == .Some("office") || s.selected == .Some("home-vless")
+
+    let t = connected()
+    update(mut t, .OpenAdd { mode: .Link })
+    update(mut t, .AddName { text: "phone" })
+    update(mut t, .AddSource { text: "vless://uuid@1.2.3.4:443?security=reality#phone" })
+    update(mut t, .SubmitAdd)
+    assert queued(t) == ["--json import phone vless://uuid@1.2.3.4:443?security=reality#phone"]
+    update(mut t, .OpenAdd { mode: .New })
+    assert t.add.mode == .New && t.add.name.is_empty()
+}
+
+test "refreshes do not stack: one asked for during another runs after it" {
+    let s = fresh()
+    refresh(mut s, false)
+    refresh(mut s, true)
+    assert queued(s) == ["--json status", "--json list"]
+    assert s.refresh_again && s.bump_next_list
+    answer(mut s, "--json status", FIXTURE_STATUS_STOPPED)
+    assert s.requests.len() == 1u64
+    answer(mut s, "--json list", FIXTURE_LIST_EMPTY)
+    assert queued(s) == ["--json status", "--json list"] && !s.refresh_again
+}
+
+test "tick refreshes on the window's cadence and syncs on the wall-clock interval" {
+    let s = connected()
+    s.clock = Clock { mono_ns: 6_000_000_000u64, wall_s: 1_000_000u64 }
+    s.settings.auto_sync_interval_minutes = 60u32
+    s.settings.last_auto_sync_at = .Some(1_000_000u64 - 3_500u64)
+    s.settings.update_checks_enabled = false
+    update(mut s, .Tick)
+    assert queued(s) == ["--json status", "--json list"]
+    s.requests.clear()
+    s.live.clear()
+    s.clock = Clock { mono_ns: 7_000_000_000u64, wall_s: 1_000_200u64 }
+    update(mut s, .Tick)
+    assert queued(s) == ["--json sync"]
+    // The next tick does not start a second sync while one runs.
+    update(mut s, .Tick)
+    assert queued(s) == ["--json sync"]
+    answer(mut s, "--json sync", "{\"schema\": 1, \"synced\": [\"home-vless\"], \"failed\": []}")
+    assert s.settings.last_auto_sync_at == .Some(1_000_200u64)
+    assert s.effects.contains(.SaveSettings)
+    assert s.notice.is_none()
+}
+
+test "a failed automatic sync keeps its stamp unsaved and warns once" {
+    let s = connected()
+    s.clock = Clock { mono_ns: 1u64, wall_s: 2_000_000u64 }
+    s.settings.auto_sync_interval_minutes = 15u32
+    assert auto_sync_due(mut s)
+    assert !auto_sync_due(mut s)
+    let _ = start_job(mut s, .AutoSync, ["sync"], .None, .Final, 0u64, true)
+    answer(mut s, "--json sync", "{\"schema\": 1, \"synced\": [], \"failed\": [{\"name\": \"a\", \"error\": \"x\"}, {\"name\": \"b\", \"error\": \"y\"}]}")
+    assert s.settings.last_auto_sync_at.is_none()
+    assert s.notice is .Some(Notice { message: "Automatic sync failed for 2 profiles", .. })
+    // A clock that moved back counts as "just ran".
+    let back = connected()
+    back.settings.auto_sync_interval_minutes = 15u32
+    back.settings.last_auto_sync_at = .Some(5_000u64)
+    back.clock = Clock { mono_ns: 1u64, wall_s: 4_000u64 }
+    assert !auto_sync_due(mut back)
+}
+
+test "update checks: manual failures raise a notice, automatic ones are kept for the card" {
+    let s = connected()
+    update(mut s, .CheckUpdate)
+    assert queued(s) == ["--json update check"] && s.update.checking
+    update(mut s, .CheckUpdate)
+    assert s.requests.len() == 1u64
+    answer_error(mut s, "--json update check", singswitch.Error.general("GitHub is unreachable"))
+    assert s.notice is .Some(Notice { origin: .Update, .. })
+    s.notice = .None
+    check_update(mut s, false)
+    answer_error(mut s, "--json update check", singswitch.Error.general("GitHub is unreachable"))
+    assert s.notice.is_none() && s.update.error == .Some("GitHub is unreachable")
+    assert update_line(s).contains("the last check failed")
+}
+
+test "installing an update runs update apply and shows the installed version" {
+    let s = connected()
+    deliver(mut s, .UpdateCheck { manual: true }, FIXTURE_UPDATE)
+    assert update_line(s) == "Current version: 1.12.4 · version 1.12.5 is available."
+    update(mut s, .InstallUpdate)
+    assert queued(s) == ["--json update apply"]
+    assert s.busy_phase() == .Some("Updating sing-box to 1.12.5...")
+    answer(mut s, "--json update apply", "{\"schema\": 1, \"installed\": \"1.12.5\", \"restarted\": true}")
+    assert s.update.current == .Some("1.12.5") && s.update.latest.is_none()
+    assert update_line(s).starts_with("Updated to sing-box 1.12.5")
+    let declined = connected()
+    deliver(mut declined, .UpdateCheck { manual: true }, FIXTURE_UPDATE)
+    update(mut declined, .InstallUpdate)
+    answer_error(mut declined, "--json update apply", singswitch.Error.permission("the administrator prompt was declined"))
+    assert declined.notice is .Some(Notice { origin: .Update, tone: .Error, .. })
+    assert declined.update.latest == .Some("1.12.5")
+}
+
+test "groups follow the active profile and a member switch asks the daemon again" {
+    let s = fresh()
+    deliver(mut s, .Status, FIXTURE_STATUS_RUNNING)
+    assert queued(s).contains("--json groups")
+    answer(mut s, "--json groups", FIXTURE_GROUPS)
+    assert s.groups.groups.len() == 2u64
+    s.requests.clear()
+    update(mut s, .SelectMember { group: "proxy", member: "sg-1" })
+    assert queued(s) == ["--json select proxy sg-1"]
+    answer(mut s, "--json select proxy sg-1", "{\"schema\": 1, \"group\": \"proxy\", \"selected\": \"sg-1\"}")
+    assert queued(s) == ["--json groups"]
+    // Stopping drops the groups without asking.
+    s.requests.clear()
+    s.live.clear()
+    deliver(mut s, .Status, FIXTURE_STATUS_STOPPED)
+    assert s.groups.groups.is_empty() && !queued(s).contains("--json groups")
+}
+
+test "closing the window keeps the app in the tray, and without a tray it quits" {
+    let s = connected()
+    update(mut s, .WindowClosed)
+    assert !s.window_open && !s.quit
+    update(mut s, .OpenWindow)
+    assert s.window_open && s.effects.contains(.Activate)
+    let alone = connected()
+    alone.has_tray = false
+    update(mut alone, .WindowClosed)
+    assert alone.quit
+}
+
+test "settings messages persist, clamp, and validate endpoints" {
+    let s = connected()
+    update(mut s, .SetAutoSync { minutes: 2u32 })
+    assert s.settings.auto_sync_interval_minutes == MIN_AUTO_SYNC_MINUTES && s.effects.contains(.SaveSettings)
+    update(mut s, .SetSpeedBytes { bytes: 1u64 })
+    assert s.settings.speed_test_bytes == singswitch.check.MIN_SPEED_BYTES
+    update(mut s, .LatencyUrl { text: "ftp://nope" })
+    update(mut s, .SaveUrls)
+    assert s.url_error is .Some(_) && s.settings.latency_probe_url == singswitch.check.DEFAULT_LATENCY_PROBE_URL
+    deliver(mut s, .Probe { name: "tokyo-node", kind: .Latency, url: s.settings.latency_probe_url.clone(), revision: s.disk_revision }, "{\"schema\": 1, \"latency_ms\": 5}")
+    update(mut s, .LatencyUrl { text: " https://example.com/204 " })
+    update(mut s, .SaveUrls)
+    assert s.url_error.is_none() && s.settings.latency_probe_url == "https://example.com/204"
+    assert s.reading("tokyo-node", .Latency).is_none()
+    update(mut s, .SetLaunchAtLogin { on: true })
+    assert s.effects.contains(.SetLoginItem { enabled: true })
+    update(mut s, .LoginSettled { login: .RequiresApproval, error: .None })
+    assert s.settings.launch_at_login
+    update(mut s, .LoginSettled { login: .NotRegistered, error: .Some("Open at login needs SingSwitch to run from its app bundle.") })
+    assert !s.settings.launch_at_login && s.notice is .Some(Notice { origin: .Settings, .. })
+}
+
+test "tray actions map to the messages the window uses" {
+    assert TrayAction.Connect { name: "a" }.msg() == .Connect { name: "a", origin: .Toolbar }
+    assert TrayAction.SetUp { name: "a" }.msg() == .EditProfile { name: "a" }
+    let s = connected()
+    s.window_open = false
+    update(mut s, TrayAction.ViewLogs.msg())
+    assert s.window_open && s.tab == .Logs
+}
