@@ -109,10 +109,11 @@ priv struct ShareLink {
 priv fn ShareLink.parse(rest: str) -> ShareLink {
     let body = (std.text.split_once(rest, "#") catch { std.NotFound { .. } => std.text.Pair { before: rest.clone(), after: "" } }).before
     let split = std.text.split_once(body, "?") catch { std.NotFound { .. } => std.text.Pair { before: body.clone(), after: "" } }
-    // hysteria2 and ss links put a path before the query (`@host:443/?insecure=1`). It carries
-    // nothing, so everything from the first `/` is dropped: `host:443/` must not become a port
-    // `443/`.
-    let authority = (std.text.split_once(split.before, "/") catch { std.NotFound { .. } => std.text.Pair { before: split.before.clone(), after: "" } }).before
+    // Keep the authority intact here: vmess and legacy ss carry base64 whose alphabet includes
+    // `/`, and a SIP002 userinfo can too. A trailing path after the host (hysteria2 and ss links
+    // write `@host:443/?insecure=1`) is dropped in split_host_port once the host is separated
+    // from the userinfo, so it can never truncate credentials or base64.
+    let authority = split.before.clone()
     let query: Vec<QueryPair> = []
     for pair in split.after.split("&") {
         if pair.is_empty() { continue }
@@ -156,10 +157,15 @@ priv struct HostPort { host: str, port: u16 }
 priv fn ipv6_hint(move e: singswitch.Error) -> singswitch.Error { e.with_hint("write an IPv6 address as [2001:db8::1]:443") }
 
 priv fn split_host_port(hostport: str) -> HostPort fails { singswitch.Error } {
+    // Hysteria2 and SIP002 links put a path after the authority (`@host:443/?...`, with the
+    // query already split off here). Host names and bracketed IPv6 literals never contain `/`,
+    // so dropping it from the hostport keeps `443/` from becoming a port while leaving `/` in
+    // base64 userinfo untouched.
+    let raw = (std.text.split_once(hostport, "/") catch { std.NotFound { .. } => std.text.Pair { before: hostport.clone(), after: "" } }).before
     let host = ""
     let port = ""
-    if hostport.starts_with("[") {
-        let rest = hostport[1..hostport.len()]
+    if raw.starts_with("[") {
+        let rest = raw[1..raw.len()]
         let close = std.text.split_once(rest, "]") catch { std.NotFound { .. } => fail ipv6_hint(share_link_error("the share link has an unterminated IPv6 address")) }
         // `]` may be followed only by `:port`; swallowing `]junk:8443` would connect somewhere
         // other than what the link says.
@@ -172,20 +178,25 @@ priv fn split_host_port(hostport: str) -> HostPort fails { singswitch.Error } {
     } else {
         // A bare IPv6 address has no unambiguous port boundary: refuse instead of reading its
         // last group as a port.
-        if hostport.split(":").len() > 2 {
+        if raw.split(":").len() > 2 {
             fail ipv6_hint(share_link_error("the share link has an unbracketed IPv6 address"))
         }
-        if (try std.text.rsplit_once(hostport, ":")) is .Ok(hp) {
+        if (try std.text.rsplit_once(raw, ":")) is .Ok(hp) {
             host = hp.before
             port = hp.after
         } else {
-            host = hostport.clone()
+            host = raw.clone()
         }
     }
     if host.is_empty() || has_space_or_control(host) { fail share_link_error("the share link has no server address") }
     // Hosts are not percent-encoded in the wild, but the query half decodes, so decode here
     // too or `ex%61mple.com` would reach DNS encoded.
-    if host.contains("%") { host = percent_decode(host) }
+    if host.contains("%") {
+        host = percent_decode(host)
+        // Percent-decoding runs after the first check so an encoded space or control byte
+        // cannot slip into the server name.
+        if host.is_empty() || has_space_or_control(host) { fail share_link_error("the share link has no server address") }
+    }
     HostPort { host, port: parse_link_port(port, "the share link has an invalid port")? }
 }
 
@@ -361,6 +372,7 @@ priv fn vless_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
     let transport = l.get("type")
     if !flow.is_empty() {
         let plain_tcp = transport.is_empty() || std.text.eq_ignore_ascii_case(transport, "tcp")
+            || std.text.eq_ignore_ascii_case(transport, "raw") || std.text.eq_ignore_ascii_case(transport, "none")
         if plain_tcp && (security == .Tls || security == .Reality) {
             put_str(mut out, "flow", flow)
         } else {
@@ -444,7 +456,24 @@ priv fn shadowsocks_outbound(rest: str) -> std.json.Value fails { singswitch.Err
 /// reach a server requiring obfs.
 priv fn legacy_shadowsocks_outbound(l: ShareLink) -> std.json.Value fails { singswitch.Error } {
     if !l.get("plugin").is_empty() { fail plugin_error() }
-    let .Some(decoded) = decode_base64_text(l.authority.trim()) else {
+    let authority = l.authority.trim().clone()
+    let r = try legacy_shadowsocks_from_authority(authority)
+    match move r {
+        .Ok(v) => v
+        .Err(e) => {
+            // A trailing `/` after the base64 blob is URI path noise (some exporters write
+            // `ss://base64/?outline=1`), but `/` is also a base64 character. Only strip it when
+            // the intact authority did not decode and parse.
+            if !authority.ends_with("/") { fail e }
+            let cut = authority.len()
+            while cut > 0 && authority.byte(cut - 1) == '/' { cut -= 1 }
+            legacy_shadowsocks_from_authority(authority[0..cut].clone())?
+        }
+    }
+}
+
+priv fn legacy_shadowsocks_from_authority(authority: str) -> std.json.Value fails { singswitch.Error } {
+    let .Some(decoded) = decode_base64_text(authority) else {
         fail share_link_error("the ss link is not valid base64")
             .with_hint("a legacy ss link reads ss://base64(method:password@host:port)#name")
     }
@@ -479,10 +508,19 @@ priv fn vmess_field(tree: std.json.Value, key: str) -> str fails { singswitch.Er
 
 priv fn vmess_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
     let l = ShareLink.parse(rest)
-    let bad = share_link_error("the vmess link is not valid base64").with_hint("a vmess link reads vmess://base64(json)")
-    let .Some(decoded) = decode_base64(l.authority.trim()) else { fail bad }
-    if decoded.is_empty() { fail bad }
-    let tree = std.json.Value.parse_bytes(decoded.view_of()) catch { e => fail share_link_error("the vmess link decodes to no JSON: $e") }
+    let authority = l.authority.trim().clone()
+    let r = try vmess_tree_from_authority(authority)
+    let tree = match move r {
+        .Ok(t) => t
+        .Err(e) => {
+            // Standard base64 can itself end in `/`; only strip a trailing path slash when the
+            // intact authority did not decode to JSON.
+            if !authority.ends_with("/") { fail e }
+            let cut = authority.len()
+            while cut > 0 && authority.byte(cut - 1) == '/' { cut -= 1 }
+            vmess_tree_from_authority(authority[0..cut].clone())?
+        }
+    }
     if !(tree.is_object() || tree.is_null()) {
         fail share_link_error("the vmess link decodes to no JSON object").with_hint("a vmess link reads vmess://base64(json)")
     }
@@ -515,6 +553,14 @@ priv fn vmess_outbound(rest: str) -> std.json.Value fails { singswitch.Error } {
     let net = vmess_field(tree, "net")?
     apply_transport(mut out, Transport { kind: net, host, path, service })?
     out
+}
+
+priv fn vmess_tree_from_authority(authority: str) -> std.json.Value fails { singswitch.Error } {
+    let bad = share_link_error("the vmess link is not valid base64").with_hint("a vmess link reads vmess://base64(json)")
+    let .Some(decoded) = decode_base64(authority) else { fail bad }
+    if decoded.is_empty() { fail bad }
+    let tree = std.json.Value.parse_bytes(decoded.view_of()) catch { e => fail share_link_error("the vmess link decodes to no JSON: $e") }
+    tree
 }
 
 /// The first entry of a vmess `host`, which may be a comma-separated list.

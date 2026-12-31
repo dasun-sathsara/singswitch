@@ -89,6 +89,25 @@ test "a follower notices a replaced file that grew past the old offset" {
     }
 }
 
+test "a follower keeps its place while the log is missing and marks the gap on return" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("singswitch-logs-")?
+        defer dir.close()?
+        let path = dir.join("error.log")?
+        std.sys.write_text(path, "old line\n")?
+        let f = Follower { path: path.clone(), offset: read_tail_lines(path, 10)?.offset, id: file_id(path) }
+        let old_offset = f.offset
+        std.sys.Fs.remove(path)?
+        let missing = f.poll()?
+        assert missing.lines.is_empty() && !missing.truncated
+        assert missing.offset == old_offset
+        std.sys.write_text(path, "new file\nline\n")?
+        let r = f.poll()?
+        assert r.truncated
+        assert r.lines == ["new file", "line"]
+    }
+}
+
 test "append_bounded keeps the newest entries" {
     let buf: Vec<u64> = [1, 2, 3]
     append_bounded(mut buf, ["4", "5"], 4, { move s => std.num.parse_u64(s) ?? 0u64 })

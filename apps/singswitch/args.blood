@@ -201,8 +201,100 @@ pub fn parse_args(args: Vec<str>) -> Parsed {
 }
 
 /// The completion script for `shell`, generated from the same spec the parser reads.
+///
+/// `cli.complete` in the current toolchain still emits hidden commands and flags; strip them so
+/// app plumbing and installer-only commands stay out of offered completions, as `--help` does.
 pub fn completion_script(shell: ShellName) -> str {
-    cli.complete(cli.describe<Cli>("singswitch"), shell.shell())
+    let raw = cli.complete(cli.describe<Cli>("singswitch"), shell.shell())
+    match shell {
+        .Fish => hide_fish_completions(raw)
+        .Zsh => hide_zsh_completions(raw)
+        .Bash => hide_bash_completions(raw)
+    }
+}
+
+priv const HIDDEN_COMPLETION_NAMES: [str; 3] = ["--app-facts", "repair-logs", "print-sudoers"]
+
+priv fn line_has_hidden_name(line: str) -> bool {
+    for name in HIDDEN_COMPLETION_NAMES {
+        if line.contains(name) { return true }
+    }
+    false
+}
+
+priv fn hide_fish_completions(raw: str) -> str {
+    let out = ""
+    for line in raw.lines() {
+        if !line_has_hidden_name(line) {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn hide_zsh_completions(raw: str) -> str {
+    let out = ""
+    let skipping = false
+    for line in raw.lines() {
+        let t = line.trim()
+        if skipping {
+            if t == ";;" { skipping = false }
+            continue
+        }
+        if t == "'repair-logs')" || t == "'print-sudoers')" {
+            skipping = true
+            continue
+        }
+        if line_has_hidden_name(line) { continue }
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn hide_bash_completions(raw: str) -> str {
+    let out = ""
+    let skipping = false
+    let depth: u64 = 0
+    for line in raw.lines() {
+        let t = line.trim()
+        if skipping {
+            if t.starts_with("case ") && t.ends_with(" in") { depth += 1 }
+            else if t == "esac" { if depth > 0 { depth -= 1 } }
+            else if t == ";;" && depth == 0 { skipping = false }
+            continue
+        }
+        if t == "'repair-logs')" || t == "'print-sudoers')" {
+            skipping = true
+            depth = 0
+            continue
+        }
+        if line_has_hidden_name(line) {
+            let cleaned = strip_hidden_completion_tokens(line)
+            if !cleaned.trim().is_empty() {
+                out.push(cleaned)
+                out.push("\n")
+            }
+            continue
+        }
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+/// Removes hidden command names from a `case` pattern list or candidate list without leaving a
+/// dangling `|` or an empty alternative.
+priv fn strip_hidden_completion_tokens(line: str) -> str {
+    let out = line.clone()
+    for name in HIDDEN_COMPLETION_NAMES {
+        let quoted = "'$name'"
+        out = std.text.replace(out, "|$quoted", "")
+        out = std.text.replace(out, "$quoted|", "")
+        out = std.text.replace(out, quoted, "")
+    }
+    out
 }
 
 /// The JSON document for a refused line.

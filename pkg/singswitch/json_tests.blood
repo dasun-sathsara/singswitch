@@ -18,6 +18,17 @@ test "set appends a missing key and refuses a non-object" {
     assert !set(mut n, "a", u64_value(1))
 }
 
+test "edits target the same duplicate key that lookup reads" {
+    let v = parse("{\"a\":1,\"a\":2}")?
+    assert u64_field(v, "a") == .Some(2u64)
+    assert set(mut v, "a", u64_value(3))
+    assert compact(v) == "{\"a\":1,\"a\":3}"
+    assert u64_field(v, "a") == .Some(3u64)
+    let w = parse("{\"log\":{\"level\":\"info\"},\"log\":{\"level\":\"warn\"}}")?
+    assert with_field(mut w, "log") { mut l => let _ = set(mut l, "level", str_value("debug")) }
+    assert str_field(field(w, "log") ?? std.json.Value.Null, "level") == .Some("debug")
+}
+
 test "pretty matches the saved profile shape" {
     let v = parse("{\"a\":[],\"b\":{},\"c\":[1,2]}")?
     assert pretty(v) == "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    2\n  ]\n}\n"

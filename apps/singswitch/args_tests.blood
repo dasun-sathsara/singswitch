@@ -87,4 +87,9 @@ test "completions cover the command set" {
     assert zsh.contains("'probe:Measure")
     assert completion_script(.Bash).contains("-F _singswitch_complete")
     assert completion_script(.Fish).contains("complete -c 'singswitch'")
+    for script in [completion_script(.Zsh), completion_script(.Bash), completion_script(.Fish)] {
+        assert !script.contains("app-facts")
+        assert !script.contains("repair-logs")
+        assert !script.contains("print-sudoers")
+    }
 }

@@ -63,7 +63,6 @@ pub fn parse_ip_info(body: [u8]) -> Info fails { singswitch.Error } {
 priv fn text(v: std.json.Value, key: str) -> str fails { singswitch.Error } {
     let .Some(f) = v.get_view(key) else { return "" }
     if f is .Str { value } { return value.clone() }
-    if f.is_null() { return "" }
     fail unreadable("$key is not a string")
 }
 

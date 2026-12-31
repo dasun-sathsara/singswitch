@@ -17,7 +17,9 @@ test "names that could escape, pose as flags or clash are refused" {
     assert name_err("a b").contains("contains ' '")
     assert name_err("a\nb") == "invalid profile name: \"a\\nb\" contains '\\n'; use letters, digits, dot, dash, or underscore"
     assert name_err("a\u{1b}b").contains("'\\u{1b}'")
+    assert name_err("a\u{0}b") == "invalid profile name: \"a\\0b\" contains '\\0'; use letters, digits, dot, dash, or underscore"
     assert name_err("caf\u{e9}").contains("contains '\u{e9}'")
+    assert name_err("a\u{85}b").contains("'\\u{85}'")
     assert name_err("CON.backup") == "invalid profile name: \"CON.backup\" is a reserved device name on Windows"
     assert name_err("console") == ""
     let long = ""

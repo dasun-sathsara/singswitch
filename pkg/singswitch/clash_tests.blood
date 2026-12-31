@@ -43,7 +43,9 @@ test "only loopback controllers become request URLs" {
     assert api_url("127.0.0.1:9090", "/proxies")? == "http://127.0.0.1:9090/proxies"
     assert api_url(" https://localhost:9090/ ", "/proxies")? == "http://localhost:9090/proxies"
     assert api_url("http://[::1]:9090", "/x")? == "http://[::1]:9090/x"
-    for bad in ["example.com:9090", "127.0.0.1:9090/evil#", "127.0.0.1:9090?", "user@127.0.0.1:9090", "127.0.0.1", "127.0.0.1:", ":9090", "127.0.0.1:99999", "127.0.0.1:12ab", "127.0.0.1:9090/..", "10.0.0.1:9090", "127.0.0.1 :9090"] {
+    assert api_url("127.0.0.2:9090", "/x")? == "http://127.0.0.2:9090/x"
+    assert api_url("LOCALHOST:9090", "/x")? == "http://LOCALHOST:9090/x"
+    for bad in ["example.com:9090", "127.0.0.1:9090/evil#", "127.0.0.1:9090?", "user@127.0.0.1:9090", "127.0.0.1", "127.0.0.1:", ":9090", "127.0.0.1:99999", "127.0.0.1:12ab", "127.0.0.1:9090/..", "10.0.0.1:9090", "127.0.0.1 :9090", "127.evil.com:9090", "127.0.0.1.evil.com:9090", "127.0.0.256:9090", "127.0.0.1\n:9090", "[::1]junk:9090"] {
         let r = try api_url(bad, "/proxies")
         if r is .Err(e) { assert e.hints[0] == "set experimental.clash_api.external_controller to 127.0.0.1:9090" } else { assert false }
     }

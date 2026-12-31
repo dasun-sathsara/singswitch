@@ -29,6 +29,9 @@ test "sourced lists valid names and reports unreadable sidecars" {
         write(dir, "empty", "")?
         std.sys.Fs.write(std.path.join(dir, "-bad.url"), std.bytes.of_str("https://x"))?
         std.sys.Fs.write(std.path.join(dir, "binary.url"), [0xffu8, 0xfeu8])?
+        let target = t.join("target-dir")?
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.symlink(target, std.path.join(dir, "linkdir.url"))?
         let s = sourced(dir)?
         assert s.names == ["alpha", "zeta"]
         assert s.unreadable == ["binary"]

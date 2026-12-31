@@ -297,7 +297,8 @@ priv fn escape(s: str, q: str) -> str {
         else if u == 0x0au32 { out.push("\\n") }
         else if u == 0x0du32 { out.push("\\r") }
         else if u == 0x09u32 { out.push("\\t") }
-        else if u < 0x20u32 || u == 0x7fu32 {
+        else if u == 0u32 { out.push("\\0") }
+        else if u < 0x20u32 || (u >= 0x7fu32 && u <= 0x9fu32) {
             out.push("\\u{")
             let hex = "0123456789abcdef"
             let hi = (u / 16u32).to_u64()

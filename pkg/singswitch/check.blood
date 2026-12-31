@@ -48,11 +48,7 @@ pub layer singswitch.SingBox.Exec(move bin: str): singswitch.SingBox needs { std
 pub fn parse_version(output: str) -> str {
     let lines = output.lines()
     let first = if lines.is_empty() { "" } else { lines[0].trim() }
-    let parts: Vec<str> = []
-    for w in first.split(" ") {
-        let t = w.trim()
-        if !t.is_empty() { parts.push(t.clone()) }
-    }
+    let parts = first.split_whitespace()
     if parts.len() >= 3 && parts[1] == "version" { parts[2].clone() } else { first.clone() }
 }
 
@@ -166,10 +162,11 @@ priv fn tail_chars(s: str, n: u64) -> str {
 ///
 /// A probe on a profile whose log points at another profile's JSON would append log lines to
 /// it, and one sharing a cache file with the daemon deadlocks on the file lock. Everything else
-/// passes through, including keys this sing-box does not know. When neither quoted key name
-/// appears the document is already inert and is copied without a parse.
+/// passes through, including keys this sing-box does not know. When neither quoted key name (nor
+/// a Unicode escape that could spell one) appears, the document is already inert and is copied
+/// without a parse.
 pub fn neutralise_side_effects(config: [u8]) -> Vec<u8> fails { singswitch.Error } {
-    if !contains_bytes(config, "\"output\"") && !contains_bytes(config, "\"cache_file\"") { return config.to_vec() }
+    if !contains_bytes(config, "\"output\"") && !contains_bytes(config, "\"cache_file\"") && !contains_bytes(config, "\\u") { return config.to_vec() }
     let root = singswitch.json.parse_bytes(config)?
     let _ = singswitch.json.with_field(mut root, "log", { mut log => let _ = singswitch.json.remove(mut log, "output") })
     let _ = singswitch.json.with_field(mut root, "experimental", { mut x => let _ = singswitch.json.remove(mut x, "cache_file") })

@@ -240,7 +240,7 @@ pub fn is_loopback_authority(host_port: str) -> bool {
     if host_port.is_empty() || host_port.starts_with(":") || host_port.contains("..") { return false }
     for i in 0..host_port.len() {
         let b = host_port.byte(i)
-        if b == '/' || b == '?' || b == '#' || b == '@' || b == ' ' || b == '\t' { return false }
+        if b <= 0x20u8 || b == 0x7fu8 || b == '/' || b == '?' || b == '#' || b == '@' || b >= 0x80u8 { return false }
     }
     let colon = std.text.rfind(host_port, ":") catch { std.NotFound { .. } => return false }
     let host = host_port[0..colon]
@@ -249,10 +249,32 @@ pub fn is_loopback_authority(host_port: str) -> bool {
     for i in 0..port.len() { if !std.text.is_ascii_digit(port.byte(i)) { return false } }
     let n = std.num.parse_u64(port) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
     if n > 65535u64 { return false }
-    let h = host
-    while h.starts_with("[") { h = h[1..h.len()] }
-    while h.ends_with("]") { h = h[0..h.len() - 1] }
-    h == "localhost" || h == "::1" || h.starts_with("127.")
+    let h = if host.starts_with("[") {
+        if !host.ends_with("]") || host.len() < 2 { return false }
+        host[1..host.len() - 1].clone()
+    } else if host.contains("[") || host.contains("]") {
+        return false
+    } else {
+        host.clone()
+    }
+    if std.text.eq_ignore_ascii_case(h, "localhost") || h == "::1" { return true }
+    is_loopback_ipv4(h)
+}
+
+/// A literal IPv4 loopback address (`127.0.0.0/8`). A domain such as `127.evil.com` starts with
+/// the same text but is not loopback, and sending it the profile's bearer secret is unsafe.
+priv fn is_loopback_ipv4(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    if parts[0] != "127" { return false }
+    for i in 1..4 {
+        let part = parts[i]
+        if part.is_empty() || part.len() > 3 { return false }
+        for j in 0..part.len() { if !std.text.is_ascii_digit(part.byte(j)) { return false } }
+        let n = std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+        if n > 255u64 { return false }
+    }
+    true
 }
 
 /// HTTP statuses at or above 400, worded for the Clash API.

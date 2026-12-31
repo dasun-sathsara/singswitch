@@ -22,6 +22,7 @@ esac
 
 test "version words are picked out of sing-box output" {
     assert parse_version("sing-box version 1.12.4\n\nEnvironment: go1.23") == "1.12.4"
+    assert parse_version("sing-box\tversion\t1.13.0\n") == "1.13.0"
     assert parse_version("1.13.0-beta\n") == "1.13.0-beta"
     assert parse_version("") == ""
 }
@@ -30,6 +31,8 @@ test "writing keys are removed and everything else survives" {
     let cfg = std.bytes.of_str("{\"log\":{\"level\":\"info\",\"output\":\"/p/other.json\"},\"experimental\":{\"cache_file\":{\"enabled\":true},\"clash_api\":{}},\"x\":1.50}")
     let out = std.text.from_utf8(neutralise_side_effects(cfg)?)?
     assert out == "{\"log\":{\"level\":\"info\"},\"experimental\":{\"clash_api\":{}},\"x\":1.50}"
+    let escaped_key = std.bytes.of_str("{\"log\":{\"out\\u0070ut\":\"/p/other.json\"},\"x\":1.50}")
+    assert std.text.from_utf8(neutralise_side_effects(escaped_key)?)? == "{\"log\":{},\"x\":1.50}"
     let plain = std.bytes.of_str("{\"outbounds\":[]}")
     assert neutralise_side_effects(plain)? == plain
     let r = try neutralise_side_effects(std.bytes.of_str("{\"output\": oops"))

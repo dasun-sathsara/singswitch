@@ -139,7 +139,7 @@ pub fn Error.profile_incomplete(name: str, missing_labels: Vec<str>) -> Error {
 }
 
 pub fn Error.profile_not_found(name: str, available: Vec<str>) -> Error {
-    let e = Error.general("there is no profile named \"$name\"").with_kind(.ProfileNotFound { name: name.clone() })
+    let e = Error.general("there is no profile named ${singswitch.profile.quote(name)}").with_kind(.ProfileNotFound { name: name.clone() })
     if !available.is_empty() {
         e = e.with_hint("available profiles: ${join_and(available)}")
     }
@@ -231,8 +231,12 @@ pub fn strip_ansi(input: str) -> str {
                 if b[i] == 0x1bu8 && i + 1 < n && b[i + 1] == '\\' { i += 2; break }
                 i += 1
             }
-        } else {
+        } else if next < 0x80u8 {
+            // Any other two-byte ASCII escape, but never swallow the lead byte of a
+            // UTF-8 scalar: that would corrupt the character after a lone ESC.
             i += 2
+        } else {
+            i += 1
         }
     }
     std.text.from_utf8_lossy(out.view_of())

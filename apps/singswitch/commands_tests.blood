@@ -73,7 +73,7 @@ test "list, status, edit and check print the documented documents" {
 
             std.sys.Stdio.Capture.clear_stdout()
             assert run_line(ctx, ["status"]) == 0u8
-            assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"schema\": 1,\n  \"state\": \"stopped\",\n  \"profile\": null,\n  \"running\": false,\n  \"tun\": null,\n  \"server\": null,\n  \"missing\": []\n}\n"
+            assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"schema\": 1,\n  \"state\": \"stopped\",\n  \"profile\": null,\n  \"running\": false,\n  \"tun\": null,\n  \"server\": null,\n  \"missing\": [],\n  \"ready\": false\n}\n"
 
             std.sys.Stdio.Capture.clear_stdout()
             assert run_line(ctx, ["edit", "demo", "--set", "server=1.2.3.4"]) == 2u8
@@ -215,6 +215,15 @@ test "logs --access reads the access log and check --from validates unsaved text
             assert bad_check is .Err(_)
         }
     }
+}
+
+test "status reports ready only for a ready active profile" {
+    let ready = status_doc(singswitch.controller.StatusView { state: .Running, profile: .Some("home"), running: true, missing: [] }, false)
+    assert singswitch.json.bool_field(ready, "ready") == .Some(true)
+    let unready = status_doc(singswitch.controller.StatusView { state: .Running, profile: .Some("home"), running: true, missing: [singswitch.readiness.Field.Uuid] }, false)
+    assert singswitch.json.bool_field(unready, "ready") == .Some(false)
+    let idle = status_doc(singswitch.controller.StatusView { state: .Stopped, profile: .None, running: false, missing: [] }, false)
+    assert singswitch.json.bool_field(idle, "ready") == .Some(false)
 }
 
 test "stream documents are single lines" {

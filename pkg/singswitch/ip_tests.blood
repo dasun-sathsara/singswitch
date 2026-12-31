@@ -17,4 +17,5 @@ test "ipinfo bodies parse with defaults and reject junk" {
     let bad = try parse_ip_info(std.bytes.of_str("<html>"))
     if bad is .Err(e) { assert e.message == "the IP lookup service returned something unreadable" } else { assert false }
     assert (try parse_ip_info(std.bytes.of_str("{\"ip\":5}"))).is_err()
+    assert (try parse_ip_info(std.bytes.of_str("{\"city\":null}"))).is_err()
 }

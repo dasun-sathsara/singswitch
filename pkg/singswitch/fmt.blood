@@ -32,7 +32,7 @@ priv fn push_escaped(mut out: str, c: std.text.Char, quote: u8) {
         out.push("\\t")
     } else if u == 0u32 {
         out.push("\\0")
-    } else if u < 0x20u32 || u == 0x7fu32 {
+    } else if u < 0x20u32 || (u >= 0x7fu32 && u <= 0x9fu32) {
         out.push("\\u{")
         std.text.push_hex_u64(mut out, u.to_u64(), 0u64)
         out.push("}")

@@ -86,6 +86,7 @@ pub fn status_doc(v: singswitch.controller.StatusView, app_facts: bool) -> std.j
     put(mut d, "tun", jopt(v.tun))
     put(mut d, "server", jopt(v.server))
     put(mut d, "missing", jstrs(field_keys(v.missing.view_of()).view_of()))
+    put(mut d, "ready", jbool(v.profile.is_some() && v.missing.is_empty() && v.broken.is_none()))
     if v.pid is .Some(pid) { put(mut d, "pid", ju64(pid.to_u64())) }
     if v.broken is .Some(b) { put(mut d, "broken", jstr(b)) }
     if app_facts {

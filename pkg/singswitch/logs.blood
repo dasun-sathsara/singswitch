@@ -296,6 +296,12 @@ pub fn Follower.poll(mut f: Follower) -> Appended needs { std.sys.Fs } fails { s
     }
     let from = if rotated { 0u64 } else { f.offset }
     let r = read_appended_lines(f.path, from)?
+    // A file briefly missing while rotation is in progress reads as empty at offset 0.
+    // Keep the old position and identity so the recreated file is recognised as a different
+    // file and marked as a gap; resetting them would splice the new log in silently.
+    if now.is_none() && r.lines.is_empty() && r.offset == 0 && !r.truncated {
+        return Appended { lines: [], offset: f.offset, truncated: false }
+    }
     f.offset = r.offset
     f.id = now
     Appended { truncated: r.truncated || rotated, ..r }

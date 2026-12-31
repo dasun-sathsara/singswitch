@@ -57,9 +57,12 @@ pub fn sourced(profiles_dir: str) -> Sourced needs { std.sys.Fs } fails { singsw
     let names: Vec<str> = []
     let unreadable: Vec<str> = []
     for e in entries {
-        if e.kind is .Dir || !e.name.ends_with(EXTENSION) { continue }
+        if !e.name.ends_with(EXTENSION) { continue }
         let stem = e.name[0..e.name.len() - EXTENSION.len()].clone()
         if !singswitch.profile.is_valid_name(stem) { continue }
+        let path = path_for(profiles_dir, stem)
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => continue }
+        if st.kind is .Dir { continue }
         let got = try read(profiles_dir, stem)
         match got {
             .Ok(.Some(_)) => names.push(stem)
