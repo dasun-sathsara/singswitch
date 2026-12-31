@@ -25,6 +25,8 @@ pub enum Msg {
     ToggleDetails { name: str }
     ShowDetails { name: str }
     DismissNotice
+    /// Show a warning in `origin`'s notice strip without changing any other state.
+    Warn { origin: Origin, message: str }
     Search { query: str }
     // Menus.
     OpenMenu { menu: Menu, anchor: MenuAnchor }
@@ -167,6 +169,7 @@ pub fn update(mut s: State, move msg: Msg) {
             s.selected = .Some(name)
         }
         .DismissNotice => s.notice = .None
+        .Warn { origin, message } => set_notice(mut s, origin, .Warning, message)
         .Search { query } => s.search = clip(query, 256u64)
         .OpenMenu { menu, anchor } => {
             if s.menu == menu && anchor.w == 0.0 && anchor.h == 0.0 { s.menu = .None } else { s.menu = menu; s.menu_anchor = anchor }
@@ -306,6 +309,11 @@ pub fn update(mut s: State, move msg: Msg) {
                 s.settings.window_height = h
             }
         }
+    }
+    // A selector menu cannot act once the tunnel is down; never leave an inert menu on screen.
+    match s.menu {
+        .Node { .. } => if !s.running() { s.menu = .None }
+        _ => {}
     }
 }
 

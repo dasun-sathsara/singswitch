@@ -1,0 +1,405 @@
+/// Pointer-level click tests: every floating menu opens from its trigger, renders its items
+/// at the presented rects, and executes the clicked item.
+namespace singswitch_app
+
+priv fn tap_draw(s: State, mut v: ui.View<Msg>) { draw_window(.Main, s, mut v) }
+
+priv fn tap_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    cmds
+}
+
+priv fn present(mut scene: ui.Scene<Msg>, s: State) {
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+}
+
+priv fn press(mut scene: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    scene.input_with(mut s, .Move { x, y }, tap_draw, tap_on)
+    scene.input_with(mut s, .Down { x, y }, tap_draw, tap_on)
+    scene.input_with(mut s, .Up { x, y }, tap_draw, tap_on)
+}
+
+priv fn tap(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) -> bool {
+    match scene.rect_of(id) {
+        .Some(r) => {
+            press(mut scene, mut s, r.x + r.w * 0.5, r.y + r.h * 0.5)
+            true
+        }
+        .None => false
+    }
+}
+
+priv fn menu_id(key: str) -> ui.Id {
+    ui.key("root").child("menu_layer").child("menu_row").child("menu_col").child("floating_menu").child(key)
+}
+
+priv fn click_content() -> ui.Id { ui.key("root").child("shell").child("stage") }
+
+test "add menu opens and its item opens the add dialog" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let trigger = click_content().child("connections").child("library_wrap").child("library_header").child("add_actions").child("add_profile")
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert match s.menu { .Add => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("add_url"))
+    present(mut scene, s)
+    assert s.menu == .None
+    assert match s.dialog { .Add { mode: .Url } => true, _ => false }
+}
+
+test "profile options menu opens and delete opens confirm" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let row = click_content().child("connections").child("library_wrap").child("library").child("profile_library").index(1u64)
+    assert tap(mut scene, mut s, row.child("line").child("actions").child("profile_options"))
+    present(mut scene, s)
+    assert match s.menu { .Profile { .. } => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("delete_profile"))
+    present(mut scene, s)
+    assert s.menu == .None
+    assert match s.dialog { .ConfirmDelete { name, .. } => name == "tokyo-node", _ => false }
+}
+
+test "connection options menu opens and restart queues an operation" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let trigger = click_content().child("connections").child("connection").child("top").child("right").child("options")
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert match s.menu { .ConnectionOptions => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("restart"))
+    present(mut scene, s)
+    assert s.menu == .None
+    assert s.is_busy()
+}
+
+test "editor overflow menu opens and validate runs" {
+    let s = fixture_editor(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let trigger = click_content().child("editor_stage").child("editor").child("save_bar_wrap").child("save_bar").child("editor_overflow")
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert match s.menu { .EditorOverflow => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("validate"))
+    present(mut scene, s)
+    assert s.menu == .None
+    assert s.editor.validation != .None
+}
+
+test "log level menu opens and picking errors sets the filter" {
+    let s = fixture_logs(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let trigger = click_content().child("logs").child("toolbar_wrap").child("toolbar").child("severity")
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert s.menu == .LogLevel
+    assert tap(mut scene, mut s, menu_id("level_err"))
+    present(mut scene, s)
+    assert s.menu == .None
+    assert s.logs.level == .Error
+}
+
+test "settings menus open and pick sync and sample size" {
+    let s = fixture_connected(false)
+    s.tab = .Settings
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 1200.0)
+    present(mut scene, s)
+    let behavior = click_content().child("settings_stage").child("settings").child("settings_col").child("behavior")
+    let sync_trigger = behavior.child("auto_sync_wrap").child("auto_sync_inner").child("auto_sync").child("sync")
+    assert tap(mut scene, mut s, sync_trigger)
+    present(mut scene, s)
+    assert match s.menu { .AutoSync => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("sync_60"))
+    present(mut scene, s)
+    assert s.settings.auto_sync_interval_minutes == 60u32
+    let size_trigger = behavior.child("speed_size_wrap").child("speed_size").child("size")
+    assert tap(mut scene, mut s, size_trigger)
+    present(mut scene, s)
+    assert match s.menu { .SpeedBytes => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("size_4"))
+    present(mut scene, s)
+    assert s.settings.speed_test_bytes == SPEED_CHOICES[1u64]
+}
+
+test "node selector menu executes a member choice while running" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let groups = click_content().child("connections").child("connection").child("groups_block").child("groups_row").child("groups")
+    let trigger = groups.index(0u64)
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert match s.menu { .Node { .. } => true, _ => false }
+    assert tap(mut scene, mut s, menu_id("direct"))
+    present(mut scene, s)
+    assert s.menu == .None
+    let requested = false
+    for r in s.requests {
+        if r.args.len() >= 4u64 && r.args[1u64] == "select" && r.args[3u64] == "direct" { requested = true }
+    }
+    assert requested
+}
+
+test "stopped node selector does not open an inert menu and explains why" {
+    let s = fixture_connected(false)
+    deliver(mut s, .Status, FIXTURE_STATUS_STOPPED)
+    settle(mut s)
+    s.notice = .None
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let groups = click_content().child("connections").child("connection").child("groups_block").child("groups_row").child("groups")
+    assert tap(mut scene, mut s, groups.index(0u64))
+    present(mut scene, s)
+    assert s.menu == .None
+    let notice = match s.notice { .Some(n) => n.message.clone(), .None => "" }
+    assert notice == "Connect first to switch nodes."
+    let strip = click_content().child("connections").child("stage_notice")
+    assert scene.rect_of(strip).is_some()
+}
+
+test "title bar navigation tabs respond to pointer clicks" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let nav = ui.key("root").child("shell").child("titlebar").child("titlebar_row").child("nav_track")
+    assert tap(mut scene, mut s, nav.child("Logs"))
+    present(mut scene, s)
+    assert s.tab == .Logs
+    assert tap(mut scene, mut s, nav.child("Settings"))
+    present(mut scene, s)
+    assert s.tab == .Settings
+    assert tap(mut scene, mut s, nav.child("Connections"))
+    present(mut scene, s)
+    assert s.tab == .Profiles
+}
+
+test "connection card and library controls respond" {
+    let s = fixture_connected(false)
+    s.search = "xyz"
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let c = click_content().child("connections")
+    assert tap(mut scene, mut s, c.child("library_wrap").child("library_header").child("profile_search").child("clear"))
+    assert s.search == ""
+    present(mut scene, s)
+    let rows = c.child("library_wrap").child("library").child("profile_library")
+    assert tap(mut scene, mut s, rows.index(0u64).child("line").child("profile").child("expand"))
+    present(mut scene, s)
+    assert s.expanded is .Some(n) && n == "home-vless"
+    assert tap(mut scene, mut s, rows.index(0u64).child("line").child("probe_latency").child("latency"))
+    present(mut scene, s)
+    let probed = false
+    for r in s.requests { if r.args.len() >= 3u64 && r.args[1u64] == "probe" && r.args[2u64] == "home-vless" { probed = true } }
+    assert probed
+    assert tap(mut scene, mut s, rows.index(2u64).child("line").child("probe_latency").child("failed"))
+    assert s.expanded is .Some(n) && n == "singapore-vless"
+}
+
+test "connection primary actions queue their operations" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let c = click_content().child("connections")
+    assert tap(mut scene, mut s, c.child("connection").child("top").child("right").child("ip_pill").child("copy_ip"))
+    assert !s.effects.is_empty()
+    s.effects.clear()
+    assert tap(mut scene, mut s, c.child("connection").child("top").child("right").child("ip_pill").child("refresh_net"))
+    assert s.ip.loading
+    s.requests.clear()
+    present(mut scene, s)
+    assert tap(mut scene, mut s, c.child("connection").child("top").child("right").child("disconnect"))
+    assert s.is_busy()
+    let stopped = false
+    for r in s.requests { if r.args.len() >= 2u64 && r.args[1u64] == "off" { stopped = true } }
+    assert stopped
+}
+
+test "library row buttons and sync all respond" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let c = click_content().child("connections")
+    let rows = c.child("library_wrap").child("library").child("profile_library")
+    assert tap(mut scene, mut s, rows.index(1u64).child("line").child("actions").child("connect"))
+    assert s.busy_target() is .Some(n) && n == "tokyo-node"
+    let s2 = fixture_connected(false)
+    let scene2 = ui.Scene.open<Msg>(8192, 960.0, 1200.0)
+    present(mut scene2, s2)
+    let c2 = click_content().child("connections")
+    assert tap(mut scene2, mut s2, c2.child("library_wrap").child("library_header").child("add_actions").child("sync_all"))
+    assert s2.is_busy()
+    let s3 = fixture_connected(false)
+    let scene3 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene3, s3)
+    let c3 = click_content().child("connections")
+    let rows3 = c3.child("library_wrap").child("library").child("profile_library")
+    assert tap(mut scene3, mut s3, rows3.index(2u64).child("line").child("actions").child("edit"))
+    assert s3.editing is .Some(n) && n == "singapore-vless"
+}
+
+test "empty state actions open their dialogs" {
+    let s = fixture_empty(true)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let actions = click_content().child("connections").child("empty").child("actions")
+    assert tap(mut scene, mut s, actions.child("first_url"))
+    assert match s.dialog { .Add { mode: .Url } => true, _ => false }
+}
+
+test "add and delete dialog buttons respond" {
+    let s = fixture_connected(false)
+    update(mut s, .OpenAdd { mode: .New })
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let actions = ui.key("root").child("dialog").child("center").child("panel").child("actions")
+    assert tap(mut scene, mut s, actions.child("submit"))
+    assert !s.add.error.is_empty()
+    assert match s.dialog { .Add { .. } => true, _ => false }
+    present(mut scene, s)
+    assert tap(mut scene, mut s, actions.child("cancel"))
+    assert s.dialog == .None
+    update(mut s, .AskDelete { name: "tokyo-node" })
+    let scene2 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene2, s)
+    let actions2 = ui.key("root").child("dialog").child("center").child("panel").child("actions")
+    assert tap(mut scene2, mut s, actions2.child("cancel"))
+    assert s.dialog == .None
+    update(mut s, .AskDelete { name: "tokyo-node" })
+    let scene3 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene3, s)
+    assert tap(mut scene3, mut s, actions2.child("delete"))
+    assert s.dialog == .None
+    assert s.is_busy()
+}
+
+test "editor tabs, back, switches, latency test, and save respond" {
+    let s = fixture_editor(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 1000.0)
+    present(mut scene, s)
+    let e = click_content().child("editor_stage").child("editor")
+    assert tap(mut scene, mut s, e.child("toolbar").child("editor_tabs").child("JSON"))
+    assert s.editor.tab == .Json
+    present(mut scene, s)
+    assert tap(mut scene, mut s, e.child("toolbar").child("editor_tabs").child("Form"))
+    assert s.editor.tab == .Guided
+    present(mut scene, s)
+    let tls = e.child("guided").child("guided_sections").child("TLS AND REALITY").child("tls_switches").child("tls").child("switch")
+    let before = s.editor.model.tls_enabled
+    assert tap(mut scene, mut s, tls)
+    assert s.editor.model.tls_enabled != before
+    present(mut scene, s)
+    let latency = e.child("guided").child("guided_sections").child("TUNNEL AND ROUTING").child("latency_row").child("test_latency")
+    assert tap(mut scene, mut s, latency)
+    assert s.editor.latency is .Measuring { .. }
+    s.requests.clear()
+    present(mut scene, s)
+    assert tap(mut scene, mut s, e.child("save_bar_wrap").child("save_bar").child("save_live"))
+    assert s.requests.len() > 0u64 || s.is_busy()
+    present(mut scene, s)
+    assert tap(mut scene, mut s, e.child("toolbar").child("left").child("editor_back"))
+    assert s.editing == .None
+}
+
+test "logs toolbar, rows, and detail controls respond" {
+    let s = fixture_logs(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let l = click_content().child("logs")
+    assert tap(mut scene, mut s, l.child("header").child("stream_tabs").child("Access"))
+    assert s.logs.stream == .Access
+
+    let s2 = fixture_logs(false)
+    s2.logs.follow = false
+    let scene2 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene2, s2)
+    let toolbar2 = click_content().child("logs").child("toolbar_wrap").child("toolbar")
+    assert tap(mut scene2, mut s2, toolbar2.child("follow").child("follow_switch").child("knob"))
+    assert s2.logs.follow
+
+    let s3 = fixture_logs(false)
+    let scene3 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene3, s3)
+    let toolbar3 = click_content().child("logs").child("toolbar_wrap").child("toolbar")
+    assert tap(mut scene3, mut s3, toolbar3.child("copy_filtered"))
+    assert !s3.effects.is_empty()
+    s3.effects.clear()
+
+    let s4 = fixture_logs(false)
+    let scene4 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene4, s4)
+    let rows = click_content().child("logs").child("card_wrap").child("log_card").child("rows")
+    assert tap(mut scene4, mut s4, rows.index(0u64))
+    assert s4.logs.selected is .Some(id) && id > 0u64
+    let s5 = fixture_logs(false)
+    update(mut s5, .SelectLogLine { id: 1u64 })
+    let scene5 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene5, s5)
+    let detail = click_content().child("logs").child("card_wrap").child("log_card").child("selected")
+    assert tap(mut scene5, mut s5, detail.child("head").child("close_detail"))
+    assert s5.logs.selected == .None
+
+    let s6 = fixture_logs(false)
+    let scene6 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene6, s6)
+    let toolbar6 = click_content().child("logs").child("toolbar_wrap").child("toolbar")
+    assert active_logs(s6).len() > 0u64
+    assert tap(mut scene6, mut s6, toolbar6.child("clear"))
+    assert active_logs(s6).len() == 0u64
+    let s7 = fixture_logs(false)
+    let scene7 = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene7, s7)
+    let toolbar7 = click_content().child("logs").child("toolbar_wrap").child("toolbar")
+    assert tap(mut scene7, mut s7, toolbar7.child("reload"))
+    assert s7.logs.reloading
+}
+test "settings pills, switches, endpoint save, update, and path copy respond" {
+    let s = fixture_connected(false)
+    s.tab = .Settings
+    deliver(mut s, .UpdateCheck { manual: true }, FIXTURE_UPDATE)
+    settle(mut s)
+    s.latency_url_draft = "https://example.com/204"
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 1200.0)
+    present(mut scene, s)
+    let col = click_content().child("settings_stage").child("settings").child("settings_col")
+    assert tap(mut scene, mut s, col.child("appearance").child("theme_row").child("theme_pick").index(1u64))
+    assert s.settings.theme == .Dark
+    present(mut scene, s)
+    assert tap(mut scene, mut s, col.child("appearance").child("palette_block").child("palette_row").child("palette_pick").child("Slate"))
+    assert s.settings.palette == .Slate
+    present(mut scene, s)
+    let behavior = col.child("behavior")
+    let launch_switch = behavior.child("launch_login_wrap").child("launch_login").child("switch")
+    assert tap(mut scene, mut s, behavior.child("launch_login_wrap").child("launch_login").child("launch_login_text"))
+    assert s.settings.launch_at_login
+    present(mut scene, s)
+    assert tap(mut scene, mut s, launch_switch.child("knob"))
+    assert !s.settings.launch_at_login
+    present(mut scene, s)
+    assert tap(mut scene, mut s, launch_switch.child("knob"))
+    assert s.settings.launch_at_login
+    present(mut scene, s)
+    let save = behavior.child("latency_endpoint_wrap").child("input_row").child("save")
+    assert tap(mut scene, mut s, save)
+    assert s.settings.latency_probe_url == "https://example.com/204"
+    present(mut scene, s)
+    let updates = col.child("updates").child("update_body").child("update_buttons")
+    assert tap(mut scene, mut s, updates.child("install_update"))
+    assert s.is_busy()
+    let s2 = fixture_connected(false)
+    s2.tab = .Settings
+    let scene2 = ui.Scene.open<Msg>(8192, 960.0, 1200.0)
+    present(mut scene2, s2)
+    let paths = click_content().child("settings_stage").child("settings").child("settings_col").child("paths")
+    assert tap(mut scene2, mut s2, paths.child("path_row_wrap_1").child("path_row_1").child("copy"))
+    assert !s2.effects.is_empty()
+}
+

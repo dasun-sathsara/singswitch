@@ -80,9 +80,9 @@ priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
 
 priv fn disk_change_banner(t: Theme, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
-        bg: .Some(t.warning().with_alpha(0.08))
+        bg: .Some(t.warning().with_alpha(if t.dark { 0.035 } else { 0.08 }))
         border_w: 1.0
-        border: .Some(t.warning().with_alpha(0.28))
+        border: .Some(t.warning().with_alpha(if t.dark { 0.14 } else { 0.28 }))
         radius: 8.0
         pad: ui.Insets.xy(12.0, 6.0)
     })
@@ -121,9 +121,9 @@ priv fn validation_banner(s: State, t: Theme, profile_name: str, is_active: bool
     }
     let can_force_draft = invalid && !is_active && !is_busy
     let st = v.style(ui.Style {
-        bg: .Some(color.with_alpha(0.08))
+        bg: .Some(color.with_alpha(if t.dark { 0.035 } else { 0.08 }))
         border_w: 1.0
-        border: .Some(color.with_alpha(0.28))
+        border: .Some(color.with_alpha(if t.dark { 0.14 } else { 0.28 }))
         radius: 8.0
         pad: ui.Insets.xy(12.0, 6.0)
     })
@@ -169,7 +169,7 @@ priv fn section_card(t: Theme, title: str, mut v: ui.View<Msg>, body: |mut ui.Vi
         bg: .Some(t.surface())
         border_w: 1.0
         border: .Some(t.border())
-        radius: 10.0
+        radius: 12.0
         pad: ui.Insets.all(14.0)
         clip_children: true
     })
@@ -220,7 +220,7 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
 
 priv fn switch_field(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, field: EditorBool) {
     v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        toggle(mut v, "switch", name, on, t, .EditorBool { field: field, on: !on })
+        toggle(mut v, "switch", name, on, t, { next => Msg.EditorBool { field: field, on: next } })
         label(mut v, "label", name, t, TEXT_SM, 0u8, t.fg())
     }
 }
@@ -328,7 +328,7 @@ priv fn json_pane(s: State, t: Theme, mut v: ui.View<Msg>) {
         bg: .Some(t.surface())
         border_w: 1.0
         border: .Some(border)
-        radius: 10.0
+        radius: 12.0
         clip_children: true
     })
     v.col("json_card", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
@@ -436,11 +436,11 @@ priv fn json_tokens(line: str) -> Vec<JsonToken> {
 
 priv fn json_tone_color(t: Theme, tone: u8) -> ui.Color {
     if tone == 1u8 {
-        if t.dark { ui.Color.from_rgb(0xA0E09C, 1.0) } else { ui.Color.from_rgb(0x006804, 1.0) }
+        if t.dark { t.success() } else { t.success_text() }
     } else if tone == 2u8 {
-        if t.dark { ui.Color.from_rgb(0xCC9C00, 1.0) } else { ui.Color.from_rgb(0xC40408, 1.0) }
+        if t.dark { ui.Color.from_rgb(0xC4B5FD, 1.0) } else { ui.Color.from_rgb(0x6D28D9, 1.0) }
     } else if tone == 3u8 {
-        if t.dark { ui.Color.from_rgb(0xCC9C00, 1.0) } else { ui.Color.from_rgb(0x0430FC, 1.0) }
+        if t.dark { ui.Color.from_rgb(0xFDBA74, 1.0) } else { ui.Color.from_rgb(0xC2410C, 1.0) }
     } else {
         t.fg()
     }
@@ -493,7 +493,7 @@ priv fn save_bar(s: State, t: Theme, dirty: bool, is_busy: bool, is_active: bool
             let st = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
             let text = if dirty { "Unsaved changes" } else { "All changes saved" }
             v.text_box("state", text, .Fill, .Hug, st)
-            menu_icon_button_sized(mut v, "editor_overflow", .Ellipsis, "Editor options", t, true, t.fg(), 32.0, .EditorOverflow)
+            menu_icon_button_sized(mut v, "editor_overflow", .Ellipsis, "Editor options", t, !is_busy, t.fg(), 32.0, .EditorOverflow)
             if !is_active_running {
                 button_sized(mut v, "save", "Save", .Primary, t, !is_busy && dirty, 32.0, .EditorSave { activate: false })
             }

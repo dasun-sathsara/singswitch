@@ -241,8 +241,9 @@ pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, side: f32, color: ui.Color, r
     v.decorative()
 }
 
-/// An on/off switch.
-pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, move msg: Msg) {
+/// An on/off switch. Both the track and the knob carry the press target, because the opaque
+/// knob is its own painted rect and would otherwise sit above the track's hit area.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, on_toggle: |bool| -> Msg) {
     let track = v.style(ui.Style {
         corners: .Capsule
         bg: .Some(if on { t.primary() } else { t.switch_off() })
@@ -250,16 +251,19 @@ pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme,
         animate: true
     })
     let justify: ui.Justify = if on { .End } else { .Start }
+    let row_msg = on_toggle(!on)
+    let knob_msg = on_toggle(!on)
     v.row(key, ui.Box { style: track, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify }) { mut v =>
         v.describe(if on { ui.SELECTED } else { 0u8 }, name)
         let knob = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(t.c.switch_thumb)), animate: true })
         v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } })
+        v.on_click(knob_msg)
     }
-    v.on_click(move msg)
+    v.on_click(row_msg)
 }
 
 /// The compact 28x16 switch gpui-component uses for `.small()`.
-pub fn toggle_small<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, move msg: Msg) {
+pub fn toggle_small<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, on_toggle: |bool| -> Msg) {
     let track = v.style(ui.Style {
         corners: .Capsule
         bg: .Some(if on { t.primary() } else { t.switch_off() })
@@ -267,12 +271,15 @@ pub fn toggle_small<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: 
         animate: true
     })
     let justify: ui.Justify = if on { .End } else { .Start }
+    let row_msg = on_toggle(!on)
+    let knob_msg = on_toggle(!on)
     v.row(key, ui.Box { style: track, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify }) { mut v =>
         v.describe(if on { ui.SELECTED } else { 0u8 }, name)
         let knob = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(t.c.switch_thumb)), animate: true })
         v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 } })
+        v.on_click(knob_msg)
     }
-    v.on_click(move msg)
+    v.on_click(row_msg)
 }
 
 /// A segmented choice; `pick(i)` is the message for segment `i`. The track hugs its labels.
@@ -371,7 +378,7 @@ priv fn text_input_with<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: st
 
 /// A card: surface fill, hairline border, rounded corners.
 pub fn card_style<Msg>(mut v: ui.View<Msg>, t: Theme, pad: f32) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(pad), clip_children: true })
+    v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, pad: ui.Insets.all(pad), clip_children: true })
 }
 
 /// A one-point divider line.
@@ -394,9 +401,9 @@ pub fn caption<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
 pub fn warning_tag<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
     let st = v.style(ui.Style {
         font: font(t, TEXT_XS, 1u8)
-        bg: .Some(t.warning().with_alpha(0.12))
+        bg: .Some(t.warning().with_alpha(if t.dark { 0.04 } else { 0.12 }))
         border_w: 1.0
-        border: .Some(t.warning().with_alpha(0.35))
+        border: .Some(t.warning().with_alpha(if t.dark { 0.14 } else { 0.35 }))
         color: .Some(t.warning())
         radius: 4.0
         pad: ui.Insets.xy(6.0, 2.0)
@@ -408,13 +415,13 @@ pub fn warning_tag<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
 pub fn menu_panel<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, width: f32, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style {
         bg: .Some(t.surface())
-        border_w: 1.0
+        border_w: if t.dark { 1.0 } else { 0.0 }
         border: .Some(t.border())
-        radius: 6.0
+        radius: 8.0
         pad: ui.Insets.all(4.0)
-        shadow_blur: 12.0
-        shadow_dy: 4.0
-        shadow_alpha: 0.16
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: if t.dark { 0.42 } else { 0.16 }
         fade_enter: true
         fade_exit: true
         enter_dy: 4.0
@@ -471,9 +478,9 @@ pub fn menu_separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
 pub fn notice_strip<Msg>(mut v: ui.View<Msg>, key: str, n: Notice, t: Theme, move dismiss: Msg) {
     let tone = if n.tone == .Error { t.danger() } else { t.warning() }
     let st = v.style(ui.Style {
-        bg: .Some(tone.with_alpha(0.08))
+        bg: .Some(tone.with_alpha(if t.dark { 0.035 } else { 0.10 }))
         border_w: 1.0
-        border: .Some(tone.with_alpha(0.28))
+        border: .Some(tone.with_alpha(if t.dark { 0.14 } else { 0.32 }))
         radius: 8.0
         pad: ui.Insets.xy(12.0, 6.0)
         fade_enter: true

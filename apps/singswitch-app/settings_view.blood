@@ -29,7 +29,7 @@ pub fn settings_view(s: State, t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn card(mut v: ui.View<Msg>, key: str, t: Theme, gap: f32, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(12.0), clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, pad: ui.Insets.all(12.0), clip_children: true })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: gap }) { mut v =>
         body(mut v)
     }
@@ -68,7 +68,6 @@ priv fn appearance_card(s: State, t: Theme, mut v: ui.View<Msg>) {
 /// One switch row; the text column and the switch are separate click targets for the same value.
 priv fn switch_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, description: str, checked: bool, border_top: bool, make: |bool| -> Msg) {
     let left_msg = make(!checked)
-    let toggle_msg = make(!checked)
     let content = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: if border_top { 10.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } })
     v.col("${key}_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         if border_top { hairline_alpha(mut v, "rule", t, 0.5) }
@@ -84,7 +83,7 @@ priv fn switch_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, descript
                 label(mut v, "title", title, t, TEXT_SM, 1u8, t.fg())
                 label(mut v, "desc", description, t, TEXT_XS, 0u8, t.muted_fg())
             }
-            toggle(mut v, "switch", title, checked, t, toggle_msg)
+            toggle(mut v, "switch", title, checked, t, make)
         }
     }
 }
@@ -189,7 +188,7 @@ priv fn update_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             } else if has_update {
                 .Some(("Update available", t.accent(), t.accent_fg()))
             } else if u.installed is .Some(ver) {
-                .Some(("Updated to $ver", t.success().with_alpha(0.14), t.success_text()))
+                .Some(("Updated to $ver", t.success().with_alpha(if t.dark { 0.05 } else { 0.14 }), t.success_text()))
             } else {
                 match u.current { .Some(ver) => .Some(("v$ver", t.muted(), t.muted_fg())), .None => .None }
             }

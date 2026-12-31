@@ -51,7 +51,7 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
             dropdown_button(mut v, "severity", s.logs.level.label(), t, true, 32.0, .LogLevel)
             v.spacer("spacer", .Fill, .Fixed { pt: 1.0 })
             v.row("follow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                toggle(mut v, "follow_switch", "Follow logs", s.logs.follow, t, .SetLogFollow { on: !s.logs.follow })
+                toggle(mut v, "follow_switch", "Follow logs", s.logs.follow, t, { next => Msg.SetLogFollow { on: next } })
                 label(mut v, "follow_label", if s.logs.follow { "Following" } else { "Paused" }, t, TEXT_XS, 1u8, t.fg())
             }
             let records = visible_logs(s)
@@ -82,7 +82,7 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn logs_card(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, clip_children: true })
     v.col("log_card", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         let records = visible_logs(s)
         let total = active_logs(s).len()
@@ -91,7 +91,7 @@ priv fn logs_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             logs_message(s, t, total, mut v)
         } else {
             if s.logs.error is .Some(err) {
-                let bar = v.style(ui.Style { bg: .Some(t.danger().with_alpha(0.08)), pad: ui.Insets.xy(10.0, 6.0) })
+                let bar = v.style(ui.Style { bg: .Some(t.danger().with_alpha(if t.dark { 0.035 } else { 0.08 })), pad: ui.Insets.xy(10.0, 6.0) })
                 v.row("stale", ui.Box { style: bar, w: .Fill, h: .Hug }) { mut v =>
                     let msg = "Reading this log failed; the lines below are stale. ${clip(err, 200u64)}"
                     let est = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.danger()) })
@@ -166,6 +166,7 @@ priv fn log_row(s: State, t: Theme, r: LogRecord, i: u64, mut v: ui.View<Msg>) {
         if selected {
             let edge = v.style(ui.Style { bg: .Some(t.ring()) })
             v.rect("edge", ui.Box { style: edge, w: .Fixed { pt: 2.0 }, h: .Fill })
+            v.on_click(.SelectLogLine { id })
         }
         let inner_pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.row("content", ui.Box { style: inner_pad, w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>

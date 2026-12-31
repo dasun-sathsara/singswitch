@@ -3,7 +3,8 @@
 /// (run from the repository root, where `assets/fonts` holds Studio Feixen/Geist).
 ///
 /// The scene set matches the Rust preview's `--preview` names: empty, connections, profiles,
-/// notice, editor-guided, editor-json, logs, settings, nodes.
+/// notice, editor-guided, editor-json, logs, settings, nodes. `menu` and `dialog` add the two
+/// floating overlays so their surface, shadow and type are reviewed alongside the views.
 namespace singswitch_app.snap
 
 priv const W: f32 = 960.0
@@ -37,6 +38,13 @@ pub fn main() -> u8 {
             failures += shot(dir, "settings_$mode", move settings)
             let nodes = singswitch_app.fixture_connected(dark)
             failures += shot(dir, "nodes_$mode", move nodes)
+            let add_menu = singswitch_app.fixture_connected(dark)
+            add_menu.menu = .Add
+            add_menu.menu_anchor = singswitch_app.MenuAnchor { x: 748.0, y: 190.0, w: 106.0, h: 32.0 }
+            failures += shot(dir, "menu_$mode", move add_menu)
+            let dialog = singswitch_app.fixture_connected(dark)
+            dialog.dialog = .Add { mode: .Link }
+            failures += shot(dir, "dialog_$mode", move dialog)
         }
         if failures == 0u64 { 0u8 } else { 1u8 }
     }

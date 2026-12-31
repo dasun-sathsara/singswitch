@@ -138,14 +138,16 @@ priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
                 }
                 label(mut v, "label", label_text, t, 13.0, if active { 1u8 } else { 0u8 }, if active { t.fg() } else { t.muted_fg() })
                 if tab == .Logs && errors > 0u64 {
-                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.danger().with_alpha(0.16)), pad: ui.Insets.xy(5.0, 1.0) })
+                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.danger().with_alpha(if t.dark { 0.06 } else { 0.16 })), pad: ui.Insets.xy(5.0, 1.0) })
                     v.row("errors", ui.Box { style: pill, w: .Hug, h: .Hug }) { mut v =>
+                        v.on_click(.SelectTab { tab })
                         label(mut v, "count", "$errors", t, 11.0, 1u8, t.danger())
                     }
                 }
                 if tab == .Settings && has_update {
                     let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.accent()), pad: ui.Insets.xy(6.0, 1.0) })
                     v.row("update", ui.Box { style: pill, w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        v.on_click(.SelectTab { tab })
                         let ust = v.style(ui.Style { color: .Some(t.accent_fg()) })
                         v.row("icon", ui.Box { style: ust, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, align: .Center, justify: .Center }) { mut v =>
                             icon(mut v, "glyph", .CloudDownload, 11.0, t.accent_fg())
@@ -182,7 +184,7 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     let scrim = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.55 } else { 0.25 }))
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.58 } else { 0.30 }))
         fade_enter: true
         fade_exit: true
     })
@@ -204,13 +206,13 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
                 overlay: true
                 blocks_input: true
                 bg: .Some(t.surface())
-                border_w: 1.0
+                border_w: if t.dark { 1.0 } else { 0.0 }
                 border: .Some(t.border())
-                radius: 10.0
+                radius: 12.0
                 pad: ui.Insets.all(20.0)
-                shadow_blur: 24.0
-                shadow_dy: 8.0
-                shadow_alpha: 0.18
+                shadow_blur: 34.0
+                shadow_dy: 12.0
+                shadow_alpha: if t.dark { 0.50 } else { 0.20 }
                 fade_enter: true
                 fade_exit: true
                 enter_dy: 8.0

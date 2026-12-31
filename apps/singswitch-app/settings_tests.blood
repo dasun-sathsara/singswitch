@@ -69,11 +69,11 @@ test "theme follows the system only when the preference is System" {
     s.settings.theme = .System
     update(mut s, .Appearance { dark: true })
     assert s.theme().dark
-    assert s.theme().c.background == 0x10131Au32
+    assert s.theme().c.background == 0x0D0F1Au32
     update(mut s, .SetPalette { palette: .Ember })
-    assert s.theme().c.background == 0x151210u32
+    assert s.theme().c.background == 0x17100Cu32
     update(mut s, .SetTheme { pref: .Light })
-    assert !s.theme().dark && s.theme().c.background == 0xF4F0ECu32
+    assert !s.theme().dark && s.theme().c.background == 0xFBF5EEu32
 }
 
 test "every palette keeps distinct success, warning, and danger roles in both modes" {

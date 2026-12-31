@@ -36,9 +36,10 @@ pub fn card_title(s: State) -> str {
 
 /// The card.
 pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let card = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, pad: ui.Insets.all(14.0), clip_children: true })
+    let visual = s.visual()
+    let card_border = if visual == .Connected { t.success().with_alpha(if t.dark { 0.16 } else { 0.32 }) } else if visual == .Broken { t.danger().with_alpha(if t.dark { 0.18 } else { 0.34 }) } else if visual == .Transitioning { t.warning().with_alpha(if t.dark { 0.20 } else { 0.36 }) } else { t.border() }
+    let card = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(card_border), radius: 12.0, pad: ui.Insets.all(14.0), clip_children: true })
     v.col("connection", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-        let visual = s.visual()
         let tone = if s.is_probing() { t.muted_fg() } else {
             match visual {
                 .Transitioning => t.warning()
@@ -48,27 +49,11 @@ pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             }
         }
         let dot_c = if s.is_probing() { tone } else if visual == .Connected { t.success() } else { tone }
-        let accent_c = if visual == .Connected { t.success() } else if visual == .Broken { t.danger() } else if visual == .Transitioning { t.warning() } else { t.muted_fg().with_alpha(0.4) }
         v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            if visual == .Transitioning {
-                // Rust pulses the accent rule's alpha over 900 ms; the canvas breathe runs on
-                // display frames so the pulse stays smooth without a UI ticker.
-                v.canvas("accent", ui.Size { w: 3.0, h: 38.0 }, |mut c, _| {
-                    let st = ui.canvas.StrokeStyle {
-                        width: 3.0
-                        ink: accent_c
-                        caps: ui.CAP_ROUND
-                        drift: .Breathe { period_ns: 450_000_000u64, low: 0.62 }
-                    }
-                    c.line(ui.canvas.Pt.new(1.5, 1.5), ui.canvas.Pt.new(1.5, 36.5), st)
-                })
-            } else {
-                let accent = v.style(ui.Style { bg: .Some(accent_c), corners: .Capsule })
-                v.rect("accent", ui.Box { style: accent, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 38.0 } })
-            }
             // LEFT: state tile and identity.
             v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 12.0, align: .Center }) { mut v =>
-                let tile_bg = if visual == .Connected { t.success().with_alpha(0.12) } else if visual == .Broken { t.danger().with_alpha(0.12) } else if visual == .Transitioning { t.warning().with_alpha(0.12) } else { t.muted().with_alpha(0.6) }
+                let tile_alpha: f32 = if t.dark { 0.06 } else { 0.14 }
+                let tile_bg = if visual == .Connected { t.success().with_alpha(tile_alpha) } else if visual == .Broken { t.danger().with_alpha(tile_alpha) } else if visual == .Transitioning { t.warning().with_alpha(tile_alpha) } else { t.muted().with_alpha(if t.dark { 0.5 } else { 0.6 }) }
                 let tile = v.style(ui.Style { bg: .Some(tile_bg), radius: 8.0, color: .Some(tone) })
                 v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
                     let glyph = if visual == .Connected { IconName.CircleCheck } else if visual == .Broken { IconName.TriangleAlert } else if visual == .Transitioning { IconName.RotateCw } else { IconName.PowerOff }
@@ -110,7 +95,7 @@ pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                     icon_label_button(mut v, "view_logs", .ScrollText, "View logs", .Secondary, t, true, 32.0, 10.0, 0.0, .ViewLogs)
                 }
                 if s.running() {
-                    menu_icon_button_sized(mut v, "options", .Ellipsis, "Connection options", t, true, t.fg(), 32.0, .ConnectionOptions)
+                    menu_icon_button_sized(mut v, "options", .Ellipsis, "Connection options", t, !s.is_busy(), t.fg(), 32.0, .ConnectionOptions)
                 }
             }
         }
@@ -191,17 +176,19 @@ priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>
         .Some(selected) => "${g.tag} · $selected"
         .None => g.tag.clone()
     }
-    let fg = if s.running() { t.fg() } else { t.muted_fg() }
+    let enabled = s.running() && !s.is_busy()
+    let fg = if enabled { t.fg() } else { t.muted_fg() }
     let st = v.style(ui.Style {
         font: font(t, TEXT_XS, 1u8)
         bg: .Some(t.secondary())
-        hover_bg: .Some(t.secondary_hover())
-        pressed_bg: .Some(t.secondary_active())
+        hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
+        pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
         color: .Some(fg)
         border_w: 1.0
         border: .Some(t.border())
         radius: 6.0
         pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }
+        opacity: if enabled { 1.0 } else { 0.6 }
     })
     let tag = g.tag.clone()
     v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
@@ -213,8 +200,13 @@ priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>
             icon(mut v, "icon", .ChevronDown, 12.0, fg)
         }
     }
-    let open = tag
-    v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(Msg.OpenMenu { menu: Menu.Node { group: open.clone() }, anchor: MenuAnchor.from_rect(ev.rect) }))
+    if enabled {
+        let open = tag
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(Msg.OpenMenu { menu: Menu.Node { group: open.clone() }, anchor: MenuAnchor.from_rect(ev.rect) }))
+    } else {
+        let why = if s.running() { "Finish the current operation before switching nodes." } else { "Connect first to switch nodes." }
+        v.on_input_masked(ui.InputMask.of(.Down), |move _ev| ui.Reply.Send(Msg.Warn { origin: .Stage, message: why.clone() }))
+    }
 }
 
 priv fn urltest_group(t: Theme, g: Group, i: u64, mut v: ui.View<Msg>) {
@@ -245,7 +237,7 @@ priv fn empty_state(s: State, t: Theme, mut v: ui.View<Msg>) {
         bg: .Some(t.surface())
         border_w: 1.0
         border: .Some(t.border())
-        radius: 10.0
+        radius: 12.0
         pad: ui.Insets.all(32.0)
     })
     v.col("empty", ui.Box { style: card, w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
@@ -272,7 +264,7 @@ priv fn empty_state(s: State, t: Theme, mut v: ui.View<Msg>) {
 priv fn library(s: State, t: Theme, mut v: ui.View<Msg>) {
     v.col("library_wrap", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
         library_header(s, t, mut v)
-        let table = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 10.0, clip_children: true })
+        let table = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, clip_children: true })
         v.col("library", ui.Box { style: table, w: .Fill, h: .Fill }) { mut v =>
             table_header(t, mut v)
             let rows = s.visible_rows()
@@ -340,7 +332,7 @@ priv fn profile_row(s: State, t: Theme, r: ProfileRow, i: u64, mut v: ui.View<Ms
     let live = s.live_profile() is .Some(n) && n == r.name
     let selected = s.selected is .Some(n) && n == r.name
     let expanded = s.expanded is .Some(n) && n == r.name
-    let bg = if live { t.success().with_alpha(0.06) } else if selected { t.accent().with_alpha(0.55) } else { ui.Color.clear() }
+    let bg = if live { t.success().with_alpha(if t.dark { 0.025 } else { 0.08 }) } else if selected { t.accent() } else { ui.Color.clear() }
     let st = v.style(ui.Style { bg: .Some(bg) })
     v.col_ix(i, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
         let rowpad = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } })
