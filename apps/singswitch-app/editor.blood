@@ -43,14 +43,15 @@ priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
         return
     }
     let is_busy = s.is_busy()
+    let save_busy = is_busy || s.editor.checking
     let is_active = s.active_name() == .Some(profile_name.clone())
     let is_active_running = is_active && s.running()
     let dirty = editor_is_dirty(s)
     v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: EDITOR_GAP }) { mut v =>
-        if s.editor.external_change { disk_change_banner(t, mut v) }
+        if s.editor.external_change { disk_change_banner(t, !save_busy, mut v) }
         editor_toolbar(s, t, profile_name.clone(), mut v)
         if s.notice_for(.Editor) is .Some(n) { notice_strip(mut v, "editor_notice", n, t, .DismissNotice) }
-        validation_banner(s, t, profile_name.clone(), is_active, is_busy, mut v)
+        validation_banner(s, t, profile_name.clone(), is_active, save_busy, mut v)
         let guided_model: Option<singswitch.form.Model> = if s.editor.tab == .Guided {
             match editor_model(s) { .Ok(m) => .Some(m), .Err(_) => .None }
         } else { .None }
@@ -74,11 +75,11 @@ priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
             .Guided => match editor_model(s) { .Ok(m) => m.missing().is_empty(), .Err(_) => false }
             .Json => s.editor.syntax_error.is_none() && s.editor.missing.is_empty()
         }
-        save_bar(s, t, dirty, is_busy, is_active, is_active_running, can_activate, mut v)
+        save_bar(s, t, dirty, save_busy, is_active, is_active_running, can_activate, mut v)
     }
 }
 
-priv fn disk_change_banner(t: Theme, mut v: ui.View<Msg>) {
+priv fn disk_change_banner(t: Theme, enabled: bool, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
         bg: .Some(t.warning().with_alpha(if t.dark { 0.035 } else { 0.08 }))
         border_w: 1.0
@@ -94,7 +95,7 @@ priv fn disk_change_banner(t: Theme, mut v: ui.View<Msg>) {
             }
             label(mut v, "message", "Modified on disk outside SingSwitch.", t, TEXT_XS, 1u8, t.fg())
         }
-        button_sized(mut v, "reload_disk", "Reload", .Secondary, t, true, 20.0, .ReloadEditor)
+        button_sized(mut v, "reload_disk", "Reload", .Secondary, t, enabled, 20.0, .ReloadEditor)
     }
 }
 
@@ -288,7 +289,8 @@ priv fn guided_form(s: State, t: Theme, model: Option<singswitch.form.Model>, is
 priv fn latency_row(s: State, t: Theme, m: singswitch.form.Model, is_busy: bool, mut v: ui.View<Msg>) {
     let enabled = s.settings.latency_testing_enabled
     let testable = m.has_managed_outbound && !m.server.trim().is_empty() && !m.outbound_tag.trim().is_empty()
-    let can_test = enabled && testable && !is_busy
+    let measuring = s.editor.latency is .Measuring { revision } && revision == s.editor.revision
+    let can_test = enabled && testable && !is_busy && !measuring
     let (message, color, _busy) = editor_latency_readout(s, t, enabled)
     v.row("latency_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         icon_label_button(mut v, "test_latency", .Gauge, "Test latency", .Secondary, t, can_test, 20.0, 4.0, 0.0, .EditorTestLatency)
@@ -423,6 +425,7 @@ priv fn json_tokens(line: str) -> Vec<JsonToken> {
                 plain_start = i
             } else {
                 i += 1u64
+                while i < n && (line.byte(i) & 0xC0u8) == 0x80u8 { i += 1u64 }
             }
         }
     }
@@ -471,10 +474,10 @@ priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>
                 caret_ink: .Some(t.caret())
             })
             v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 21.0 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
-        }
-        v.on_key(.Enter, ui.Mods {}, .EditorNewline { index })
-        if text.is_empty() {
-            v.on_key(.Backspace, ui.Mods {}, .EditorMergeLine { index })
+            v.on_key(.Enter, ui.Mods {}, .EditorNewline { index })
+            if text.is_empty() {
+                v.on_key(.Backspace, ui.Mods {}, .EditorMergeLine { index })
+            }
         }
     }
 }

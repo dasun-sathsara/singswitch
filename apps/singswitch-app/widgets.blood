@@ -143,7 +143,7 @@ pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         opacity
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, min_w, gap, align: .Center, justify: .Center }) { mut v =>
-        if enabled { v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
+        if enabled { v.describe(0u8, text); v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
         let ist = v.style(ui.Style { color: .Some(fg) })
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
@@ -180,13 +180,13 @@ pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         opacity
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, min_w, gap, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
         let ist = v.style(ui.Style { color: .Some(fg) })
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
         let lst = v.style(ui.Style { font: font(t, size, weight), color: .Some(fg), text_trim: .Cap })
         v.text("label", text, lst)
-        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
     }
     if enabled {
         let item = menu.clone()
@@ -214,11 +214,11 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, na
     })
     let icon_side = icon_side_for(side)
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.describe(0u8, name) } else { v.describe(ui.DISABLED, name) }
         let ist = v.style(ui.Style { color: .Some(color) })
         v.row("glyph", ui.Box { style: ist, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, color)
         }
-        if enabled { v.describe(0u8, name) } else { v.describe(ui.DISABLED, name) }
     }
     if enabled { v.on_click(move msg) } else { let _ = move msg }
 }
@@ -235,11 +235,11 @@ pub fn menu_icon_button_sized(mut v: ui.View<Msg>, key: str, glyph: IconName, na
     })
     let icon_side = icon_side_for(side)
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.describe(0u8, name) } else { v.describe(ui.DISABLED, name) }
         let ist = v.style(ui.Style { color: .Some(color) })
         v.row("glyph", ui.Box { style: ist, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, color)
         }
-        if enabled { v.describe(0u8, name) } else { v.describe(ui.DISABLED, name) }
     }
     if enabled {
         let item = menu.clone()
@@ -477,7 +477,7 @@ pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, text: str, glyph: IconName,
         pad: ui.Insets.xy(10.0, 0.0)
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
-        if enabled { v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
+        if enabled { v.describe(0u8, text); v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
         if leading != 0u8 {
             if glyph != .None || checked {
                 let shown_icon = if glyph != .None { glyph } else { IconName.Check }
@@ -597,13 +597,13 @@ pub fn dropdown_button_sized(mut v: ui.View<Msg>, key: str, text: str, t: Theme,
         opacity: if enabled { 1.0 } else { 0.5 }
     })
     v.row(key, ui.Box { style: st, w: .Hug, min_w: min_w, h: .Fixed { pt: h }, gap, align: .Center, justify: .SpaceBetween }) { mut v =>
+        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
         let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.fg()), text_trim: .Cap })
         v.text("label", text, lst)
         let ist = v.style(ui.Style { color: .Some(caret_ink) })
         v.row("caret", ui.Box { style: ist, w: .Fixed { pt: caret_side }, h: .Fixed { pt: caret_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", .ChevronDown, caret_side, caret_ink)
         }
-        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
     }
     if enabled {
         let item = menu.clone()
