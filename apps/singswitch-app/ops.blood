@@ -161,6 +161,7 @@ pub fn op_args(op: Operation, settings: Settings) -> Vec<str> {
         .Pull { name, url } => ["pull", name.clone(), url.clone()]
         .Import { name, link } => ["import", name.clone(), link.clone()]
         .InstallUpdate { .. } => ["update", "apply"]
+        .RepairLogs => ["repair-logs"]
     }
 }
 
@@ -582,6 +583,11 @@ priv fn op_succeeded(mut s: State, op: Operation, origin: Origin, v: std.json.Va
             s.update.up_to_date = true
             refresh(mut s, false)
         }
+        .RepairLogs => {
+            clear_notice_for(mut s, .Logs)
+            // The fix is visible in the lines the reload brings back.
+            logs_start(mut s, LOG_TAIL_LINES, true)
+        }
     }
 }
 
@@ -760,6 +766,18 @@ priv fn on_logs_done(mut s: State, id: u64, stream: LogStream, move result: Resu
 }
 
 // ---- public IP --------------------------------------------------------------------------
+
+/// Re-runs activation for the live profile, or connects when nothing is live. This is the
+/// "Restart service" action: it re-validates and restarts through the guarded switch path.
+pub fn restart_service(mut s: State) {
+    let origin = s.origin_for_tab()
+    if s.live_profile() is .Some(name) {
+        let target = name.clone()
+        connect(mut s, target, origin)
+    } else {
+        toggle_service(mut s, origin)
+    }
+}
 
 pub fn refresh_ip(mut s: State, manual: bool) {
     if s.ip.loading { return }

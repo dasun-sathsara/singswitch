@@ -74,6 +74,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, tray_fd: i32) {
             }
             theme: if t.dark { .Dark } else { .Light }
         })
+        sh.on_change { info => .WindowChanged { width: info.w, height: info.h } }
         // Closing the window hides the app into the tray instead of quitting.
         sh.on_close(.WindowClosed)
     }
@@ -146,6 +147,10 @@ priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs 
     s.effects.retain { e => !(e is .SaveSettings) }
     if save || !s.effects.is_empty() {
         let error: Option<str> = try { save_settings(s.settings_path, s.settings)?; Option<str>.None } catch { x => .Some(error_text(x)) }
+        if error.is_none() {
+            s.saved_window_width = s.settings.window_width
+            s.saved_window_height = s.settings.window_height
+        }
         if error.is_some() { update(mut s, .SettingsSaved { error }) }
     }
     true

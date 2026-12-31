@@ -30,9 +30,32 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         dialog_overlay(s, t, mut v)
     }
-    v.key(.Escape, ui.Mods {}, .CloseDialog)
-    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    let dialog_open = match s.dialog {
+        .None => false
+        .Add | .ConfirmDelete { .. } => true
+    }
+    if !dialog_open {
+        v.key(.Escape, ui.Mods {}, .SelectTab { tab: .Connections })
+    }
+    v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .SelectTab { tab: .Connections })
+    v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .SelectTab { tab: .Editor })
+    v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .SelectTab { tab: .Logs })
+    v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods { cmd: true }, .SelectTab { tab: .Nodes })
+    v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
     v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .SelectTab { tab: .Settings })
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .RefreshIp)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .Refresh)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .OpenAdd { mode: .New })
+    v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods { cmd: true }, .OpenAdd { mode: .Url })
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .EditorSave { activate: false })
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true, shift: true }, .EditorSave { activate: true })
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }, .ToggleService)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    if s.selected is .Some(name) {
+        let target = name.clone()
+        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true }, .EditProfile { name: target.clone() })
+        v.key(.Backspace, ui.Mods { cmd: true }, .AskDelete { name: target })
+    }
 }
 
 pub fn Tab.title(t: Tab) -> str {
@@ -158,6 +181,7 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     if s.dialog is .None { return }
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.55 } else { 0.25 })) })
     v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseDialog)
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("backdrop", ui.Box { style: clear, w: .Fill, h: .Fill })
         v.on_click(.CloseDialog)

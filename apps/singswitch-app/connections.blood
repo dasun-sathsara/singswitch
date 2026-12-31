@@ -76,6 +76,9 @@ priv fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             }
         }
         facts(s, t, mut v)
+        if s.running() {
+            icon_button(mut v, "restart_service", "arrow.clockwise", "Restart service", t, !s.is_busy(), t.muted_fg(), .RestartService)
+        }
         connect_button(s, t, mut v)
     }
 }
@@ -298,6 +301,8 @@ priv fn details(s: State, t: Theme, r: ProfileRow, mut v: ui.View<Msg>) {
         }
         v.row("ops", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             if r.source_url.is_some() { button(mut v, "sync", "Sync from source", .Secondary, t, !s.is_busy(), .SyncOne { name: r.name.clone() }) }
+            let config_path = "${s.layout.profiles_dir}/${r.name}.json"
+            button(mut v, "copy_path", "Copy config path", .Ghost, t, true, .Copy { text: config_path })
             button(mut v, "delete", "Delete profile…", .Danger, t, !s.is_busy(), .AskDelete { name: r.name.clone() })
         }
     }

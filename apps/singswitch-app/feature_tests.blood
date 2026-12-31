@@ -260,3 +260,45 @@ test "selecting a node member asks the Clash API through the CLI" {
     // The live selected member is refreshed from groups.
     assert job_id(s, " groups") != 0u64
 }
+
+
+test "restart service reactivates the live profile through the guarded switch" {
+    let s = base()
+    update(mut s, .RestartService)
+    assert s.busy is .Working { op: .Connect { name: "home-vless" }, .. }
+    let id = job_id(s, " use home-vless --progress")
+    assert id != 0u64
+}
+
+
+test "window size changes are clamped and saved once on close" {
+    let s = base()
+    assert s.saved_window_width == s.settings.window_width
+    update(mut s, .WindowChanged { width: 1200.0, height: 800.0 })
+    assert s.settings.window_width == 1200.0 && s.settings.window_height == 800.0
+    assert s.effects.is_empty()
+    update(mut s, .WindowChanged { width: 100.0, height: 100.0 })
+    assert s.settings.window_width == MIN_WINDOW_WIDTH && s.settings.window_height == MIN_WINDOW_HEIGHT
+    update(mut s, .WindowClosed)
+    assert s.effects.find_index { e => e is .SaveSettings }.is_some()
+    assert s.saved_window_width == MIN_WINDOW_WIDTH && s.saved_window_height == MIN_WINDOW_HEIGHT
+    s.effects.clear()
+    update(mut s, .WindowClosed)
+    assert s.effects.is_empty()
+}
+
+
+test "a permission-denied log error offers and runs the repair job" {
+    let s = fixture_logs(false)
+    s.logs.service.clear()
+    s.logs.error = .Some("could not read the log at /var/log/sing-box/error.log: permission denied")
+    update(mut s, .RepairLogs)
+    assert s.busy is .Working { op: .RepairLogs, origin: .Logs, .. }
+    let id = job_id(s, "repair-logs")
+    assert id != 0u64
+    let req = for r in s.requests { if r.id == id { break r.clone() } } else { assert false; return }
+    assert std.text.join(req.args, " ") == "--json repair-logs"
+    deliver_job(mut s, id, r#"{"schema": 1, "repaired": true}"#)
+    assert !s.is_busy() && s.notice_for_tab(.Logs).is_none()
+    assert s.logs.job.is_some() && s.logs.reloading
+}

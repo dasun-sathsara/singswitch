@@ -87,7 +87,10 @@ pub enum Msg {
     // Public IP and clipboard.
     RefreshIp
     SetAutoRefreshIp { on: bool }
+    RestartService
+    RepairLogs
     Copy { text: str }
+    WindowChanged { width: f32, height: f32 }
 }
 
 /// The Runner callback shape; `Cmds` is unused because effects go through `State.effects`.
@@ -99,11 +102,12 @@ pub fn update(mut s: State, move msg: Msg) {
             s.window_open = false
             s.dialog = .None
             cancel_log_job(mut s)
+            persist_window_size(mut s)
             // With no tray there is nothing left to reopen the window from.
             if !s.has_tray { s.quit = true }
         }
         .OpenWindow => open_window(mut s)
-        .Quit => s.quit = true
+        .Quit => { persist_window_size(mut s); s.quit = true }
         .TrayWake | .PumpJobs => {}
         .Tick => tick(mut s)
         .Appearance { dark } => s.system_dark = dark
@@ -229,14 +233,34 @@ pub fn update(mut s: State, move msg: Msg) {
         .EditorRevert => editor_revert(mut s)
         .EditorValidate => editor_validate(mut s)
         .EditorSave { activate } => editor_save(mut s, activate)
-        .RefreshIp => refresh_ip(mut s, true)
+        .RefreshIp => { refresh(mut s, false); refresh_ip(mut s, true) }
+        .RestartService => restart_service(mut s)
+        .RepairLogs => if !s.is_busy() { let _ = begin(mut s, .RepairLogs, .Logs) }
         .SetAutoRefreshIp { on } => {
             s.settings.auto_refresh_ip = on
             s.effects.push(.SaveSettings)
             if on { refresh_ip(mut s, true) }
         }
         .Copy { text } => s.effects.push(.CopyText { text })
+        .WindowChanged { width, height } => {
+            let w = if width >= MIN_WINDOW_WIDTH { width } else { MIN_WINDOW_WIDTH }
+            let h = if height >= MIN_WINDOW_HEIGHT { height } else { MIN_WINDOW_HEIGHT }
+            if (w - s.settings.window_width).abs() >= 0.5 || (h - s.settings.window_height).abs() >= 0.5 {
+                s.settings.window_width = w
+                s.settings.window_height = h
+            }
+        }
     }
+}
+
+/// Writes the size to disk once, on close or quit, rather than on every AppKit resize step.
+priv fn persist_window_size(mut s: State) {
+    let moved = (s.settings.window_width - s.saved_window_width).abs() >= 0.5
+        || (s.settings.window_height - s.saved_window_height).abs() >= 0.5
+    if !moved { return }
+    s.saved_window_width = s.settings.window_width
+    s.saved_window_height = s.settings.window_height
+    s.effects.push(.SaveSettings)
 }
 
 priv fn open_window(mut s: State) {

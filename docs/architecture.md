@@ -62,7 +62,11 @@ The app's main thread runs `ui.app.Runner`, which pumps AppKit. It never blocks.
 
 The Editor has a guided form over `singswitch.form.Model` and a JSON tab; the Logs view follows the
 CLI's JSON Lines stream and keeps 5,000 records per stream; the Nodes view switches selector
-members over the Clash API; the Connections view shows the public egress IP.
+members over the Clash API; the Connections view shows the public egress IP and restarts the
+live profile; window size is saved on close. macOS shortcuts: Cmd-1..5 switch tabs, Cmd-N/I add
+profiles, Cmd-E edits, Cmd-Backspace deletes, Cmd-S/Cmd-Shift-S save, Cmd-R refreshes the IP,
+Cmd-Shift-K toggles the service, Cmd-, opens Settings, and Escape backs out of a dialog or
+returns to Connections.
 
 ## Core modules (`pkg/singswitch`)
 

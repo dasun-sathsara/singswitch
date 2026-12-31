@@ -135,3 +135,43 @@ test "card text follows the state" {
     assert card_detail(fixture_no_cli(false)) == "The service state is unknown"
     assert format_ms(182.4) == "182" && format_tenths(37.96) == "38.0"
 }
+
+
+test "keyboard shortcuts switch tabs, open the add dialog, and escape back" {
+    let s = fixture_connected(false)
+    let scene = render(s)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: '3' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Logs
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'n' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.dialog is .Add
+    let with_dialog = render(s)
+    with_dialog.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.dialog is .None && s.tab == .Logs
+    let after_dialog = render(s)
+    after_dialog.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Connections
+}
+
+
+test "logs show the repair button only for a permission error" {
+    let s = fixture_logs(false)
+    s.logs.service.clear()
+    s.logs.error = .Some("could not read the log at error.log: permission denied")
+    let scene = render(s)
+    assert shown(scene, content().child("logs").child("log_card").child("message").child("fix_perms"))
+    s.logs.error = .Some("could not read the log at error.log: is a directory")
+    let other = render(s)
+    assert !shown(other, content().child("logs").child("log_card").child("message").child("fix_perms"))
+}

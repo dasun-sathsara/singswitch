@@ -37,13 +37,14 @@ pub enum Operation {
     Pull { name: str, url: str }
     Import { name: str, link: str }
     InstallUpdate { version: str }
+    RepairLogs
 }
 
 /// The profile row an operation is about, so only that row's button shows progress.
 pub fn Operation.target(op: Operation) -> Option<str> {
     match op {
         .Connect { name } | .SyncOne { name } | .Delete { name } | .Create { name } | .Pull { name, .. } | .Import { name, .. } => .Some(name.clone())
-        .Disconnect | .SyncAll | .InstallUpdate { .. } => .None
+        .Disconnect | .SyncAll | .InstallUpdate { .. } | .RepairLogs => .None
     }
 }
 
@@ -59,6 +60,7 @@ pub fn Operation.label(op: Operation) -> str {
         .Pull { name, .. } => "Downloading $name..."
         .Import { name, .. } => "Importing $name..."
         .InstallUpdate { version } => "Updating sing-box to $version..."
+        .RepairLogs => "Authorizing log permissions..."
     }
 }
 
@@ -307,6 +309,9 @@ pub struct Env {
     pub layout: singswitch.Layout
     pub settings_path: str
     pub settings: Settings
+    /// Window size last written to disk, so a close only saves when the size moved.
+    pub saved_window_width: f32 = 0.0
+    pub saved_window_height: f32 = 0.0
     pub system_dark: bool = false
     pub faces: Faces = Faces {}
     pub has_tray: bool = true
@@ -319,6 +324,9 @@ pub struct State {
     pub layout: singswitch.Layout
     pub settings_path: str
     pub settings: Settings
+    /// Window size last written to disk, so a close only saves when the size moved.
+    pub saved_window_width: f32 = 0.0
+    pub saved_window_height: f32 = 0.0
     pub system_dark: bool = false
     pub faces: Faces = Faces {}
     pub has_tray: bool = true
@@ -379,6 +387,8 @@ pub struct State {
 pub fn State.new(move env: Env) -> State {
     let latency = env.settings.latency_probe_url.clone()
     let speed = env.settings.speed_test_url.clone()
+    let window_width = env.settings.window_width
+    let window_height = env.settings.window_height
     State {
         cli: env.cli
         layout: env.layout
@@ -391,6 +401,8 @@ pub fn State.new(move env: Env) -> State {
         window_open: env.window_open
         latency_url_draft: latency
         speed_url_draft: speed
+        saved_window_width: window_width
+        saved_window_height: window_height
     }
 }
 

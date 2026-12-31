@@ -35,7 +35,7 @@ pub struct Settings {
     pub theme: ThemePref = .Light
     pub palette: Palette = .Aster
     pub launch_at_login: bool = false
-    /// Kept for the Rust app that shares this file; this app has no public-IP lookup yet.
+    /// Look up the public egress IP after connecting and when the window opens.
     pub auto_refresh_ip: bool = true
     pub latency_testing_enabled: bool = true
     pub latency_probe_url: str = singswitch.check.DEFAULT_LATENCY_PROBE_URL

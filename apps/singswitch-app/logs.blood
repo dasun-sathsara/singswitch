@@ -89,6 +89,9 @@ priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
         let dst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
         v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 460.0 }, .Hug, dst)
         if total > 0u64 && !s.logs.reloading { button(mut v, "reset", "Reset filters", .Secondary, t, true, .ResetLogFilters) }
+        if s.logs.error is .Some(err) && singswitch.logs.contains_ignore_ascii_case(err, "permission denied") {
+            button(mut v, "fix_perms", "Fix permissions…", .Secondary, t, !s.is_busy(), .RepairLogs)
+        }
     }
 }
 
