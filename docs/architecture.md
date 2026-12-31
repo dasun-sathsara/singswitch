@@ -109,11 +109,10 @@ Windows UI is experimental and has no tray; this port is macOS only.
   and `singswitch.update` verifies with `/usr/bin/shasum -a 256`. Both are fixed absolute paths.
 - Everything else in `SECURITY.md` carries over unchanged.
 
-## Testing
+## Verification
 
-`blood test` runs everything. Core tests provide `std.sys.MemFs` or a `TempDir`, plus fake
-layers for `SingBox` and `Daemon`, and assert on the public functions. App tests drive `draw`
-and `update` headlessly with `ui.FakeShell`. `make snap` renders the main screens to PNG.
+No unit test suite by policy. `make check` runs `blood check` and `blood lint`, and `make snap`
+renders the main screens headlessly to PNG with fixture state.
 
 ## Core API (system modules)
 

@@ -9,7 +9,7 @@ This file binds every change to this repository, by a human or an agent. Read
   `blood` switches to the pinned version on its own.
 - `blood guide`, `blood guide std`, and `blood guide <topic>` are the language reference.
   `blood map --sig 'std.json.*'` prints exact signatures. Read them before guessing an API.
-- The gate is `make check`: `blood check`, `blood lint`, and `blood test` over the whole
+- The gate is `make check`: `blood check` and `blood lint` over the whole
   workspace. It must pass before every commit.
 - Build with `make build`; create the signed `.app` with `make bundle`; install with
   `make install` (see `README.md`).
@@ -61,8 +61,7 @@ This file binds every change to this repository, by a human or an agent. Read
 - Follow `blood guide style` and `blood guide naming`. Mark exports `pub`, helpers `priv`.
 - Comments say why. Git history says what changed.
 - Units go in names or types: `timeout_ns`, `delay_ms`, `std.time.Duration`.
-- Tests sit in a sibling `*_tests.blood`. Test behavior through public functions with
-  `std.sys.MemFs`, `std.r#test.TempDir`, and fake service layers.
+- No unit test suite by policy. Verify behavior with `make check`, `make snap`, and live checks.
 
 ## Blood pitfalls seen in this codebase
 

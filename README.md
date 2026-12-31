@@ -21,7 +21,7 @@ Windows support is out of scope; see `docs/architecture.md`.
 ## Build and run
 
 ```sh
-make check          # blood check + lint + test over the workspace
+make check          # blood check + lint over the workspace
 make build          # target/singswitch and target/singswitch-app (release)
 make snap           # render the main views to target/snaps/*.png
 make bundle         # dist/SingSwitch.app (binaries, Studio Feixen/Geist fonts, pinned sing-box, ad-hoc signed)

@@ -315,8 +315,7 @@ priv fn escape(s: str, q: str) -> str {
 }
 
 /// The canonical new-profile template, `assets/skeleton.json` verbatim. Blood 0.0.28 has no
-/// compile-time file include, so it is inlined here and `profile_tests.blood` fails if the two
-/// drift apart.
+/// compile-time file include, so it is inlined here to match `assets/skeleton.json`.
 pub const SKELETON_JSON: str = r#"{
   "log": {
     "level": "info",

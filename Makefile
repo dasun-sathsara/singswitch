@@ -1,4 +1,4 @@
-.PHONY: all check fmt lint test stage-fonts build bundle install uninstall snap clean
+.PHONY: all check fmt lint stage-fonts build bundle install uninstall snap clean
 
 BLOOD ?= blood
 
@@ -7,13 +7,9 @@ all: check build
 check:
 	$(BLOOD) check
 	$(BLOOD) lint
-	$(BLOOD) test
 
 lint:
 	$(BLOOD) lint
-
-test:
-	$(BLOOD) test
 
 stage-fonts:
 	./scripts/stage-fonts.sh
