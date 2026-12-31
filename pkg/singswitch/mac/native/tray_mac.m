@@ -677,6 +677,10 @@ static bool reduce_motion_now(void) {
 - (void)uninstall {
     if (self.menuOpen) [self.menu cancelTrackingWithoutAnimation];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    self.pendingMenu = nil;
+    self.pendingShape = nil;
+    self.applyScheduled = false;
+    self.menuOpen = false;
     [self stopSpin];
     NSStatusBarButton *button = self.item.button;
     if (self.observingKVO) {

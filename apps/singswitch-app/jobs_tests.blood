@@ -110,3 +110,70 @@ test "cancel_jobs kills the named child and keeps the others" {
         assert events.is_empty()
     }
 }
+
+test "a Progress job that exits nonzero after only a progress line fails" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(9u64, "echo '{\"phase\": \"validating\"}'; exit 7", .Progress))
+        assert ev.len() == 1u64
+        let .End { end, .. } = ev[0u64] else { assert false; return }
+        let .Failed { error } = end else { assert false; return }
+        assert error.message.contains("exited with status 7")
+    }
+}
+
+test "a Progress job keeps its nonzero error document" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(10u64, "echo '{\"phase\": \"validating\"}'; echo '{\"schema\": 1, \"code\": 3, \"error\": \"sing-box died\"}'; exit 3", .Progress))
+        assert ev.len() == 2u64
+        let .End { end, .. } = ev[1u64] else { assert false; return }
+        let .Doc { exit_code, .. } = end else { assert false; return }
+        assert exit_code == 3
+        let r = try read_end(end)
+        let .Err(e) = r else { assert false; return }
+        assert e.code == .Service && e.message == "sing-box died"
+    }
+}
+
+test "a Lines job reports the CLI error document when it fails" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(11u64, "echo '{\"schema\": 1, \"code\": 1, \"error\": \"log missing\"}'; exit 1", .Lines))
+        assert ev.len() == 2u64
+        let .End { end, .. } = ev[1u64] else { assert false; return }
+        let r = try read_end(end)
+        let .Err(e) = r else { assert false; return }
+        assert e.message == "log missing"
+    }
+}
+
+test "a nonzero exit after an ordinary line fails instead of looking successful" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(12u64, "echo '{\"line\": \"a\"}'; exit 1", .Lines))
+        assert ev.len() == 2u64
+        let .End { end, .. } = ev[1u64] else { assert false; return }
+        assert end is .Failed { .. }
+    }
+}
+
+test "an exited child's remaining output still obeys the document cap" {
+    provide { std.sys.Host } {
+        let big = std.text.repeat("a", MAX_DOC_BYTES + 1u64)
+        let req = JobRequest { id: 13u64, program: "/bin/cat", args: [], stdin: .Some(big), stream: .Final }
+        let ev = run_to_end(move req)
+        assert ev.len() == 1u64
+        let .End { end, .. } = ev[0u64] else { assert false; return }
+        let .Failed { error } = end else { assert false; return }
+        assert error.kind is .TooLarge { .. }
+    }
+}
+
+test "a nonzero edit verdict with valid false is still the job's document" {
+    provide { std.sys.Host } {
+        let ev = run_to_end(sh(14u64, "echo '{\"schema\": 1, \"profile\": \"home\", \"valid\": false, \"error\": \"bad outbound\", \"code\": 2}'; exit 2", .Final))
+        assert ev.len() == 1u64
+        let .End { end, .. } = ev[0u64] else { assert false; return }
+        let .Doc { text, exit_code } = end else { assert false; return }
+        assert exit_code == 2
+        let r = try read_doc(text)
+        assert r is .Ok(_)
+    }
+}

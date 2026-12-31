@@ -132,3 +132,19 @@ test "memory tray delivers events in order and drops the oldest when full" {
         assert Tray.next_event() == .None
     }
 }
+
+test "memory tray reopen starts from a fresh status item" {
+    provide { Tray.Memory } {
+        let _ = Tray.open()?
+        Tray.set_visual(.Connected, false)?
+        Tray.set_tooltip("ready")?
+        Tray.set_menu([MenuItem.Action { title: "Quit", tag: 1u32 }])?
+        MemoryTrayControl.push_event(.Clicked { tag: 1u32 })
+        Tray.close()
+        let _ = Tray.open()?
+        assert MemoryTrayControl.open_count() == 2u64
+        assert MemoryTrayControl.visual() == .Disconnected && !MemoryTrayControl.spinning()
+        assert MemoryTrayControl.tooltip() == "" && MemoryTrayControl.menu().is_empty() && MemoryTrayControl.menu_model() == ""
+        assert Tray.next_event() == .None
+    }
+}

@@ -151,7 +151,7 @@ priv fn read_available(mut c: std.sys.IoChild, mut m: ChildMeta) -> Option<sings
             }
         }
         if m.buf.len() > MAX_DOC_BYTES {
-            return .Some(singswitch.Error.general("the SingSwitch command-line tool wrote more than ${MAX_DOC_BYTES} bytes").with_kind(.TooLarge { limit: MAX_DOC_BYTES }))
+            return .Some(too_large())
         }
     }
     .None
@@ -168,7 +168,10 @@ priv fn split_ready(mut m: ChildMeta, mut events: Vec<JobEvent>) {
     for o in move objects {
         match m.stream {
             .Final => m.last = .Some(o)
-            .Lines => events.push(.Line { id: m.id, text: o })
+            .Lines => {
+                m.last = .Some(o.clone())
+                events.push(.Line { id: m.id, text: o })
+            }
             .Progress => {
                 if std.mem.replace(mut m.held, .Some(o)) is .Some(prev) { events.push(.Line { id: m.id, text: prev }) }
             }
@@ -190,21 +193,51 @@ priv fn finish(move c: std.sys.IoChild, move m: ChildMeta, mut events: Vec<JobEv
             return
         }
     }
+    if meta.buf.len() > MAX_DOC_BYTES {
+        events.push(.End { id: meta.id, end: .Failed { error: too_large() } })
+        return
+    }
     let mode = meta.stream
     if mode is .Lines {
         split_ready(mut meta, mut events)
-        events.push(.End { id: meta.id, end: no_document(meta.program, code, stderr) })
+        let last = std.mem.take(mut meta.last)
+        let end: JobEnd = if code == 0 {
+            no_document(meta.program, code, stderr)
+        } else {
+            match move last {
+                .Some(text) => if is_result_doc(text) { .Doc { text, exit_code: code } } else { no_document(meta.program, code, stderr) },
+                .None => no_document(meta.program, code, stderr),
+            }
+        }
+        events.push(.End { id: meta.id, end })
         return
     }
     // Everything still buffered is complete now, so the newest object is the result.
     meta.stream = .Final
     if std.mem.take(mut meta.held) is .Some(h) { meta.last = .Some(h) }
     split_ready(mut meta, mut events)
-    if std.mem.take(mut meta.last) is .Some(text) {
-        events.push(.End { id: meta.id, end: .Doc { text, exit_code: code } })
-    } else {
-        events.push(.End { id: meta.id, end: no_document(meta.program, code, stderr) })
+    let last = std.mem.take(mut meta.last)
+    let end: JobEnd = match move last {
+        .Some(text) => if code == 0 || is_result_doc(text) { .Doc { text, exit_code: code } } else { no_document(meta.program, code, stderr) },
+        .None => no_document(meta.program, code, stderr),
     }
+    events.push(.End { id: meta.id, end })
+}
+
+priv fn too_large() -> singswitch.Error {
+    singswitch.Error.general("the SingSwitch command-line tool wrote more than ${MAX_DOC_BYTES} bytes").with_kind(.TooLarge { limit: MAX_DOC_BYTES })
+}
+
+/// A nonzero exit still carries a usable result when the child wrote a CLI error document
+/// (a string `error` and numeric `code`) or an edit/check verdict with a boolean `valid`.
+/// A progress phase (`{"phase": ...}`) is not a result and must not mask a failed exit.
+priv fn is_result_doc(text: str) -> bool {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    if !v.is_object() { return false }
+    if singswitch.json.str_field(v, "error").is_some() && singswitch.json.u64_field(v, "code").is_some() {
+        return true
+    }
+    singswitch.json.bool_field(v, "valid").is_some()
 }
 
 priv fn exit_code_of(e: std.sys.Exit) -> i64 {

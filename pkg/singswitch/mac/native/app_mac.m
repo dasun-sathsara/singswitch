@@ -181,31 +181,51 @@ int32_t ssw_app_menu_install(void) {
  * runloop; pkg/ui's event pump drains it without a second thread. */
 static FSEventStreamRef g_watch_stream = NULL;
 static NSString *g_watch_profiles = nil;
+static NSString *g_watch_profiles_raw = nil;
 static NSString *g_watch_active = nil;
+static NSString *g_watch_active_raw = nil;
 static NSString *g_watch_err = nil;
+static NSString *g_watch_err_raw = nil;
 static NSString *g_watch_acc = nil;
+static NSString *g_watch_acc_raw = nil;
 
 static NSString *watch_norm(NSString *path) {
+    return path.stringByStandardizingPath.stringByResolvingSymlinksInPath;
+}
+
+/* An event path can arrive either as the watched spelling (e.g. /var/log/...) or resolved
+ * (/private/var/log/...). Keep both spellings for each target, and compare a symlink path like
+ * active config.json by its own name so replacing the symlink is an event on the config. */
+static bool watch_path_is(NSString *path, NSString *raw_target, NSString *resolved_target) {
+    if (!path) return false;
     NSString *std = path.stringByStandardizingPath;
-    return std.stringByResolvingSymlinksInPath;
+    if (raw_target && [std isEqualToString:raw_target]) return true;
+    return resolved_target && [std.stringByResolvingSymlinksInPath isEqualToString:resolved_target];
+}
+
+static bool watch_in_dir(NSString *path, NSString *raw_dir, NSString *resolved_dir) {
+    if (!path) return false;
+    return watch_path_is(path.stringByDeletingLastPathComponent, raw_dir, resolved_dir);
 }
 
 static void watch_callback(ConstFSEventStreamRef stream, void *info, size_t count,
                            void *paths, const FSEventStreamEventFlags flags[],
                            const FSEventStreamEventId ids[]) {
     (void)stream; (void)info; (void)flags; (void)ids;
-    if (!g_watch_profiles) return;
+    if (!g_watch_profiles_raw) return;
     char **items = (char **)paths;
     bool cfg = false;
     bool logs = false;
     for (size_t i = 0; i < count; i++) {
         if (!items[i]) continue;
-        NSString *p = watch_norm([NSString stringWithUTF8String:items[i]]);
+        NSString *p = [NSString stringWithUTF8String:items[i]];
         if (!p) continue;
-        if ([p isEqualToString:g_watch_err] || [p isEqualToString:g_watch_acc]) {
+        if (watch_path_is(p, g_watch_err_raw, g_watch_err) ||
+            watch_path_is(p, g_watch_acc_raw, g_watch_acc)) {
             logs = true;
-        } else if ([p isEqualToString:g_watch_active] || [p isEqualToString:g_watch_profiles] ||
-                   [[p stringByDeletingLastPathComponent] isEqualToString:g_watch_profiles]) {
+        } else if (watch_path_is(p, g_watch_active_raw, g_watch_active) ||
+                   watch_path_is(p, g_watch_profiles_raw, g_watch_profiles) ||
+                   watch_in_dir(p, g_watch_profiles_raw, g_watch_profiles)) {
             cfg = true;
         }
     }
@@ -224,9 +244,13 @@ void ssw_watch_stop(void) {
         g_watch_stream = NULL;
     }
     g_watch_profiles = nil;
+    g_watch_profiles_raw = nil;
     g_watch_active = nil;
+    g_watch_active_raw = nil;
     g_watch_err = nil;
+    g_watch_err_raw = nil;
     g_watch_acc = nil;
+    g_watch_acc_raw = nil;
 }
 
 static NSString *watch_str(const uint8_t *bytes, size_t len) {
@@ -241,23 +265,33 @@ int32_t ssw_watch_start(const uint8_t *profiles, size_t profiles_len,
     if (![NSThread isMainThread]) return SSW_ERR_NOT_MAIN;
     @autoreleasepool {
         ssw_watch_stop();
-        g_watch_profiles = watch_norm(watch_str(profiles, profiles_len));
-        g_watch_active = watch_norm(watch_str(active, active_len));
-        g_watch_err = watch_norm(watch_str(err, err_len));
-        g_watch_acc = watch_norm(watch_str(acc, acc_len));
+        g_watch_profiles_raw = watch_str(profiles, profiles_len).stringByStandardizingPath;
+        g_watch_active_raw = watch_str(active, active_len).stringByStandardizingPath;
+        g_watch_err_raw = watch_str(err, err_len).stringByStandardizingPath;
+        g_watch_acc_raw = watch_str(acc, acc_len).stringByStandardizingPath;
+        g_watch_profiles = watch_norm(g_watch_profiles_raw);
+        g_watch_active = watch_norm(g_watch_active_raw);
+        g_watch_err = watch_norm(g_watch_err_raw);
+        g_watch_acc = watch_norm(g_watch_acc_raw);
         NSFileManager *fm = [NSFileManager defaultManager];
         NSMutableArray *roots = [NSMutableArray array];
-        for (NSString *candidate in @[g_watch_profiles,
-                                      g_watch_active.stringByDeletingLastPathComponent,
-                                      g_watch_err.stringByDeletingLastPathComponent,
-                                      g_watch_acc.stringByDeletingLastPathComponent]) {
+        /* Derive parents before resolving symlinks: active config.json is itself a symlink into
+         * the profiles directory, so resolving it first would watch profiles twice and miss the
+         * parent directory where the symlink is replaced. */
+        for (NSString *candidate in @[g_watch_profiles_raw,
+                                      g_watch_active_raw.stringByDeletingLastPathComponent,
+                                      g_watch_err_raw.stringByDeletingLastPathComponent,
+                                      g_watch_acc_raw.stringByDeletingLastPathComponent]) {
             if (candidate.length == 0u) continue;
             NSString *dir = watch_norm(candidate);
             BOOL isDir = NO;
             if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
             if (![roots containsObject:dir]) [roots addObject:dir];
         }
-        if (roots.count == 0u) return SSW_ERR_FAILED;
+        if (roots.count == 0u) {
+            ssw_watch_stop();
+            return SSW_ERR_FAILED;
+        }
         FSEventStreamContext ctx = {0, NULL, NULL, NULL, NULL};
         FSEventStreamCreateFlags flags = kFSEventStreamCreateFlagFileEvents |
                                          kFSEventStreamCreateFlagNoDefer |

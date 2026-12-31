@@ -62,6 +62,12 @@ pub layer Tray.Memory: Tray, MemoryTrayControl {
             if !st.open {
                 st.open = true
                 st.opens += 1u64
+                st.visual = .Disconnected
+                st.spinning = false
+                st.tooltip = ""
+                st.menu.clear()
+                st.model = ""
+                st.events.clear()
                 st.dropped = 0u64
             }
         }
