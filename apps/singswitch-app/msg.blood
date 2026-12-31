@@ -215,7 +215,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Refresh => { refresh(mut s, true); refresh_ip(mut s, true) }
         .OpenAdd { mode } => {
             if s.is_busy() { return }
-            s.tab = .Profiles
+            select_tab(mut s, .Profiles)
             s.add = AddForm { mode }
             s.dialog = .Add { mode }
             s.effects.push(.Activate)
@@ -324,12 +324,11 @@ pub fn update(mut s: State, move msg: Msg) {
 }
 
 /// Writes the size to disk once, on close or quit, rather than on every AppKit resize step.
+/// `saved_window_*` updates only after the host confirms the save succeeded.
 priv fn persist_window_size(mut s: State) {
     let moved = (s.settings.window_width - s.saved_window_width).abs() >= WINDOW_SIZE_EPSILON
         || (s.settings.window_height - s.saved_window_height).abs() >= WINDOW_SIZE_EPSILON
     if !moved { return }
-    s.saved_window_width = s.settings.window_width
-    s.saved_window_height = s.settings.window_height
     s.effects.push(.SaveSettings)
 }
 

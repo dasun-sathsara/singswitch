@@ -536,6 +536,26 @@ test "node selector opens its anchored member menu and picking a member closes i
     assert s.menu == .None
 }
 
+test "OpenAdd from Logs cancels the live log follow job" {
+    let s = fixture_logs(false)
+    update(mut s, .SelectTab { tab: .Logs })
+    let .Some(job) = s.logs.job else { assert false; return }
+    update(mut s, .OpenAdd { mode: .New })
+    assert s.tab == .Profiles
+    assert s.logs.job == .None
+    assert s.cancel.contains(job)
+}
+
+test "persist_window_size leaves saved dimensions until host confirms save" {
+    let s = fixture_connected(false)
+    update(mut s, .WindowChanged { width: 1120.0, height: 740.0 })
+    let orig_w = s.saved_window_width
+    let orig_h = s.saved_window_height
+    update(mut s, .WindowClosed)
+    assert s.saved_window_width == orig_w && s.saved_window_height == orig_h
+    assert s.effects.len() > 0u64
+}
+
 test "editing cancels a pending editor latency and allows retesting" {
     let s = fixture_editor(false)
     update(mut s, .EditorTestLatency)
