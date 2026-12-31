@@ -95,11 +95,16 @@ int32_t ssw_app_menu_install(void) {
         NSMenu *old = NSApp.mainMenu;
         if (!old) return SSW_ERR_FAILED;
         if (g_installed_menu_bar == old) return SSW_OK;
+        NSMenuItem *editTop = nil;
         NSMenu *edit = nil;
         for (NSMenuItem *top in old.itemArray) {
-            if ([top.submenu.title isEqualToString:@"Edit"]) { edit = top.submenu; break; }
+            if ([top.submenu.title isEqualToString:@"Edit"]) {
+                editTop = top;
+                edit = top.submenu;
+                break;
+            }
         }
-        if (!edit) return SSW_ERR_FAILED;
+        if (!edit || !editTop) return SSW_ERR_FAILED;
         /* The stock menu lacks the separator before Select All that gpui-kit's Edit menu has. */
         for (NSInteger i = 1; i < (NSInteger)edit.numberOfItems; i++) {
             NSMenuItem *cur = [edit itemAtIndex:i];
@@ -111,7 +116,11 @@ int32_t ssw_app_menu_install(void) {
         }
         if (!g_menu_target) g_menu_target = [[SswAppMenuTarget alloc] init];
 
-        NSMenu *bar = [[NSMenu alloc] init];
+        /* Mutate the existing bar in place and keep its Edit item: moving an NSMenu that is
+         * already a submenu to a new NSMenuItem makes AppKit raise "already in a menu". */
+        for (NSInteger i = (NSInteger)old.numberOfItems - 1; i >= 0; i--) {
+            if ([old itemAtIndex:i] != editTop) [old removeItemAtIndex:i];
+        }
         NSEventModifierFlags cmd = NSEventModifierFlagCommand;
 
         NSMenuItem *appTop = [[NSMenuItem alloc] init];
@@ -121,7 +130,6 @@ int32_t ssw_app_menu_install(void) {
         [appMenu addItem:[NSMenuItem separatorItem]];
         [appMenu addItem:menu_row(@"Quit SingSwitch", 2u, @"q", cmd)];
         appTop.submenu = appMenu;
-        [bar addItem:appTop];
 
         NSMenuItem *fileTop = [[NSMenuItem alloc] init];
         NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
@@ -137,7 +145,6 @@ int32_t ssw_app_menu_install(void) {
         [fileMenu addItem:[NSMenuItem separatorItem]];
         [fileMenu addItem:menu_row(@"Close Window", 9u, @"w", cmd)];
         fileTop.submenu = fileMenu;
-        [bar addItem:fileTop];
 
         NSMenuItem *connTop = [[NSMenuItem alloc] init];
         NSMenu *connMenu = [[NSMenu alloc] initWithTitle:@"Connection"];
@@ -148,11 +155,10 @@ int32_t ssw_app_menu_install(void) {
         [connMenu addItem:menu_row(@"Sync Remote Profiles", 13u, nil, 0)];
         [connMenu addItem:menu_row(@"Refresh Public IP", 14u, @"r", cmd)];
         connTop.submenu = connMenu;
-        [bar addItem:connTop];
 
-        NSMenuItem *editTop = [[NSMenuItem alloc] init];
-        editTop.submenu = edit;
-        [bar addItem:editTop];
+        [old insertItem:appTop atIndex:0];
+        [old insertItem:fileTop atIndex:1];
+        [old insertItem:connTop atIndex:2];
 
         NSMenuItem *winTop = [[NSMenuItem alloc] init];
         NSMenu *winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
@@ -160,11 +166,11 @@ int32_t ssw_app_menu_install(void) {
         [winMenu addItem:menu_row(@"Logs", 16u, @"2", cmd)];
         [winMenu addItem:menu_row(@"Settings", 17u, @"3", cmd)];
         winTop.submenu = winMenu;
-        [bar addItem:winTop];
+        [old addItem:winTop];
 
-        [NSApp setMainMenu:bar];
+        [NSApp setMainMenu:old];
         [NSApp setWindowsMenu:nil];
-        g_installed_menu_bar = bar;
+        g_installed_menu_bar = old;
         return SSW_OK;
     }
 }
