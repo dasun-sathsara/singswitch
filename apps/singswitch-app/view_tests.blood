@@ -45,6 +45,7 @@ test "connections, empty, loading, and error states each draw their own body" {
     assert shown(ls, content().child("connections").child("library").child("message"))
     let broken = render(fixture_no_cli(false))
     assert shown(broken, content().child("notice"))
+    assert shown(broken, content().child("connections").child("card").child("view_logs"))
     assert shown(broken, content().child("connections").child("library").child("message").child("retry"))
 }
 

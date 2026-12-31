@@ -79,6 +79,9 @@ priv fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
         if s.running() {
             icon_button(mut v, "restart_service", "arrow.clockwise", "Restart service", t, !s.is_busy(), t.muted_fg(), .RestartService)
         }
+        if visual == .Broken {
+            button(mut v, "view_logs", "View logs", .Secondary, t, true, .SelectTab { tab: .Logs })
+        }
         connect_button(s, t, mut v)
     }
 }
