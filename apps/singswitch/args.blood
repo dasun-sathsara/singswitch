@@ -135,6 +135,9 @@ pub enum Command {
         @cli.Command(positional: true, value_name: "SHELL", help: "Target shell")
         shell: ShellName,
     },
+    /// App repair action: give the user access to the log directory.
+    @cli.Command(hidden: true, help: "Repair the log directory permissions (asks for administrator approval)")
+    RepairLogs,
     /// Installer plumbing: the scoped sudoers rules.
     @cli.Command(hidden: true, help: "Print the scoped macOS sudoers rules singswitch requires")
     PrintSudoers {

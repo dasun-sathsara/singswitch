@@ -163,6 +163,7 @@ pub fn dispatch(ctx: Context, cmd: Command) needs { singswitch.SingBox, singswit
         .Ip => cmd_ip(ctx)?
         .Version => cmd_version(ctx)?
         .Completion { shell } => out(completion_script(shell))?
+        .RepairLogs => cmd_repair_logs(ctx)?
         .PrintSudoers { user } => cmd_print_sudoers(user)?
     }
 }

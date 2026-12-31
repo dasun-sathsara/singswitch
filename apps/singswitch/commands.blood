@@ -498,6 +498,22 @@ pub fn cmd_version(ctx: Context) needs { singswitch.SingBox, std.sys.Stdio } fai
     out(ctx.theme.kv_block([("singswitch", VERSION.clone()), ("sing-box", shown), ("platform", PLATFORM.clone())]))?
 }
 
+/// Repairs the log directory and both log files with one administrator prompt. Only the
+/// `chmod` script built by `singswitch.doctor` runs as root.
+pub fn cmd_repair_logs(ctx: Context) needs { std.sys.Process, std.sys.Stdio } fails { singswitch.Error } {
+    let .Some(script) = singswitch.doctor.macos_logs_root_script(ctx.ctrl.layout) else {
+        fail singswitch.Error.general("the error and access logs live in different directories; repair their permissions by hand")
+    }
+    let o = singswitch.elevation.run_admin(script, singswitch.elevation.ADMIN_PROMPT_TIMEOUT_NS)?
+    if o.timed_out { fail singswitch.Error.service("macOS authorization for the log permission repair timed out") }
+    if singswitch.elevation.is_cancelled(o) { fail singswitch.Error.permission("the log permission repair was not authorized") }
+    if !o.ok {
+        fail singswitch.Error.permission("macOS did not repair the log permissions: ${singswitch.first_line(o.combined().trim())}")
+    }
+    if ctx.json { emit(ctx, repair_logs_doc())? }
+    else if !ctx.quiet { say(ctx.theme.ok("repaired log permissions"))? }
+}
+
 /// Installer plumbing: the rules for the installed layout, whatever `SINGSWITCH_ROOT` says.
 pub fn cmd_print_sudoers(user: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { singswitch.Error } {
     let target = if user is .Some(u) { u.clone() } else {

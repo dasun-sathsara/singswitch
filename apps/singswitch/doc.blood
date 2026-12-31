@@ -179,6 +179,12 @@ pub fn rm_doc(name: str, was_active: bool) -> std.json.Value {
     d
 }
 
+pub fn repair_logs_doc() -> std.json.Value {
+    let d = doc()
+    put(mut d, "repaired", jbool(true))
+    d
+}
+
 pub fn check_ok_doc(name: str) -> std.json.Value {
     let d = doc()
     put(mut d, "profile", jstr(name))

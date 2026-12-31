@@ -127,6 +127,12 @@ stdin. With `--json` it prints the same `check` document as the saved-profile fo
 Reads the service error log, or the access log with `--access`. Without `--follow` the document
 is `{"schema": 1, "lines": [...]}`; with `--follow` the output is the JSON Lines stream above.
 
+### `repair-logs`
+
+Hidden app command: repairs the log directory and both log files through one administrator
+prompt and reports `{"schema": 1, "repaired": true}`. It fails with exit 4 when the prompt is
+declined and is offered by the Logs view only when the log error mentions permission denied.
+
 ### `groups`
 
 Selector and URL-test groups of the active profile, merged with the live Clash API state when
