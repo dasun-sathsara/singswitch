@@ -1,9 +1,8 @@
 /// The store lock: one exclusive advisory lock that serialises switches, deletes, and updates.
 ///
 /// It keeps a tray click, a CLI command, and a GUI action from racing on the active-config
-/// symlink. The lock is `flock` on `Layout.lock_path()` itself, the same file and the same
-/// lock the Rust SingSwitch takes, so the two can share one machine. (`std.sys.Fs.lock_path`
-/// would lock a sibling sentinel instead, which the Rust build would not see.)
+/// symlink. The lock is `flock` on `Layout.lock_path()` itself. (`std.sys.Fs.lock_path` would
+/// lock a sibling sentinel instead.)
 ///
 /// ```blood
 /// let lock = singswitch.lock.acquire(layout, singswitch.lock.DEFAULT_TIMEOUT_NS)?
@@ -55,7 +54,7 @@ pub fn acquire_path(path: str, timeout_ns: u64) -> StoreLock needs { std.sys.Fs,
             }
         }
     }
-    // Best effort, as in the Rust build: the pid is a debugging aid, not part of the lock.
+    // Best effort: the pid is a debugging aid, not part of the lock.
     let note = try {
         std.sys.Fs.truncate(fd, 0u64)?
         let _ = std.sys.Fs.write_at(fd, 0u64, std.bytes.of_str("${std.sys.Process.pid()}\n"))?

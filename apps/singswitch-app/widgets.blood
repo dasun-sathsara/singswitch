@@ -7,9 +7,9 @@ pub enum ButtonKind { Primary, Secondary, Ghost, Danger, Outline }
 
 pub const CONTROL_H: f32 = 32.0
 
-/// Body text at +1 pt above the Rust `text_sm` baseline for legibility.
+/// Body text size (`13.5 pt` for crisp legibility).
 pub const TEXT_SM: f32 = 13.5
-/// Caption and metadata text at +1 pt above the Rust `text_xs` baseline for legibility.
+/// Caption and metadata text size (`12.0 pt`).
 pub const TEXT_XS: f32 = 12.0
 
 pub fn font(t: Theme, size: f32, weight: u8) -> ui.Font {
@@ -293,7 +293,7 @@ pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme,
     v.on_click(row_msg)
 }
 
-/// The compact 28x16 switch gpui-component uses for `.small()`.
+/// Compact 28x16 switch.
 pub fn toggle_small<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, on_toggle: |bool| -> Msg) {
     let track = v.style(ui.Style {
         corners: .Capsule
@@ -374,7 +374,7 @@ pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: 
     text_input_with(mut v, key, name, value, w, mono, CONTROL_H, t, t.surface(), send)
 }
 
-/// A single-line form field on a card: the Rust Input default background.
+/// A single-line form field on a card.
 pub fn text_input_h<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: ui.Sizing, mono: bool, h: f32, t: Theme, send: |move str| -> Msg) {
     text_input_with(mut v, key, name, value, w, mono, h, t, t.input_bg(), send)
 }
@@ -420,7 +420,7 @@ pub fn hairline_alpha<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, alpha: f32) 
     v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
 }
 
-/// Uppercase section caption, matching the Rust `text_xs` EMPHASIS eyebrow.
+/// Uppercase section caption.
 pub fn caption<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
     label(mut v, key, text, t, TEXT_XS, 1u8, t.muted_fg())
 }
@@ -546,7 +546,7 @@ pub fn text_link<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme, enable
     }
 }
 
-/// The search field with a leading Lucide magnifier, as the Rust inputs draw a prefix.
+/// A search field with a leading Lucide magnifier.
 pub fn search_input<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, value: str, w: f32, h: f32, t: Theme, send: |move str| -> Msg) {
     let box_st = v.style(ui.Style {
         bg: .Some(t.surface())

@@ -55,7 +55,7 @@ pub fn path_for(profiles_dir: str, name: str) -> str { std.path.join(profiles_di
 /// The profile name for a config path: its file name without the last extension.
 pub fn name_for(path: str) -> str {
     let file = std.path.file_name(path) catch { std.NotFound { .. } => return "" }
-    // A leading dot is part of the stem (`.json` has no extension), as with Rust's file_stem.
+    // A leading dot is part of the stem (`.json` has no extension).
     let at = std.text.rfind(file, ".") catch { std.NotFound { .. } => return file }
     if at == 0 { return file }
     file[0..at].clone()
@@ -235,7 +235,7 @@ pub fn create(profiles_dir: str, name: str, bytes: [u8]) -> str needs { std.sys.
     path
 }
 
-/// Creates the profile `name` from the canonical skeleton (`create_from_skeleton` in Rust).
+/// Creates the profile `name` from the canonical skeleton.
 pub fn create_from_skeleton(profiles_dir: str, name: str) -> str needs { std.sys.Fs } fails { singswitch.Error } {
     create(profiles_dir, name, std.bytes.of_str(skeleton()))?
 }
@@ -271,7 +271,7 @@ pub fn is_profile_path(profiles_dir: str, path: str) -> bool {
     is_valid_name(file[0..file.len() - EXTENSION.len()])
 }
 
-/// Rust `{:?}` quoting for messages: wraps `s` in double quotes and escapes quotes, backslashes
+/// Debug quoting for messages: wraps `s` in double quotes and escapes quotes, backslashes
 /// and control characters, so a hostile name cannot forge extra lines in a banner.
 pub fn quote(s: str) -> str {
     let out = "\""

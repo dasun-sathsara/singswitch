@@ -8,9 +8,8 @@
 /// diagnostics, and `std.sys.Clock` paces the health window (tests provide `Clock.Test`, whose
 /// sleep only advances a counter).
 ///
-/// The Rust controller also routed privileged work to a Windows named-pipe agent, a UAC
-/// fallback, and a copy-based activator. None of that is ported: this build is macOS only, where
-/// activation is an unprivileged symlink swap and service control goes through scoped sudo.
+/// This build targets macOS only: activation is an unprivileged atomic symlink swap and service
+/// control goes through launchd with scoped sudoers rules.
 namespace singswitch.controller
 
 /// Wait after the first healthy sample before sampling again, long enough to catch a KeepAlive

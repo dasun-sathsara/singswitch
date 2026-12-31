@@ -3,8 +3,7 @@
 /// One source of truth: the last `status` and `list` documents from the CLI, the selector
 /// groups, and the operations in flight. Everything a surface shows (card, rows, tray, tooltip)
 /// is derived from those here, so the window and the tray cannot disagree. Busy and probing are
-/// explicit enums, not flags: the Rust app's `busy_phase`, `busy_target`, `stop_requested`,
-/// `was_running_expected`, and `*_in_flight` sets are `Busy`, `Watch`, and `Reading` below.
+/// explicit enums, not loose flags: `Busy`, `Watch`, and `Reading` below.
 namespace singswitch_app
 
 @derive(Copy, Eq, Show)
@@ -25,7 +24,7 @@ pub struct Notice {
     pub message: str
 }
 
-/// A user operation. One runs at a time; the Rust app refused a second one the same way.
+/// A user operation. One runs at a time.
 @derive(Eq, Show)
 pub enum Operation {
     Connect { name: str }

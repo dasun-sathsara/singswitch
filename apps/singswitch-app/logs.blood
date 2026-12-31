@@ -1,5 +1,5 @@
 /// The Logs view: service/access streams, severity and text filters, follow, copy, and the
-/// selected-line detail pane. Matching the Rust `LogsView` layout and controls.
+/// selected-line detail pane.
 namespace singswitch_app
 
 pub fn logs_view(s: State, t: Theme, mut v: ui.View<Msg>) {
@@ -200,7 +200,7 @@ priv fn selected_line(text: str, t: Theme, mut v: ui.View<Msg>) {
             icon_button_sized(mut v, "close_detail", .Close, "Dismiss detail", t, true, t.muted_fg(), 20.0, .SelectLogLine { id: 0u64 })
         }
         let body_pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 10.0 } })
-        // Hug short lines like the Rust pane; long ones scroll once they hit the 168 pt cap.
+        // Hug short lines; long ones scroll once they hit the 168 pt cap.
         let shown_len = std.num.min(text.len(), 16_384u64)
         let wraps = if shown_len == 0u64 { 1u64 } else { (shown_len + 109u64) / 110u64 }
         let body_h: f32 = std.num.min(130.0, 18.0 + wraps.to_f32() * 17.0)

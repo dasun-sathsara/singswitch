@@ -1,22 +1,42 @@
-# SingSwitch (Blood)
+# SingSwitch
 
 A guarded sing-box profile switcher for macOS, written in
-[Blood](https://github.com/blood-lang/blood) 0.0.28. It ports the Rust SingSwitch app: a
-menu-bar app and window (Connections, Editor, Logs, Nodes, Settings), plus the `singswitch` CLI
-that the app drives as its worker.
+[Blood](https://github.com/blood-lang/blood) 0.0.28. It ships a native menu-bar tray app and
+desktop window (Connections, Editor, Logs, Nodes, Settings), plus the `singswitch` CLI that the
+app drives as its worker.
 
-The Rust original is `../singswitch`. Both install the same system layout
-(`/usr/local/etc/sing-box`, `/var/log/sing-box`, `/usr/local/libexec/singswitch/sing-box`,
-`app.lexiflix.singswitch-daemon`; see `docs/architecture.md`), so one can replace the other on
-a machine without rewriting profiles.
+## Highlights
+
+- **Small, lean footprint:** `12` lockfile dependencies, `~1.6 MB` CLI binary, `~2.6 MB` GUI
+  binary, `86 MB` signed `.app` bundle (of which `80 MB` is the bundled `sing-box` binary).
+- **Native macOS tray & chrome:** `NSStatusItem` + `NSMenu` with a Core Animation keyframe
+  spinner behind a tiny C ABI (`singswitch.mac`), Dock visibility toggling, login item support,
+  unified toolbar with centered traffic lights, and FSEvents watching with 150 ms debounce.
+- **Hardened privilege & network boundaries:** scoped sudoers rules for launchd control, atomic
+  symlink swap with automatic rollback, `/usr/bin/curl` (system trust store) for HTTP/TLS,
+  `/usr/bin/shasum -a 256` for update verification, and safe quoting across `osascript` admin
+  prompts.
+- **Clean typography & themes:** Studio Feixen Standard (when locally staged) or bundled Geist
+  with Geist Mono, Lucide vector icons, and Aster / Slate / Ember palettes in light and dark
+  modes.
+
+## System layout
+
+SingSwitch manages:
+
+- Profiles: `/usr/local/etc/sing-box/profiles`
+- Active config symlink: `/usr/local/etc/sing-box/config.json`
+- Logs: `/var/log/sing-box` (`error.log`, `access.log`)
+- Managed binary: `/usr/local/libexec/singswitch/sing-box`
+- LaunchDaemon: `app.lexiflix.singswitch-daemon`
 
 ## Requirements
 
-- macOS 13 or later (Apple silicon for the bundled sing-box release).
+- macOS 13 or later (Apple silicon for the bundled `sing-box` release).
 - Blood 0.0.28 on `PATH` (pinned in `workspace.blood`).
 - `curl`, `shasum`, `codesign` from macOS; `make` and bash for the build scripts.
 
-Windows support is out of scope; see `docs/architecture.md`.
+Windows support is out of scope; this app targets macOS only.
 
 ## Build and run
 
@@ -24,7 +44,7 @@ Windows support is out of scope; see `docs/architecture.md`.
 make check          # blood check + lint over the workspace
 make build          # target/singswitch and target/singswitch-app (release)
 make snap           # render the main views to target/snaps/*.png
-make bundle         # dist/SingSwitch.app (binaries, Studio Feixen/Geist fonts, pinned sing-box, ad-hoc signed)
+make bundle         # dist/SingSwitch.app (binaries, fonts, pinned sing-box, ad-hoc signed)
 make install        # copy the bundle to /Applications and install the daemon/sudoers rules (asks for sudo)
 make uninstall      # remove the app, CLI, daemon, and sudoers file
 ```
@@ -47,13 +67,13 @@ licensed Studio Feixen Standard cut from `~/Home/config/personal/custom-fonts` w
 | Path | Package | Role |
 | --- | --- | --- |
 | `pkg/singswitch` | `singswitch` | Headless core: profiles, JSON-preserving edits, validation, activation, launchd, logs, Clash API, updates, doctor |
-| `pkg/singswitch/mac` | `singswitch.mac` | Native AppKit glue behind a C ABI: `NSStatusItem` tray, Dock policy, login item |
+| `pkg/singswitch/mac` | `singswitch.mac` | Native AppKit glue behind a C ABI: `NSStatusItem` tray, Dock policy, login item, FSEvents watcher |
 | `apps/singswitch` | `singswitch-cli` | `singswitch` CLI and JSON worker |
 | `apps/singswitch-app` | `singswitch-app` | `ui.app.Runner` GUI and tray |
 
 ## Docs
 
-- `docs/architecture.md` — process model, core API, security choices, the macOS-native tray.
+- `docs/architecture.md` — process model, core API, security boundaries, and the macOS-native tray.
 - `docs/cli-json.md` — the public `--json` contract and app-driven commands.
 - `AGENTS.md` — engineering rules and Blood pitfalls for this repository.
 

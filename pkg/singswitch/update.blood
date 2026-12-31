@@ -17,8 +17,7 @@ pub const UPDATE_TIMEOUT_S: u64 = 30u64
 pub const SHASUM_BIN: str = "/usr/bin/shasum"
 pub const TAR_BIN: str = "/usr/bin/tar"
 
-/// The release asset this build installs. The Rust build shipped Apple silicon only; an Intel
-/// Mac would need `darwin-amd64` here.
+/// The release asset this build installs (Apple silicon; an Intel Mac would need `darwin-amd64`).
 pub const TARGET_PLATFORM: str = "darwin-arm64"
 pub const TARGET_EXTENSION: str = "tar.gz"
 
@@ -243,7 +242,7 @@ pub fn extract_archive(archive: str, staging: str) -> str needs { std.sys.Proces
     let verbose = tar(["-tvzf", archive.clone()])?
     let entries = parse_listing(names, verbose)?
     check_entries(entries.view_of())?
-    // The last regular file named `sing-box` wins, as in the Rust build.
+    // The last regular file named `sing-box` wins.
     let member: Option<str> = .None
     for e in entries {
         if e.kind == '-' && leaf(e.path) == "sing-box" { member = .Some(e.path.clone()) }

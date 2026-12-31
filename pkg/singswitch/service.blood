@@ -3,7 +3,7 @@
 /// Code that restarts, stops, or probes the daemon asks `needs { Daemon }`. `main` provides
 /// `Daemon.Launchd(layout)`, which drives the system LaunchDaemon through the scoped sudo rules
 /// in `sudoers.blood`; tests provide `Daemon.Memory` and script it through
-/// `Daemon.MemoryControl`. Windows service control (`winsw`, the RPC agent) is not ported.
+/// `Daemon.MemoryControl`. Targets macOS launchd only.
 namespace singswitch.service
 
 /// Coarse operational state of the daemon.

@@ -144,7 +144,7 @@ priv fn push_groups(mut m: TrayMenu, mut items: Vec<singswitch.mac.MenuItem>, s:
 }
 
 /// What was last pushed to the tray, so unchanged values are not sent again. Resending the
-/// visual restarted the spin animation, which is part of why the Rust tray jittered.
+/// visual would restart the Core Animation spin track and cause stutter.
 @derive(Eq, Show)
 pub struct TrayShown {
     pub visual: Option<singswitch.mac.Visual> = .None

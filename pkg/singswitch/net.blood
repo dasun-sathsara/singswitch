@@ -1,8 +1,8 @@
 /// HTTP through `/usr/bin/curl`.
 ///
 /// Blood's TLS is pre-alpha and unaudited, so every request goes through the system curl: the
-/// system trust store (which also honours corporate CAs, as the Rust build's platform verifier
-/// did) and a TLS stack that gets security updates with the OS.
+/// system trust store (which also honours corporate CAs) and a TLS stack that gets security
+/// updates with the OS.
 ///
 /// The URL, headers, and body travel to curl as a config on stdin (`curl -K -`), never in argv,
 /// so a Clash bearer token or a private profile URL cannot be read from `ps`. `-q` comes first so
@@ -13,7 +13,7 @@ namespace singswitch.net
 /// curl, named by absolute path so `PATH` cannot choose it.
 pub const CURL_BIN: str = "/usr/bin/curl"
 
-/// Redirects followed, matching the Rust client's default.
+/// Redirects followed by default.
 pub const MAX_REDIRECTS: u64 = 10
 
 /// One request header.

@@ -108,7 +108,7 @@ pub struct DoctorReport {
 @derive(Copy, Eq, Show)
 pub enum Phase { Validating, UpdatingConfig, RestartingService, VerifyingHealth, RollingBack }
 
-/// The same wording the Rust app showed while a switch ran.
+/// Phase labels shown while a profile switch runs.
 pub fn Phase.label(p: Phase) -> str {
     match p {
         .Validating => "Validating..."

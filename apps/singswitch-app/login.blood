@@ -1,5 +1,4 @@
-/// Launch at login through a per-user LaunchAgent, matching the Rust app's plist location,
-/// contents, and error messages.
+/// Launch at login through a per-user LaunchAgent plist.
 namespace singswitch_app
 
 pub const LAUNCH_AGENT_LABEL: str = "app.lexiflix.singswitch"

@@ -300,7 +300,7 @@ pub fn doctor_doc(r: singswitch.doctor.Report) -> std.json.Value {
     d
 }
 
-/// ipinfo's own field names (`loc`, `org`), as the Rust CLI serialised them.
+/// ipinfo's own field names (`loc`, `org`).
 pub fn ip_doc(i: singswitch.ip.Info) -> std.json.Value {
     let d = doc()
     put(mut d, "ip", jstr(i.ip))

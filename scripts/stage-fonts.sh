@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stages the locally licensed Studio Feixen Standard cut into assets/fonts when it is
 # available. The files are proprietary and stay untracked; builds without them fall back to
-# the bundled Geist faces, as the Rust original does.
+# the bundled Geist faces when unavailable.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

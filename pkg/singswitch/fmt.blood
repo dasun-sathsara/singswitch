@@ -1,9 +1,9 @@
 /// Text formatting shared by messages that quote untrusted input.
 namespace singswitch.fmt
 
-/// `s` in double quotes with quotes, backslashes, and control characters escaped, the way Rust's
-/// `{:?}` writes a string. Messages quote names and URLs this way so a stray newline or quote in
-/// untrusted input stays visible instead of reshaping the message.
+/// `s` in double quotes with quotes, backslashes, and control characters escaped. Messages quote
+/// names and URLs this way so a stray newline or quote in untrusted input stays visible instead
+/// of reshaping the message.
 pub fn debug_str(s: str) -> str {
     let out = "\""
     for c in s.chars() { push_escaped(mut out, c, '"') }

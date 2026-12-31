@@ -5,8 +5,7 @@ active config atomically, restarts the launchd daemon through four scoped sudo r
 back to the previous profile if the daemon dies inside the health window. Everything else
 (editor, logs, probes, remote profiles, updates, tray) is built around that switch.
 
-The system layout is the one the Rust SingSwitch installs, so the two are interchangeable on one
-machine: daemon label `app.lexiflix.singswitch-daemon`, profiles in
+System layout: daemon label `app.lexiflix.singswitch-daemon`, profiles in
 `/usr/local/etc/sing-box/profiles`, active config symlink `/usr/local/etc/sing-box/config.json`,
 logs in `/var/log/sing-box`, managed binary `/usr/local/libexec/singswitch/sing-box`.
 
@@ -57,7 +56,7 @@ The app's main thread runs `ui.app.Runner`, which pumps AppKit. It never blocks.
 | `view.blood`, `connections.blood`, `editor.blood`, `logs.blood`, `nodes.blood`, `settings_view.blood` | Views |
 | `widgets.blood`, `theme.blood` | Aster/Slate/Ember themes, Geist faces, shared controls |
 | `tray.blood` | Tray menu/tooltip model pushed to `singswitch.mac` |
-| `settings.blood` | Reads and writes the Rust app's `ui-settings.json` schema |
+| `settings.blood` | Reads and writes `ui-settings.json` |
 | `snap.blood`, `fixtures.blood` | Headless PNG snapshots and test fixtures |
 
 The Editor has a guided form over `singswitch.form.Model` and a JSON tab; the Logs view follows the
@@ -70,39 +69,38 @@ returns to Connections.
 
 ## Core modules (`pkg/singswitch`)
 
-| File | Namespace | Port of | Contents |
-| --- | --- | --- | --- |
-| `error.blood` | `singswitch` | `error.rs` | `Error`, `ExitCode`, `Kind`, text helpers |
-| `layout.blood` | `singswitch` | `layout.rs` | `Layout`, binary resolution |
-| `json.blood` | `singswitch.json` | (serde_json use) | order-preserving `Value` edits |
-| `fmt.blood` | `singswitch.fmt` | (Rust `{:?}`) | debug quoting for messages |
-| `singbox.blood` | `singswitch` | `checker.rs` (trait) | `SingBox` service, `TempFile`, `check_temp_bytes` |
-| `check.blood` | `singswitch.check` | `checker.rs` | `SingBox.Exec`, latency and speed probes |
-| `exec.blood` | `singswitch.exec` | `runner.rs` | bounded process runs, sudo wrapper |
-| `service.blood` | `singswitch.service` | `service/*.rs` | `RunState`, `Health`, `Daemon` service, launchd layer |
-| `sudoers.blood` | `singswitch.sudoers` | `sudoers.rs` | the four rules, one table |
-| `lock.blood` | `singswitch.lock` | `lock.rs` | store lock |
-| `logs.blood` | `singswitch.logs` | `logs.rs` | classify, tail, follow with rotation detection |
-| `net.blood` | `singswitch.net` | `net.rs` + `ureq` | HTTP through `/usr/bin/curl` |
-| `ip.blood` | `singswitch.ip` | `ip.rs` | public IP lookup |
-| `update.blood` | `singswitch.update` | `updater.rs` | release lookup, SHA-256 verify, extract, install |
-| `elevation.blood` | `singswitch.elevation` | `elevation.rs` | administrator prompt via `osascript` |
-| `notify.blood` | `singswitch.notify` | `notify.rs` | CLI-side notifications |
-| `remote.blood` | `singswitch.remote` | `remote.rs` | remote profile fetch and validate |
-| `clash.blood` | `singswitch.clash` | `clash_groups.rs` | selector groups over the Clash API |
-| `readiness.blood` | `singswitch.readiness` | `readiness.rs` | which required fields are empty |
-| `form.blood` | `singswitch.form` | `form_model.rs` | guided-editor model over the JSON |
-| `profile.blood` | `singswitch.profile` | `profile.rs` | names, store listing, active profile |
-| `source.blood` | `singswitch.source` | `source.rs` | remote-source sidecars |
-| `activate.blood` | `singswitch.activate` | `activator.rs` | atomic symlink swap and rollback |
-| `link.blood` | `singswitch.link` | `profile_link.rs` | share-link import |
-| `doctor.blood` | `singswitch.doctor` | `doctor.rs` | installation diagnostics |
-| `controller.blood` | `singswitch.controller` | `controller.rs` | the operations the CLI exposes |
+| File | Namespace | Contents |
+| --- | --- | --- |
+| `error.blood` | `singswitch` | `Error`, `ExitCode`, `Kind`, text helpers |
+| `layout.blood` | `singswitch` | `Layout`, binary resolution |
+| `json.blood` | `singswitch.json` | order-preserving `Value` edits |
+| `fmt.blood` | `singswitch.fmt` | debug quoting for messages |
+| `singbox.blood` | `singswitch` | `SingBox` service, `TempFile`, `check_temp_bytes` |
+| `check.blood` | `singswitch.check` | `SingBox.Exec`, latency and speed probes |
+| `exec.blood` | `singswitch.exec` | bounded process runs, sudo wrapper |
+| `service.blood` | `singswitch.service` | `RunState`, `Health`, `Daemon` service, launchd layer |
+| `sudoers.blood` | `singswitch.sudoers` | the four rules, one table |
+| `lock.blood` | `singswitch.lock` | store lock |
+| `logs.blood` | `singswitch.logs` | classify, tail, follow with rotation detection |
+| `net.blood` | `singswitch.net` | HTTP through `/usr/bin/curl` |
+| `ip.blood` | `singswitch.ip` | public IP lookup |
+| `update.blood` | `singswitch.update` | release lookup, SHA-256 verify, extract, install |
+| `elevation.blood` | `singswitch.elevation` | administrator prompt via `osascript` |
+| `notify.blood` | `singswitch.notify` | CLI-side notifications |
+| `remote.blood` | `singswitch.remote` | remote profile fetch and validate |
+| `clash.blood` | `singswitch.clash` | selector groups over the Clash API |
+| `readiness.blood` | `singswitch.readiness` | which required fields are empty |
+| `form.blood` | `singswitch.form` | guided-editor model over the JSON |
+| `profile.blood` | `singswitch.profile` | names, store listing, active profile |
+| `source.blood` | `singswitch.source` | remote-source sidecars |
+| `activate.blood` | `singswitch.activate` | atomic symlink swap and rollback |
+| `link.blood` | `singswitch.link` | share-link import |
+| `doctor.blood` | `singswitch.doctor` | installation diagnostics |
+| `controller.blood` | `singswitch.controller` | the operations the CLI exposes |
 
-Windows support (`winsw.rs`, `win_rpc.rs`, the named-pipe agent) is not ported. Blood's
-Windows UI is experimental and has no tray; this port is macOS only.
+This app targets macOS only.
 
-## Security choices that differ from the Rust app
+## Security choices
 
 - **TLS and hashing use the OS.** Blood's TLS and crypto are pre-alpha and unaudited, so
   `singswitch.net` runs `/usr/bin/curl` (system trust store, which also honours corporate CAs)
@@ -160,7 +158,7 @@ Entry points the CLI and the controller call. Every one fails `singswitch.Error`
 - **`singswitch.clash`**: `Endpoint.from_config`, `find_groups`, `read_config`,
   `active_groups_from_disk`, `fetch_groups(controller, secret)`, `merge_live`,
   `select_group_member(controller, secret, group, member)`, `api_url`.
-- **`singswitch.fmt`**: `debug_str`, `debug_char` (Rust `{:?}` quoting for messages).
+- **`singswitch.fmt`**: `debug_str`, `debug_char` (debug quoting for messages).
 
 ## Core API (profile modules)
 

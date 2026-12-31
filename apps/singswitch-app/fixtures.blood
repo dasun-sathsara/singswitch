@@ -158,8 +158,7 @@ pub fn fixture_logs(dark: bool) -> State {
         s.requests.retain { r => r.id != id }
         job_done(mut s, id, .Doc { text: FIXTURE_LOGS.clone(), exit_code: 0 })
     }
-    // The preview lines carry no level word; give them the levels the Rust
-    // preview assigns directly so every tag is exercised.
+    // The fixture lines carry no level word; assign representative severities so every tag renders.
     for i in 0u64..s.logs.service.len() {
         s.logs.service[i].level = if i == 6u64 { .Warn } else if i == 8u64 { .Error } else { .Info }
     }

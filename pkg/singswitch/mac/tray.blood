@@ -1,8 +1,7 @@
 /// The menu-bar tray: one native status item with a native menu.
 ///
 /// The app pushes a `Visual` and a menu model; the shim owns drawing and animation. The spin is
-/// a Core Animation keyframe track the render server steps, so a busy main thread cannot stutter
-/// it (the Rust app swapped 42 images from an async task every 52 ms, and that jittered).
+/// a Core Animation keyframe track the render server steps, so a busy main thread cannot stutter it.
 /// Clicks and system changes land in a native FIFO plus a self-pipe: register the fd from
 /// `Tray.open` with `ui.app.Shell.fd` and drain `Tray.next_event` when it fires.
 namespace singswitch.mac

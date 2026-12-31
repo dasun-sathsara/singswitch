@@ -225,7 +225,7 @@ priv fn sync_tray(s: State, mut shown: TrayShown) needs { singswitch.mac.Tray, s
 }
 
 /// Applies one native app-menu command (`ssw_app_menu_install` tag values). Commands that
-/// target a window surface open and focus the window first, matching the Rust app's menus.
+/// target a window surface open and focus the window first.
 pub fn apply_app_menu(mut s: State, action: u32) {
     if action == 0u32 { update(mut s, .OpenWindow) }
     else if action == 1u32 {
@@ -331,7 +331,7 @@ priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     loop {
         if !watching {
             // The directories may not exist yet on a fresh install; retry until a profile or log
-            // directory appears, as the Rust app does after profile creation/import.
+            // directory appears after profile creation or import.
             watching = singswitch.mac.App.watch_paths(s.layout.profiles_dir, s.layout.active_config_path, s.layout.error_log_path, s.layout.access_log_path)
             if watching && s.notice is .Some(n) && n.message == "Live profile updates are unavailable; changes appear on the next refresh." {
                 s.notice = .None

@@ -1,5 +1,5 @@
 /// The Settings view: Appearance, Behavior and network tests, sing-box updates, and system
-/// paths, in the Rust settings card grammar.
+/// paths, organized into cards.
 namespace singswitch_app
 
 /// Automatic sync choices, in minutes (`0` is off).

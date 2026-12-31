@@ -64,7 +64,7 @@ priv fn watch_event(mut s: State, config: bool, logs: bool) {
 }
 
 /// The debounce elapsed: refresh status/list and bump the disk revision so the editor picks
-/// up external edits, matching Rust's watcher-driven `refresh_snapshot(true)`.
+/// up external edits from the FSEvents watcher.
 pub fn watch_flush(mut s: State) {
     if !s.watch_pending { return }
     s.watch_pending = false
@@ -491,7 +491,7 @@ priv fn on_groups(mut s: State, move result: Result<std.json.Value, singswitch.E
     match move result {
         .Ok(v) => {
             let parsed = parse_groups(v)
-            // Expected reasons live state is absent are not errors in the Rust app:
+            // Expected reasons live state is absent are not treated as errors:
             // stopped groups, configs without the Clash API, and no active profile all
             // draw silently; only a failed fetch while running says why.
             if parsed.error is .Some(reason) {
@@ -1860,7 +1860,7 @@ pub fn editor_merge_line(mut s: State, index: u64) {
     editor_touched(mut s)
 }
 
-/// Format a latency reading the way the Rust editor does: whole milliseconds under a second,
+/// Format a latency reading: whole milliseconds under a second,
 /// seconds with one decimal above. `ms` is the probe's `latency_ms` value.
 pub fn format_latency_ms(ms: f64) -> str {
     if ms >= 1000.0 {

@@ -264,7 +264,7 @@ static void art_free(SswArt *art) {
 }
 
 /* Rim and latitudes shared by Transitioning, Broken, and every spin frame
- * (`globe_svg` in the Rust app; the <circle r=9> is written as two arcs). */
+ * (the <circle r=9> is written as two arcs). */
 static void art_globe(SswArt *art) {
     art_add(art, "M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", 1.0);
     art_add(art, "M3.6 9h16.8m-16.8 6h16.8", 1.0);
@@ -299,7 +299,7 @@ static void art_for_visual(uint32_t visual, SswArt *art) {
 
 /* `spin_svg(phase)`: four meridians as half-ellipses, drawn only on the near side (cos > 0),
  * with the one nearest the rim blended in by smoothstep(min(cos / 0.35, 1)). Uses f32 math and
- * 3-decimal text like the Rust original so the frames match it. */
+ * Formatted as 3-decimal text for stable cached frame geometry. */
 static void art_for_spin(float phase, SswArt *art) {
     art->count = 0;
     art_globe(art);

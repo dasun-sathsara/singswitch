@@ -1,5 +1,4 @@
-/// Window preferences, stored where the Rust app kept them so the two read one file:
-/// `~/Library/Application Support/singswitch/ui-settings.json`, same keys and value shapes.
+/// Window preferences stored at `~/Library/Application Support/singswitch/ui-settings.json`.
 namespace singswitch_app
 
 @derive(Copy, Eq, Show)
@@ -18,7 +17,7 @@ pub fn Palette.label(p: Palette) -> str {
     }
 }
 
-/// Matches the Rust app's window geometry.
+/// Default window geometry and bounds.
 pub const DEFAULT_WINDOW_WIDTH: f32 = 960.0
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 620.0
 pub const MIN_WINDOW_WIDTH: f32 = 940.0
@@ -130,7 +129,7 @@ priv fn palette_text(p: Palette) -> str {
     }
 }
 
-/// Pretty JSON in the Rust app's key order.
+/// Pretty JSON in canonical key order.
 pub fn encode_settings(s: Settings) -> str {
     let v = singswitch.json.empty_object()
     let _ = singswitch.json.set(mut v, "theme", singswitch.json.str_value(theme_text(s.theme)))

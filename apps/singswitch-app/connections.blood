@@ -1,5 +1,5 @@
 /// The Connections stage: the state card with its inline node groups, the profile library,
-/// and the empty state. Matches the Rust `ProfilesView` layout column for column.
+/// and the empty state.
 namespace singswitch_app
 
 priv const COL_SERVER: f32 = 172.0

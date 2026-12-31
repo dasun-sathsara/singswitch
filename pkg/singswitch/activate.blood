@@ -5,7 +5,7 @@
 /// rule accepted `../` traversal; now no root is involved and the target is checked here.
 /// Restarting the daemon and judging its health is the controller's job.
 ///
-/// The Rust app also had a copy-based activator for Windows; it is not ported.
+/// Swaps the active config symlink atomically and rolls back on failure.
 namespace singswitch.activate
 
 /// What `activate` replaced, so a failed switch can put it back.

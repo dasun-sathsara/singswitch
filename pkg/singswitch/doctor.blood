@@ -1,10 +1,9 @@
 /// Installation diagnostics, and the one predicate the snapshot needs.
 ///
-/// The Rust app once had a full Doctor screen with fix actions; what survived there is
-/// `diagnose_active` (a broken active link becomes a sentence in the snapshot instead of a
-/// silent failure to connect) and the log-permission repair script. `run` brings back a
-/// read-only check list for `singswitch doctor`: every check only reads, except a scratch file
-/// created and removed in the config directory to prove it is writable.
+/// Installation diagnostics (`run`), active-link diagnostics (`diagnose_active`), and the
+/// log-permission repair script. `run` returns a read-only check list for `singswitch doctor`:
+/// every check only reads, except a scratch file created and removed in the config directory to
+/// prove it is writable.
 namespace singswitch.doctor
 
 /// Why the active profile cannot be loaded, or `.None` when the active config looks usable.

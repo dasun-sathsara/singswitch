@@ -1,5 +1,5 @@
-/// The window shell: a 44 pt top bar with the navigation tabs beside the traffic lights, the
-/// toolbar notice, the current stage, and modality for dialogs. Matches the Rust `WorkspaceShell`.
+/// The window shell: a 52 pt unified toolbar with navigation tabs beside the traffic lights, the
+/// toolbar notice, the current stage, and modal overlays.
 namespace singswitch_app
 
 /// Matches macOS unified toolbar height so native traffic lights sit dead-center.

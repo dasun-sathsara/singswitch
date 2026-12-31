@@ -1,11 +1,11 @@
-/// The window palette: Aster, Slate, and Ember, each in light and dark (ported from the Rust
-/// app's `theme.rs`), plus the type faces the views use.
+/// The window palette: Aster, Slate, and Ember, each in light and dark, plus the type faces
+/// the views use.
 ///
 /// The mode follows the system appearance (`App.dark_mode` at launch, then the tray's
 /// `AppearanceChanged` events) unless the user picks Light or Dark.
 namespace singswitch_app
 
-/// One palette in packed `0xRRGGBB` sRGB, named after the roles the Rust theme assigned.
+/// One palette in packed `0xRRGGBB` sRGB, named by semantic UI role.
 @derive(Eq, Show)
 pub struct Colors {
     pub background: u32
@@ -157,9 +157,9 @@ pub fn Theme.switch_thumb(t: Theme) -> ui.Color { rgb(t.c.switch_thumb) }
 /// The selected row tint, and the quiet pill fill that marks a selected control.
 pub fn Theme.selection_tint(t: Theme) -> ui.Color { rgb(t.c.selection) }
 pub fn Theme.subtle_pill_bg(t: Theme) -> ui.Color { rgb(t.c.secondary_hover) }
-/// Success at text grade, as the Rust `success_text` helper.
+/// Success at text grade.
 pub fn Theme.success_text(t: Theme) -> ui.Color { rgb(t.c.success) }
-/// The title-bar chrome (Rust `theme.title_bar` / `theme.title_bar_border`).
+/// The title-bar chrome.
 pub fn Theme.title_bar_bg(t: Theme) -> ui.Color { rgb(t.c.title_bar) }
 pub fn Theme.title_bar_border(t: Theme) -> ui.Color { rgb(t.c.title_bar_border) }
 pub fn Theme.secondary_fg(t: Theme) -> ui.Color { rgb(t.c.secondary_foreground) }

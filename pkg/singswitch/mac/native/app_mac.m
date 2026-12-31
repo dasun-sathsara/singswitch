@@ -86,8 +86,8 @@ static NSMenuItem *menu_row(NSString *title, uint32_t action, NSString *key, NSE
     return item;
 }
 
-/* Replaces pkg/ui's stock menu bar with the SingSwitch menus the Rust app installs
- * (SingSwitch, File, Connection, Edit, Window), keeping the stock Edit responder menu.
+/* Replaces pkg/ui's stock menu bar with the SingSwitch menus (SingSwitch, File, Connection,
+ * Edit, Window), keeping the stock Edit responder menu.
  * Safe to call repeatedly: once the installed bar is current it returns at once. */
 int32_t ssw_app_menu_install(void) {
     if (![NSThread isMainThread]) return SSW_ERR_NOT_MAIN;
@@ -105,7 +105,7 @@ int32_t ssw_app_menu_install(void) {
             }
         }
         if (!edit || !editTop) return SSW_ERR_FAILED;
-        /* The stock menu lacks the separator before Select All that gpui-kit's Edit menu has. */
+        /* Ensure a separator sits before Select All in the stock Edit menu. */
         for (NSInteger i = 1; i < (NSInteger)edit.numberOfItems; i++) {
             NSMenuItem *cur = [edit itemAtIndex:i];
             NSMenuItem *prev = [edit itemAtIndex:i - 1];

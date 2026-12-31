@@ -2,9 +2,8 @@
 /// changes are checked by looking at them. `blood run singswitch_app.snap.main -- DIR`
 /// (run from the repository root, where `assets/fonts` holds Studio Feixen/Geist).
 ///
-/// The scene set matches the Rust preview's `--preview` names: empty, connections, profiles,
-/// notice, editor-guided, editor-json, logs, settings, nodes. `menu` and `dialog` add the two
-/// floating overlays so their surface, shadow and type are reviewed alongside the views.
+/// Scene set: empty, connections, profiles, notice, editor-guided, editor-json, logs, settings,
+/// nodes, menu, dialog, plus Slate and Ember previews.
 namespace singswitch_app.snap
 
 priv const W: f32 = 960.0
