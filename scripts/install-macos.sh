@@ -69,7 +69,20 @@ sudo launchctl bootout system/app.lexiflix.singswitch-daemon >/dev/null 2>&1 || 
 
 echo "==> Installing the managed sing-box binary..."
 sudo install -d -m 755 -o root -g wheel "$MANAGED_BIN_DIR"
-sudo install -m 755 -o root -g wheel "$SING_BOX_SRC" "$SING_BOX_BIN"
+should_install_singbox=1
+if [[ -x "$SING_BOX_BIN" && "${SINGSWITCH_FORCE_SINGBOX:-0}" != "1" ]]; then
+    INSTALLED_VER="$(sudo -u "$TARGET_USER" "$SING_BOX_BIN" version 2>/dev/null | awk '/^sing-box version / { print $3; exit }')"
+    BUNDLED_VER="$(printf '%s\n' "$SING_BOX_VERSION_OUT" | awk '/^sing-box version / { print $3; exit }')"
+    if [[ -n "$INSTALLED_VER" && -n "$BUNDLED_VER" ]]; then
+        if python3 -c 'import sys; a=[int(x) for x in sys.argv[1].lstrip("v").split(".")[:3]]; b=[int(x) for x in sys.argv[2].lstrip("v").split(".")[:3]]; sys.exit(0 if a >= b else 1)' "$INSTALLED_VER" "$BUNDLED_VER" 2>/dev/null; then
+            echo "==> Keeping installed sing-box ${INSTALLED_VER} (bundled: ${BUNDLED_VER})."
+            should_install_singbox=0
+        fi
+    fi
+fi
+if [[ "$should_install_singbox" -eq 1 ]]; then
+    sudo install -m 755 -o root -g wheel "$SING_BOX_SRC" "$SING_BOX_BIN"
+fi
 
 # Prove the root-owned copy is executable by the account that will run it. A
 # checksum only says the bytes match the archive; this says the install works.
