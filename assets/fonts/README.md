@@ -3,8 +3,8 @@
 The interface uses Studio Feixen Standard when it is staged locally, with a bundled Geist
 fallback. Geist Mono is always bundled for values, identifiers, logs, and paths.
 
-- `FeixenStandard-*.ttf` (Regular, Bold): Studio Feixen Standard, the licensed interface cut
-  from the Rust app. These files are proprietary and gitignored. `scripts/stage-fonts.sh`
+- `FeixenStandard-*.ttf` (Regular, Bold): Studio Feixen Standard, the locally licensed
+  interface cut. These files are proprietary and gitignored. `scripts/stage-fonts.sh`
   copies them into `assets/fonts/` from `~/Home/config/personal/custom-fonts/release/standard/ttf`
   when present; the bundle embeds them in `Contents/Resources/fonts`.
 - `Geist-*.ttf`: Geist Sans, proportional, family `Geist`. The fallback interface face used
