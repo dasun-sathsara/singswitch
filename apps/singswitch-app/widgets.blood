@@ -7,10 +7,10 @@ pub enum ButtonKind { Primary, Secondary, Ghost, Danger, Outline }
 
 pub const CONTROL_H: f32 = 32.0
 
-/// Body text at the Rust `text_sm` size (0.875rem at the 14pt root).
-pub const TEXT_SM: f32 = 12.5
-/// Caption and metadata text at the Rust `text_xs` size (0.75rem at the 14pt root).
-pub const TEXT_XS: f32 = 11.0
+/// Body text at +1 pt above the Rust `text_sm` baseline for legibility.
+pub const TEXT_SM: f32 = 13.5
+/// Caption and metadata text at +1 pt above the Rust `text_xs` baseline for legibility.
+pub const TEXT_XS: f32 = 12.0
 
 pub fn font(t: Theme, size: f32, weight: u8) -> ui.Font {
     let face = if weight == 0u8 { t.faces.regular } else if weight == 1u8 { t.faces.medium } else if weight == 2u8 { t.faces.bold } else if weight == 4u8 { t.faces.mono_medium } else if weight == 5u8 { t.faces.mono_bold } else { t.faces.mono }
@@ -47,7 +47,7 @@ pub fn button_style<Msg>(mut v: ui.View<Msg>, kind: ButtonKind, t: Theme, enable
     } else if kind == .Primary {
         (t.muted(), t.muted_fg(), 1.0)
     } else {
-        (raw_bg, raw_fg, 0.5)
+        (raw_bg, raw_fg, 0.62)
     }
     let size = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
     let base = ui.Style {
@@ -89,7 +89,7 @@ pub fn button_sized<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonK
     } else if kind == .Primary {
         (t.muted(), t.muted_fg(), 1.0)
     } else {
-        (raw_bg, raw_fg, 0.5)
+        (raw_bg, raw_fg, 0.62)
     }
     let st = v.style(ui.Style {
         font: font(t, size, weight)
@@ -124,7 +124,7 @@ pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, te
     } else if kind == .Primary {
         (t.muted(), t.muted_fg(), 1.0)
     } else {
-        (raw_bg, raw_fg, 0.5)
+        (raw_bg, raw_fg, 0.62)
     }
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
     let weight: u8 = if kind == .Primary { 1u8 } else { 0u8 }
@@ -161,7 +161,7 @@ pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, te
     } else if kind == .Primary {
         (t.muted(), t.muted_fg(), 1.0)
     } else {
-        (raw_bg, raw_fg, 0.5)
+        (raw_bg, raw_fg, 0.62)
     }
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
     let weight: u8 = if kind == .Primary { 1u8 } else { 0u8 }
@@ -327,7 +327,7 @@ pub fn segmented_icons<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], symbol
         border: .Some(t.border().with_alpha(0.75))
         pad: ui.Insets.all(3.0)
     })
-    v.row(key, ui.Box { style: shell, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: shell, w: .Hug, h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v =>
         for i in 0u64..labels.len {
             let selected = i == choice
             let st = v.style(ui.Style {
@@ -346,7 +346,7 @@ pub fn segmented_icons<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], symbol
             let label = labels[i].clone()
             let has_icon = i < symbols.len && symbols[i] != .None
             if has_icon {
-                v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(pick(i))
                     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
                     let ic = if selected { t.primary() } else { t.muted_fg() }
@@ -358,7 +358,7 @@ pub fn segmented_icons<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], symbol
                     v.text("label", label, lst)
                 }
             } else {
-                v.row(label.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.row(label.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(pick(i))
                     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label.clone())
                     let lst = v.style(ui.Style { font: font(t, TEXT_SM, if selected { 1u8 } else { 0u8 }), color: .Some(if selected { t.fg() } else { t.muted_fg() }), text_trim: .Cap })
@@ -476,7 +476,7 @@ pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, text: str, glyph: IconName,
         radius: 6.0
         pad: ui.Insets.xy(10.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
         if enabled { v.describe(0u8, text); v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
         if leading != 0u8 {
             if glyph != .None || checked {

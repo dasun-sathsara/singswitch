@@ -94,6 +94,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, tray_fd: i32) {
             kind: .Standard {
                 initial_size: ui.Size { w: s.settings.window_width, h: s.settings.window_height }
                 min: .Some(ui.Size { w: MIN_WINDOW_WIDTH, h: MIN_WINDOW_HEIGHT })
+                toolbar: .Unified {}
             }
             theme: if t.dark { .Dark } else { .Light }
         })

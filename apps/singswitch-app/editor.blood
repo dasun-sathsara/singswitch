@@ -13,7 +13,7 @@ pub fn editor_view(s: State, t: Theme, mut v: ui.View<Msg>) {
 
 priv fn editor_centered(mut v: ui.View<Msg>, t: Theme, title: str, subtitle: str, back: bool, reload: bool) {
     v.col("editor_center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
-        label(mut v, "title", title, t, 14.0, 1u8, t.fg())
+        label(mut v, "title", title, t, 15.0, 1u8, t.fg())
         if !subtitle.is_empty() {
             label(mut v, "subtitle", subtitle, t, TEXT_SM, 0u8, t.muted_fg())
         }
@@ -103,7 +103,7 @@ priv fn editor_toolbar(s: State, t: Theme, name: str, mut v: ui.View<Msg>) {
     v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
         v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 8.0, align: .Center }) { mut v =>
             icon_label_button(mut v, "editor_back", .ChevronLeft, "Connections", .Ghost, t, true, 28.0, 8.0, 0.0, .EndEdit)
-            let nst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
+            let nst = v.style(ui.Style { font: font(t, 15.0, 1u8), color: .Some(t.fg()) })
             v.text_box("name", clip(name, 46u64), .Hug, .Hug, nst)
         }
         let choice = if s.editor.tab == .Guided { 0u64 } else { 1u64 }
@@ -175,7 +175,7 @@ priv fn section_card(t: Theme, title: str, mut v: ui.View<Msg>, body: |mut ui.Vi
         clip_children: true
     })
     v.col(title.clone(), ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-        let hst = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+        let hst = v.style(ui.Style { font: font(t, 11.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
         v.text("title", title, hst)
         body(mut v)
     }
@@ -195,7 +195,7 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
         v.style(ui.Style {})
     }
     v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-        let lcolor = if unavailable { t.muted_fg().with_alpha(0.6) } else { t.muted_fg() }
+        let lcolor = if unavailable { t.muted_fg() } else { t.muted_fg() }
         let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(lcolor), text_trim: .Cap })
         v.text("label", name, lst)
         if unavailable {
@@ -304,7 +304,7 @@ pub fn editor_latency_readout(s: State, t: Theme, enabled: bool) -> (str, ui.Col
     if !enabled { return ("Disabled in Settings", t.muted_fg(), false) }
     let revision = s.editor.revision
     match s.editor.latency.clone() {
-        .Measuring { revision: r } => if r == revision { ("Testing latency…", t.muted_fg(), true) } else { ("Not tested", t.muted_fg().with_alpha(0.7), false) }
+        .Measuring { revision: r } => if r == revision { ("Testing latency…", t.muted_fg(), true) } else { ("Not tested", t.muted_fg(), false) }
         .Measured { revision: r, value, message } => if r == revision {
             match value {
                 .Some(ms) => (format_latency_ms(ms), t.muted_fg(), false)
@@ -313,8 +313,8 @@ pub fn editor_latency_readout(s: State, t: Theme, enabled: bool) -> (str, ui.Col
                     (msg, t.danger(), false)
                 }
             }
-        } else { ("Not tested", t.muted_fg().with_alpha(0.7), false) }
-        .None => ("Not tested", t.muted_fg().with_alpha(0.7), false)
+        } else { ("Not tested", t.muted_fg(), false) }
+        .None => ("Not tested", t.muted_fg(), false)
     }
 }
 
@@ -448,23 +448,23 @@ priv fn json_tone_color(t: Theme, tone: u8) -> ui.Color {
 priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>) {
     v.row("json_row_${index}", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
         let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 12.0, bottom: 0.0 } })
-        v.row("gutter", ui.Box { style: pad, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 21.0 }, align: .Center, justify: .End }) { mut v =>
-            let nst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg().with_alpha(0.65)), text_align: .Some(.Right) })
-            v.text_box("number", "${index + 1u64}", .Fixed { pt: 28.0 }, .Hug, nst)
+        v.row("gutter", ui.Box { style: pad, w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 22.5 }, align: .Center, justify: .End }) { mut v =>
+            let nst = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Right) })
+            v.text_box("number", "${index + 1u64}", .Fixed { pt: 30.0 }, .Hug, nst)
         }
-        v.stack("line_stack", ui.Box { w: .Fill, h: .Fixed { pt: 21.0 } }) { mut v =>
+        v.stack("line_stack", ui.Box { w: .Fill, h: .Fixed { pt: 22.5 } }) { mut v =>
             let tokens = json_tokens(text.clone())
             if !tokens.is_empty() {
-                v.row("tokens", ui.Box { w: .Fill, h: .Fixed { pt: 21.0 }, align: .Center }) { mut v =>
+                v.row("tokens", ui.Box { w: .Fill, h: .Fixed { pt: 22.5 }, align: .Center }) { mut v =>
                     for ti in 0u64..tokens.len() {
                         let tk = tokens[ti].clone()
-                        let st = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(json_tone_color(t, tk.tone)) })
+                        let st = v.style(ui.Style { font: font(t, 13.5, 3u8), color: .Some(json_tone_color(t, tk.tone)) })
                         v.text_box("tok_${ti}", tk.text, .Hug, .Hug, st)
                     }
                 }
             }
             let lst = v.style(ui.Style {
-                font: font(t, 12.5, 3u8)
+                font: font(t, 13.5, 3u8)
                 // Ink comes from the token runs underneath; the field supplies the caret,
                 // selection and editing.
                 color: .Some(ui.Color.clear())
@@ -473,7 +473,7 @@ priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>
                 pad: ui.Insets.zero()
                 caret_ink: .Some(t.caret())
             })
-            v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 21.0 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
+            v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.5 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
             v.on_key(.Enter, ui.Mods {}, .EditorNewline { index })
             if text.is_empty() {
                 v.on_key(.Backspace, ui.Mods {}, .EditorMergeLine { index })

@@ -13,10 +13,10 @@ pub fn settings_view(s: State, t: Theme, mut v: ui.View<Msg>) {
         v.scroll("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("settings_col", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
                 v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                    label(mut v, "title", "Settings", t, 16.0, 1u8, t.fg())
+                    label(mut v, "title", "Settings", t, 17.0, 1u8, t.fg())
                     let bar = v.style(ui.Style { bg: .Some(t.border()) })
-                    v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 } })
-                    label(mut v, "subtitle", "Preferences and daemon layout", t, 12.0, 0u8, t.muted_fg())
+                    v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 } })
+                    label(mut v, "subtitle", "Preferences and daemon layout", t, 13.0, 0u8, t.muted_fg())
                 }
                 if s.notice_for(.Settings) is .Some(n) { notice_strip(mut v, "settings_notice", n, t, .DismissNotice) }
                 appearance_card(s, t, mut v)
@@ -202,7 +202,7 @@ priv fn update_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                     pad: ui.Insets.xy(7.0, 2.0)
                 })
                 v.row("badge", ui.Box { style: pill, w: .Hug, h: .Hug }) { mut v =>
-                    label(mut v, "text", label_text, t, 11.0, 1u8, fg)
+                    label(mut v, "text", label_text, t, 12.0, 1u8, fg)
                 }
             }
         }
@@ -268,7 +268,7 @@ priv fn paths_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                 v.row("path_row_${i}", ui.Box { style: rowpad, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                     let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(t.muted_fg()) })
                     v.text_box("label", name, .Fixed { pt: 160.0 }, .Hug, lst)
-                    let vst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
+                    let vst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.fg()) })
                     v.text_box("value", clip(value, 84u64), .Fill, .Hug, vst)
                     let copy_text = value.clone()
                     icon_button_sized(mut v, "copy", .Copy, "Copy path", t, true, t.muted_fg(), 24.0, .Copy { text: copy_text })

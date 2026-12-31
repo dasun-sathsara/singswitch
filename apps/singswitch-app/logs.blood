@@ -34,10 +34,10 @@ pub fn log_path(s: State) -> str {
 priv fn logs_header(s: State, t: Theme, mut v: ui.View<Msg>) {
     v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, justify: .SpaceBetween }) { mut v =>
         v.row("title_row", ui.Box { w: .Fill, min_w: 120.0, gap: 10.0, align: .Center }) { mut v =>
-            label(mut v, "title", "Logs", t, 16.0, 1u8, t.fg())
+            label(mut v, "title", "Logs", t, 17.0, 1u8, t.fg())
             let bar = v.style(ui.Style { bg: .Some(t.border()) })
-            v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 } })
-            let pst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()) })
+            v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 } })
+            let pst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.muted_fg()) })
             v.text_box("path", clip(log_path(s), 96u64), .Fill, .Hug, pst)
         }
         let choice = if s.logs.stream == .Service { 0u64 } else { 1u64 }
@@ -71,7 +71,7 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
                 pad: ui.Insets.xy(9.0, 0.0)
             })
             v.row("count_pill", ui.Box { style: pill, w: .Hug, min_w: 28.0, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
-                let cst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+                let cst = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(t.muted_fg()), text_trim: .Cap })
                 v.text("count", count_text, cst)
             }
             let loading = logs_loading(s)
@@ -100,7 +100,7 @@ priv fn logs_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                 let bar = v.style(ui.Style { bg: .Some(t.danger().with_alpha(if t.dark { 0.035 } else { 0.08 })), pad: ui.Insets.xy(10.0, 6.0) })
                 v.row("stale", ui.Box { style: bar, w: .Fill, h: .Hug }) { mut v =>
                     let msg = "Reading this log failed; the lines below are stale. ${clip(err, 200u64)}"
-                    let est = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.danger()) })
+                    let est = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.danger()) })
                     v.text_box("text", msg, .Fill, .Hug, est)
                 }
                 hairline(mut v, "stale_rule", t)
@@ -129,7 +129,7 @@ priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
         else { "$total line(s) hidden by the current search or level." }
     v.col("message", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
         label(mut v, "title", title, t, TEXT_SM, 0u8, t.fg())
-        let dst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
+        let dst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
         v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 460.0 }, .Hug, dst)
         let filtered_out = total > 0u64 && !loading
         if filtered_out {
@@ -168,7 +168,7 @@ priv fn log_row(s: State, t: Theme, r: LogRecord, i: u64, mut v: ui.View<Msg>) {
     let (tag, tone_ix) = level_tag(r.level)
     let tone = if tone_ix == 0u8 { t.danger() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
     let id = r.id
-    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 24.0 }, gap: 0.0, align: .Center }) { mut v =>
+    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 25.0 }, gap: 0.0, align: .Center }) { mut v =>
         v.on_click(.SelectLogLine { id })
         if selected {
             let edge = v.style(ui.Style { bg: .Some(t.ring()) })
@@ -178,11 +178,11 @@ priv fn log_row(s: State, t: Theme, r: LogRecord, i: u64, mut v: ui.View<Msg>) {
         let inner_pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.row("content", ui.Box { style: inner_pad, w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
             v.row("num_wrap", ui.Box { w: .Fixed { pt: 42.0 }, h: .Hug, align: .Center, justify: .End }) { mut v =>
-                let n2 = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Right) })
+                let n2 = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Right) })
                 v.text_box("num", "${i + 1u64}", .Fixed { pt: 42.0 }, .Hug, n2)
             }
-            cell(mut v, "level", tag, 34.0, t, 12.0, 1u8, tone)
-            let st = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(t.fg()) })
+            cell(mut v, "level", tag, 36.0, t, 13.0, 1u8, tone)
+            let st = v.style(ui.Style { font: font(t, 13.5, 3u8), color: .Some(t.fg()) })
             v.text_box("text", clip(r.text, 400u64), .Fill, .Hug, st)
         }
     }
@@ -194,7 +194,7 @@ priv fn selected_line(text: str, t: Theme, mut v: ui.View<Msg>) {
         hairline(mut v, "rule", t)
         let head_pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
         v.row("head", ui.Box { style: head_pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            let hst = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.muted_fg()) })
+            let hst = v.style(ui.Style { font: font(t, 12.5, 0u8), color: .Some(t.muted_fg()) })
             v.text_box("label", "Selected line", .Fill, .Hug, hst)
             icon_label_button(mut v, "copy_line", .Copy, "Copy", .Ghost, t, true, 20.0, 4.0, 0.0, .Copy { text: text.clone() })
             icon_button_sized(mut v, "close_detail", .Close, "Dismiss detail", t, true, t.muted_fg(), 20.0, .SelectLogLine { id: 0u64 })
@@ -206,7 +206,7 @@ priv fn selected_line(text: str, t: Theme, mut v: ui.View<Msg>) {
         let body_h: f32 = std.num.min(130.0, 18.0 + wraps.to_f32() * 17.0)
         v.col("detail_wrap", ui.Box { style: body_pad, w: .Fill, h: .Fixed { pt: body_h } }) { mut v =>
             v.scroll("detail_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                let dst = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(t.fg()) })
+                let dst = v.style(ui.Style { font: font(t, 13.5, 3u8), color: .Some(t.fg()) })
                 v.text_box("detail", clip(text, 16_384u64), .Fill, .Hug, dst)
             }
         }

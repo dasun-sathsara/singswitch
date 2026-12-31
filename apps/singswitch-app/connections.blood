@@ -2,11 +2,11 @@
 /// and the empty state. Matches the Rust `ProfilesView` layout column for column.
 namespace singswitch_app
 
-priv const COL_SERVER: f32 = 162.0
-priv const COL_LATENCY: f32 = 86.0
-priv const COL_SPEED: f32 = 92.0
-priv const COL_STATUS: f32 = 98.0
-priv const COL_ACTIONS: f32 = 152.0
+priv const COL_SERVER: f32 = 172.0
+priv const COL_LATENCY: f32 = 90.0
+priv const COL_SPEED: f32 = 96.0
+priv const COL_STATUS: f32 = 104.0
+priv const COL_ACTIONS: f32 = 160.0
 priv const ROW_H: f32 = 48.0
 priv const STAGE_PAD_X: f32 = 16.0
 priv const STAGE_PAD_Y: f32 = 14.0
@@ -67,7 +67,7 @@ pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                     }
                 }
                 v.col("identity", ui.Box { w: .Fill, min_w: 60.0, gap: 3.0 }) { mut v =>
-                    let tst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
+                    let tst = v.style(ui.Style { font: font(t, 15.0, 1u8), color: .Some(t.fg()) })
                     v.text("title", clip(card_title(s), 42u64), tst)
                     v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                         dot(mut v, "dot", dot_c, 6.0)
@@ -136,7 +136,7 @@ priv fn ip_pill(s: State, t: Theme, mut v: ui.View<Msg>) {
         let text = if s.ip.loading { "Checking…" } else if s.ip.error.is_some() { "Lookup failed" } else {
             match s.ip.info { .Some(i) => i.ip.clone(), .None => "Not checked" }
         }
-        let mst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()), text_trim: .Cap })
+        let mst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.fg()), text_trim: .Cap })
         v.text_box("address", clip(text, 40u64), .Hug, .Hug, mst)
         if !s.ip.loading && s.ip.error.is_none() {
             if s.ip.info is .Some(info) {
@@ -191,7 +191,7 @@ priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>
         border: .Some(t.border())
         radius: 6.0
         pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }
-        opacity: if enabled { 1.0 } else { 0.65 }
+        opacity: if enabled { 1.0 } else { 0.82 }
     })
     let tag = g.tag.clone()
     v.row_ix(i, ui.Box { style: st, w: .Hug, min_w: 84.0, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -251,7 +251,7 @@ priv fn empty_state(s: State, t: Theme, mut v: ui.View<Msg>) {
                 icon(mut v, "icon", .Route, 24.0, t.muted_fg())
             }
         }
-        label(mut v, "title", "No profiles yet", t, 18.0, 1u8, t.fg())
+        label(mut v, "title", "No profiles yet", t, 19.0, 1u8, t.fg())
         let sub = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
         v.text_box("subtitle", "Create a profile, paste a subscription URL, or paste a share link to start routing.", .Fixed { pt: 560.0 }, .Hug, sub)
         let actions_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } })
@@ -308,7 +308,7 @@ priv fn table_header(t: Theme, mut v: ui.View<Msg>) {
             // Aligns with the profile name past expand (18) + gap (8) + icon (14) + gap (8).
             let pad = v.style(ui.Style { pad: ui.Insets { left: 48.0, top: 0.0, right: 0.0, bottom: 0.0 } })
             v.col("profile_head", ui.Box { style: pad, w: .Fill, min_w: 220.0, h: .Hug, align: .Start }) { mut v =>
-                let lst = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+                let lst = v.style(ui.Style { font: font(t, 11.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
                 v.text("label", "PROFILE", lst)
             }
             head_cell(mut v, "server_head", "SERVER / ENDPOINT", COL_SERVER, t)
@@ -322,7 +322,7 @@ priv fn table_header(t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn head_cell(mut v: ui.View<Msg>, key: str, text: str, w: f32, t: Theme) {
-    let st = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+    let st = v.style(ui.Style { font: font(t, 11.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
     v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
 }
 
@@ -358,7 +358,7 @@ priv fn profile_row(s: State, t: Theme, r: ProfileRow, i: u64, mut v: ui.View<Ms
             }
             // SERVER / ENDPOINT
             let server = r.server ?? "—"
-            let sst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()) })
+            let sst = v.style(ui.Style { font: font(t, 13.0, 3u8), color: .Some(t.muted_fg()) })
             v.text_box("server", clip(server, 24u64), .Fixed { pt: COL_SERVER }, .Hug, sst)
             // LATENCY / DOWNLOAD
             probe_cell(s, t, r, .Latency, i, COL_LATENCY, mut v)
@@ -384,20 +384,20 @@ pub fn probe_display(s: State, r: ProfileRow, kind: ProbeKind, t: Theme) -> (str
         .Latency => s.settings.latency_testing_enabled
         .Speed => s.settings.speed_testing_enabled
     }
-    if !enabled { return ("Off", t.muted_fg().with_alpha(0.6), false) }
+    if !enabled { return ("Off", t.muted_fg(), false) }
     match s.reading(r.name, kind) {
         .Some(.Running { .. }) => ("Testing…", t.muted_fg(), false),
         .Some(.Value { revision, value }) => {
-            if revision != s.disk_revision { return ("—", t.muted_fg().with_alpha(0.6), false) }
+            if revision != s.disk_revision { return ("—", t.muted_fg(), false) }
             match kind {
                 .Latency => (format_latency_ms(value), t.success_text(), false)
                 .Speed => ("${format_tenths(value)} Mbps", t.success_text(), false)
             }
         }
         .Some(.Failed { revision, .. }) => {
-            if revision == s.disk_revision { ("", t.danger(), true) } else { ("—", t.muted_fg().with_alpha(0.6), false) }
+            if revision == s.disk_revision { ("", t.danger(), true) } else { ("—", t.muted_fg(), false) }
         }
-        .None => ("—", t.muted_fg().with_alpha(0.6), false)
+        .None => ("—", t.muted_fg(), false)
     }
 }
 

@@ -3,7 +3,7 @@
 /// PopupMenu surface, item height, leading check slot, accent hover and separators.
 namespace singswitch_app
 
-priv const MENU_ITEM_H: f32 = 28.0
+priv const MENU_ITEM_H: f32 = 30.0
 priv const MENU_GAP: f32 = 1.0
 priv const MENU_CHROME: f32 = 10.0
 priv const MENU_SEP_H: f32 = 9.0
@@ -75,8 +75,8 @@ pub fn menu_width(s: State, t: Theme, mut v: ui.View<Msg>) -> f32 {
         if w > max_w { max_w = w }
     }
     let extra: f32 = if menu_leading(s) { 22.0 } else { 0.0 }
-    let natural = 10.0 + 20.0 + extra + max_w + 18.0
-    if natural < 156.0 { 156.0 } else { natural }
+    let natural = 10.0 + 20.0 + extra + max_w + 20.0
+    if natural < 164.0 { 164.0 } else { natural }
 }
 
 pub fn menu_align_right(menu: Menu) -> bool {

@@ -172,7 +172,7 @@ priv fn aster_light() -> Colors {
         background: 0xF4F5F8u32
         foreground: 0x111520u32
         muted: 0xEAECF2u32
-        muted_foreground: 0x525B6Eu32
+        muted_foreground: 0x3F4758u32
         border: 0xDFE3ECu32
         input: 0xC9D0DEu32
         secondary: 0xECEEF4u32
@@ -210,7 +210,7 @@ priv fn aster_dark() -> Colors {
         background: 0x0E1016u32
         foreground: 0xEFF1F7u32
         muted: 0x1B1F2Au32
-        muted_foreground: 0x9099ADu32
+        muted_foreground: 0xABB3C7u32
         border: 0x262C3Bu32
         input: 0x353D52u32
         secondary: 0x1F2432u32
@@ -248,7 +248,7 @@ priv fn slate_light() -> Colors {
         background: 0xF2F5F5u32
         foreground: 0x111D1Eu32
         muted: 0xE5ECECu32
-        muted_foreground: 0x4B5F61u32
+        muted_foreground: 0x384B4Du32
         border: 0xD8E2E2u32
         input: 0xBFCFCFu32
         secondary: 0xE6EEEEu32
@@ -286,7 +286,7 @@ priv fn slate_dark() -> Colors {
         background: 0x0B1112u32
         foreground: 0xECF4F4u32
         muted: 0x162224u32
-        muted_foreground: 0x8AA3A6u32
+        muted_foreground: 0xA4BEC1u32
         border: 0x223134u32
         input: 0x31464Au32
         secondary: 0x19272Au32
@@ -324,7 +324,7 @@ priv fn ember_light() -> Colors {
         background: 0xF7F4F0u32
         foreground: 0x221814u32
         muted: 0xEFEAE3u32
-        muted_foreground: 0x63544Bu32
+        muted_foreground: 0x4A3D36u32
         border: 0xE4DBD2u32
         input: 0xD0C3B6u32
         secondary: 0xF0EAE2u32
@@ -362,7 +362,7 @@ priv fn ember_dark() -> Colors {
         background: 0x13100Eu32
         foreground: 0xF5EFEAu32
         muted: 0x231D19u32
-        muted_foreground: 0xAC9C91u32
+        muted_foreground: 0xC4B4A9u32
         border: 0x302722u32
         input: 0x453830u32
         secondary: 0x261F1Bu32
