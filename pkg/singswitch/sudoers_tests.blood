@@ -33,3 +33,14 @@ test "user names that could inject directives are refused" {
     let uni = try validate_user("bé")
     if uni is .Err(e) { assert e.message.ends_with("unsupported character 'é'") } else { assert false }
 }
+
+test "reserved sudoers words and hostile layout paths are refused" {
+    for u in ["ALL", "all", "Defaults", "User_Alias"] {
+        assert (try validate_user(u)).is_err()
+    }
+    let l = singswitch.Layout.rooted("/r")
+    let newline = singswitch.Layout.rooted("/tmp/r\nroot ALL=(ALL) ALL")
+    assert (try render(newline, "dasun")).is_err()
+    let comma = singswitch.Layout { plist_path: "/tmp/x, /bin/sh", ..l }
+    assert (try render(comma, "dasun")).is_err()
+}

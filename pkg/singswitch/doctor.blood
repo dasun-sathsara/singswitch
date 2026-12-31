@@ -28,7 +28,10 @@ pub fn macos_logs_root_script(l: singswitch.Layout) -> Option<str> {
     let dir = std.path.parent(l.error_log_path) ?? ""
     let access_dir = std.path.parent(l.access_log_path) ?? ""
     if dir.is_empty() || dir != access_dir { return .None }
-    .Some("/bin/chmod 0755 '$dir' && /bin/chmod 0644 '$dir'/error.log '$dir'/access.log")
+    let dir_q = singswitch.elevation.shell_quote(dir)
+    let err_q = singswitch.elevation.shell_quote(l.error_log_path)
+    let acc_q = singswitch.elevation.shell_quote(l.access_log_path)
+    .Some("/bin/chmod 0755 $dir_q && /bin/chmod 0644 $err_q $acc_q")
 }
 
 /// One diagnostic line.
@@ -93,7 +96,13 @@ priv fn check_managed_binary(l: singswitch.Layout) -> Check needs { std.sys.Fs }
 }
 
 priv fn check_daemon(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
-    let present = std.sys.Fs.exists(l.plist_path) catch { std.sys.IoError { .. } => false }
+    let checked = try std.sys.Fs.stat(l.plist_path)
+    let present = match move checked {
+        .Ok(_) => true
+        .Err(e) => {
+            if e.kind is .NotFound { false } else { return problem("daemon", "could not check ${l.plist_path}: $e", INSTALL_HINT) }
+        }
+    }
     if present { return pass("daemon", l.plist_path) }
     problem("daemon", "the LaunchDaemon ${l.plist_path} is not installed", INSTALL_HINT)
 }
@@ -132,15 +141,31 @@ priv fn check_profiles(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
 /// writable without root. The scratch file is created exclusively and removed at once.
 priv fn check_config_dir(l: singswitch.Layout) -> Check needs { std.sys.Fs, std.sys.Process } {
     let dir = std.path.parent(l.active_config_path) ?? "."
-    let probe_path = std.path.join(dir, ".singswitch-doctor-${std.sys.Process.pid()}")
-    let made = try singswitch.activate.write_new_file_exclusive(probe_path, [], 0o600u32)
+    let made = create_probe_file(dir)
     match move made {
-        .Ok(_) => {
-            // Best effort: a leftover empty dot file is harmless and names its creator's pid.
+        .Ok(probe_path) => {
+            // Best effort: a leftover empty dot file is harmless and names its creator.
             let _ = remove_quiet(probe_path)
             pass("config_dir", "$dir is writable")
         }
         .Err(e) => problem("config_dir", "$dir is not writable: $e", "re-run scripts/install-macos.sh so the installer can take ownership of the config directory")
+    }
+}
+
+/// Creates a fresh, exclusively-owned probe file in `dir`, retrying a stale name collision.
+priv fn create_probe_file(dir: str) -> Result<str, std.sys.IoError> needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.sys.Process.pid()
+    let attempt: u64 = 0
+    loop {
+        let path = std.path.join(dir, ".singswitch-doctor-$pid-$attempt")
+        let r = try singswitch.activate.write_new_file_exclusive(path, [], 0o600u32)
+        match move r {
+            .Ok(_) => return .Ok(path)
+            .Err(e) => {
+                if e.kind is .Exists && attempt < 16 { attempt += 1; continue }
+                return .Err(e)
+            }
+        }
     }
 }
 
@@ -151,7 +176,11 @@ priv fn check_active(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
         .Err(e) => return problem("active_profile", e.message, "choose a working profile with: singswitch use <name>")
     }
     let .Some(name) = active else { return pass("active_profile", "no profile is active") }
-    let profiles = singswitch.profile.list(l.profiles_dir) catch { singswitch.Error { .. } => [] }
+    let listed = try singswitch.profile.list(l.profiles_dir)
+    let profiles = match move listed {
+        .Ok(ps) => ps
+        .Err(e) => return problem("active_profile", "could not read the profile store: ${e.message}", e.hints.get_cloned(0) ?? INSTALL_HINT)
+    }
     if diagnose_active(l, name, profiles.view_of()) is .Some(why) {
         return problem("active_profile", why, "choose a working profile with: singswitch use <name>")
     }
@@ -160,7 +189,13 @@ priv fn check_active(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
 
 priv fn check_logs(l: singswitch.Layout) -> Check needs { std.sys.Fs } {
     let path = l.error_log_path
-    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    let checked = try std.sys.Fs.stat(path)
+    let exists = match move checked {
+        .Ok(_) => true
+        .Err(e) => {
+            if e.kind is .NotFound { false } else { return problem("logs", "could not check $path: $e", "check the permissions of $path") }
+        }
+    }
     if !exists { return pass("logs", "no log at $path yet; sing-box writes it once it runs") }
     let read = try singswitch.logs.read_tail_lines(path, 1u64)
     match move read {

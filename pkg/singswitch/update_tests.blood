@@ -64,6 +64,13 @@ test "archive paths must be ordinary and relative" {
     assert (try parse_listing("a\nb\n", "-rw a\n")).is_err()
 }
 
+test "shasum output is parsed only after its first 64 bytes prove ASCII hex" {
+    assert parse_sha256_output("${SHA}  archive.tar.gz")? == std.text.ascii_lower_str(SHA)
+    let non_ascii = "\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}"
+    assert (try parse_sha256_output(non_ascii)).is_err()
+    assert (try parse_sha256_output("${SHA}xarchive")).is_err()
+}
+
 test "shasum verifies an archive and reports a mismatch" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("singswitch-sha-")?
@@ -73,6 +80,9 @@ test "shasum verifies an archive and reports a mismatch" {
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         assert sha256_file(path)? == abc
         verify_archive(path, "  ${std.text.ascii_upper_str(abc)} ")?
+        let link = std.path.join(dir.path(), "link.tar.gz")
+        std.sys.Fs.symlink(path, link)?
+        assert (try verify_archive(link, abc)).is_err()
         let r = try verify_archive(path, SHA)
         if r is .Err(e) { assert e.message == "sing-box download checksum mismatch: expected ${std.text.ascii_lower_str(SHA)}, got $abc" } else { assert false }
     }
@@ -90,6 +100,8 @@ test "extraction takes only the executable and refuses links and traversal" {
         verify_executable(exe, "1.13.0")?
         let wrong = try verify_executable(exe, "1.14.0")
         if wrong is .Err(e) { assert e.message == "the downloaded sing-box reported an unexpected version: sing-box version 1.13.0" } else { assert false }
+        assert (try verify_executable(exe, "1.13")).is_err()
+        assert (try verify_executable(exe, "")).is_err()
 
         sh("cd '$d' && mkdir -p ln/sb && ln -s /etc/passwd ln/sb/sing-box && /usr/bin/tar -czf link.tgz -C ln sb")?
         let link = try extract_archive(std.path.join(d, "link.tgz"), std.path.join(d, "stage2"))
@@ -104,4 +116,10 @@ test "extraction takes only the executable and refuses links and traversal" {
         let empty = try extract_archive(std.path.join(d, "none.tgz"), std.path.join(d, "stage4"))
         if empty is .Err(e) { assert e.message == "sing-box archive did not contain its executable" } else { assert false }
     }
+}
+
+test "a truncated archive listing is refused instead of read partially" {
+    let cut = singswitch.exec.Outcome { ok: true, code: .Some(0u8), stdout: "d/\n", stderr: "", stdout_len: 4_194_305u64 }
+    let r = try checked_tar_output(move cut)
+    if r is .Err(e) { assert e.message == "sing-box archive listing exceeded the safety limit" } else { assert false }
 }

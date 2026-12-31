@@ -42,6 +42,9 @@ pub fn rule_command(l: singswitch.Layout, rule: Rule) -> str { std.text.join(arg
 /// The complete `/etc/sudoers.d/singswitch` file for `user`.
 pub fn render(l: singswitch.Layout, user: str) -> str fails { singswitch.Error } {
     validate_user(user)?
+    for rule in RULES {
+        for word in argv(l, rule) { validate_command_word(word)? }
+    }
     let out = "# Managed by singswitch. Do not edit by hand.\n"
     out.push("# Regenerate with: singswitch print-sudoers --user $user\n")
     out.push("#\n")
@@ -58,11 +61,32 @@ pub fn render(l: singswitch.Layout, user: str) -> str fails { singswitch.Error }
 pub fn validate_user(user: str) fails { singswitch.Error } {
     if user.is_empty() { fail singswitch.Error.general("sudoers user must not be empty") }
     if user.len() > 32 { fail singswitch.Error.general("sudoers user ${singswitch.fmt.debug_str(user)} is too long") }
+    let lower = std.text.ascii_lower_str(user)
+    for keyword in ["all", "defaults", "user_alias", "runas_alias", "host_alias", "cmnd_alias"] {
+        if lower == keyword {
+            fail singswitch.Error.general("sudoers user ${singswitch.fmt.debug_str(user)} is a reserved sudoers keyword")
+        }
+    }
     for c in user.chars() {
         let u: u32 = c
         let ok = u < 128u32 && (std.text.is_ascii_alnum(u.to_u8()) || u == 0x5fu32 || u == 0x2du32 || u == 0x2eu32)
         if !ok {
             fail singswitch.Error.general("sudoers user ${singswitch.fmt.debug_str(user)} contains an unsupported character ${singswitch.fmt.debug_char(c)}")
+        }
+    }
+}
+
+/// Rejects a command word that would split the sudoers line or turn its literal path into a
+/// different command. The fixed macOS paths are plain absolute paths; a custom layout must not
+/// smuggle whitespace, control bytes, wildcards, or sudoers punctuation into the rule.
+priv fn validate_command_word(word: str) fails { singswitch.Error } {
+    if word.is_empty() { fail singswitch.Error.general("sudoers command contains an empty argument") }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let forbidden = b == ',' || b == ':' || b == '=' || b == '#' || b == '\\' || b == '"' || b == '\'' || b == '(' || b == ')' || b == '*' || b == '?' || b == '[' || b == ']' || b == '!' || b == '%'
+        let ok = b > 0x20u8 && b < 0x7fu8 && !forbidden
+        if !ok {
+            fail singswitch.Error.general("sudoers command argument ${singswitch.fmt.debug_str(word)} contains an unsupported character")
         }
     }
 }

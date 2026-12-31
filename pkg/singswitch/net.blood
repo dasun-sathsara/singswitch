@@ -126,6 +126,10 @@ pub fn parse_output(o: singswitch.exec.Outcome, options: GetOptions) -> Response
     let raw = o.stdout_bytes.view_of()
     let n = raw.len()
     if n < 3 { fail singswitch.Error.general("curl did not report an HTTP status").with_kind(.Network) }
+    // Every byte curl wrote counts, including bytes past the capture cap. When the body is
+    // oversized the captured bytes are body bytes, not the trailing status, so check the total
+    // before reading the status out of the tail.
+    if o.stdout_len > 3u64 && o.stdout_len - 3u64 > options.max_bytes { fail too_large(options.max_bytes) }
     let status: u64 = 0
     for i in n - 3..n {
         let b = raw[i]
@@ -133,8 +137,6 @@ pub fn parse_output(o: singswitch.exec.Outcome, options: GetOptions) -> Response
         status = status * 10 + (b - '0').to_u64()
     }
     if status == 0 { fail singswitch.Error.general("the server sent no HTTP response").with_kind(.Network) }
-    // Counted from every byte curl wrote, so a body past the capture cap still counts.
-    if o.stdout_len - 3 > options.max_bytes { fail too_large(options.max_bytes) }
     Response { status: status.to_u16(), body: raw[0..n - 3].to_vec() }
 }
 
