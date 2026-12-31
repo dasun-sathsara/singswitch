@@ -37,14 +37,23 @@ pub fn main() -> u8 {
             settings.tab = .Settings
             failures += shot(dir, "settings_$mode", move settings)
             let nodes = singswitch_app.fixture_connected(dark)
+            nodes.groups.groups[0u64].selected = .Some("proxy")
+            nodes.menu = .Node { group: "region" }
+            nodes.menu_anchor = singswitch_app.MenuAnchor { x: 72.0, y: 128.0, w: 122.0, h: 26.0 }
             failures += shot(dir, "nodes_$mode", move nodes)
             let add_menu = singswitch_app.fixture_connected(dark)
             add_menu.menu = .Add
-            add_menu.menu_anchor = singswitch_app.MenuAnchor { x: 748.0, y: 190.0, w: 106.0, h: 32.0 }
+            add_menu.menu_anchor = singswitch_app.MenuAnchor { x: 839.0, y: 185.0, w: 105.0, h: 32.0 }
             failures += shot(dir, "menu_$mode", move add_menu)
             let dialog = singswitch_app.fixture_connected(dark)
             dialog.dialog = .Add { mode: .Link }
             failures += shot(dir, "dialog_$mode", move dialog)
+            let slate = singswitch_app.fixture_connected(dark)
+            slate.settings.palette = .Slate
+            failures += shot(dir, "slate_$mode", move slate)
+            let ember = singswitch_app.fixture_connected(dark)
+            ember.settings.palette = .Ember
+            failures += shot(dir, "ember_$mode", move ember)
         }
         if failures == 0u64 { 0u8 } else { 1u8 }
     }

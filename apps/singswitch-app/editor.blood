@@ -170,15 +170,12 @@ priv fn section_card(t: Theme, title: str, mut v: ui.View<Msg>, body: |mut ui.Vi
         border_w: 1.0
         border: .Some(t.border())
         radius: 12.0
-        pad: ui.Insets.all(14.0)
+        pad: ui.Insets.all(16.0)
         clip_children: true
     })
-    v.col(title.clone(), ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } })
-        v.col("heading", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
-            let hst = v.style(ui.Style { font: font(t, 11.0, 1u8), color: .Some(t.muted_fg().with_alpha(0.85)) })
-            v.text("title", title, hst)
-        }
+    v.col(title.clone(), ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        let hst = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+        v.text("title", title, hst)
         body(mut v)
     }
 }
@@ -196,16 +193,16 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
     } else {
         v.style(ui.Style {})
     }
-    v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 3.5 }) { mut v =>
+    v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
         let lcolor = if unavailable { t.muted_fg().with_alpha(0.6) } else { t.muted_fg() }
-        let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(lcolor) })
+        let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(lcolor), text_trim: .Cap })
         v.text("label", name, lst)
         if unavailable {
             let box_st = v.style(ui.Style {
-                bg: .Some(t.surface())
+                bg: .Some(t.muted().with_alpha(0.55))
                 border_w: 1.0
-                border: .Some(t.input())
-                radius: 6.0
+                border: .Some(t.border())
+                radius: 7.0
                 pad: ui.Insets.xy(10.0, 0.0)
             })
             v.row("disabled_input", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
@@ -340,11 +337,10 @@ priv fn json_pane(s: State, t: Theme, mut v: ui.View<Msg>) {
                 }
             }
         }
+        hairline_alpha(mut v, "json_footer_rule", t, 0.7)
         let foot_st = v.style(ui.Style {
-            bg: .Some(t.muted().with_alpha(0.4))
-            border_w: 1.0
-            border: .Some(t.border().with_alpha(0.6))
-            pad: ui.Insets.xy(14.0, 6.0)
+            bg: .Some(t.muted().with_alpha(if t.dark { 0.45 } else { 0.55 }))
+            pad: ui.Insets.xy(14.0, 7.0)
         })
         v.row("json_footer", ui.Box { style: foot_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
             if syntax_err is .Some(msg) {
@@ -448,15 +444,15 @@ priv fn json_tone_color(t: Theme, tone: u8) -> ui.Color {
 
 priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>) {
     v.row("json_row_${index}", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } })
-        v.row("gutter", ui.Box { style: pad, w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .End }) { mut v =>
-            let nst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg().with_alpha(0.7)), text_align: .Some(.Right) })
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+        v.row("gutter", ui.Box { style: pad, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 21.0 }, align: .Center, justify: .End }) { mut v =>
+            let nst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg().with_alpha(0.65)), text_align: .Some(.Right) })
             v.text_box("number", "${index + 1u64}", .Fixed { pt: 28.0 }, .Hug, nst)
         }
-        v.stack("line_stack", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.stack("line_stack", ui.Box { w: .Fill, h: .Fixed { pt: 21.0 } }) { mut v =>
             let tokens = json_tokens(text.clone())
             if !tokens.is_empty() {
-                v.row("tokens", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                v.row("tokens", ui.Box { w: .Fill, h: .Fixed { pt: 21.0 }, align: .Center }) { mut v =>
                     for ti in 0u64..tokens.len() {
                         let tk = tokens[ti].clone()
                         let st = v.style(ui.Style { font: font(t, 12.5, 3u8), color: .Some(json_tone_color(t, tk.tone)) })
@@ -474,7 +470,7 @@ priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>
                 pad: ui.Insets.zero()
                 caret_ink: .Some(t.caret())
             })
-            v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 20.0 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
+            v.field("line", "Line ${index + 1u64}", text.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 21.0 }, style: lst }, { move next => Msg.EditorLine { index, text: next } })
         }
         v.on_key(.Enter, ui.Mods {}, .EditorNewline { index })
         if text.is_empty() {

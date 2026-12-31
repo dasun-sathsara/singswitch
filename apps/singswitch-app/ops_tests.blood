@@ -524,13 +524,13 @@ test "node selector opens its anchored member menu and picking a member closes i
     w.input_with(mut s, .Down { x: 120.0, y: 143.0 }, menu_test_draw, menu_test_on)
     assert match s.menu { .Node { .. } => true, _ => false }
     let anchor = s.menu_anchor
-    assert anchor.w == 140.0 && anchor.h == 28.0 && anchor.x < 120.0 && anchor.y > 100.0
+    assert anchor.w >= 84.0 && anchor.h == 26.0 && anchor.x < 120.0 && anchor.y > 100.0
     let _ = w.step_with(s, mut sh, text, menu_test_draw)
     w.input_with(mut s, .Up { x: 120.0, y: 143.0 }, menu_test_draw, menu_test_on)
     assert match s.menu { .Node { .. } => true, _ => false }
     let _ = w.step_with(s, mut sh, text, menu_test_draw)
     let item_x = anchor.x + 70.0
-    let item_y = anchor.y + anchor.h + 4.0 + 4.0 + 12.0
+    let item_y = anchor.y + anchor.h + 4.0 + 4.0 + 14.0
     w.input_with(mut s, .Down { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
     w.input_with(mut s, .Up { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
     assert s.menu == .None

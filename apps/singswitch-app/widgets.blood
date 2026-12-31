@@ -8,9 +8,9 @@ pub enum ButtonKind { Primary, Secondary, Ghost, Danger, Outline }
 pub const CONTROL_H: f32 = 32.0
 
 /// Body text at the Rust `text_sm` size (0.875rem at the 14pt root).
-pub const TEXT_SM: f32 = 12.25
+pub const TEXT_SM: f32 = 12.5
 /// Caption and metadata text at the Rust `text_xs` size (0.75rem at the 14pt root).
-pub const TEXT_XS: f32 = 10.5
+pub const TEXT_XS: f32 = 11.0
 
 pub fn font(t: Theme, size: f32, weight: u8) -> ui.Font {
     let face = if weight == 0u8 { t.faces.regular } else if weight == 1u8 { t.faces.medium } else if weight == 2u8 { t.faces.bold } else if weight == 4u8 { t.faces.mono_medium } else if weight == 5u8 { t.faces.mono_bold } else { t.faces.mono }
@@ -41,17 +41,24 @@ pub fn ButtonKind.colors(kind: ButtonKind, t: Theme) -> (ui.Color, ui.Color, ui.
 
 /// The shared visual style of a button.
 pub fn button_style<Msg>(mut v: ui.View<Msg>, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32) -> ui.StyleId {
-    let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
+    let (raw_bg, raw_fg, hover, pressed, border, bw) = kind.colors(t)
+    let (bg, fg, opacity): (ui.Color, ui.Color, f32) = if enabled {
+        (raw_bg, raw_fg, 1.0)
+    } else if kind == .Primary {
+        (t.muted(), t.muted_fg(), 1.0)
+    } else {
+        (raw_bg, raw_fg, 0.5)
+    }
     let size = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
     let base = ui.Style {
-        font: ui.Font.aligned(size, t.faces.regular, .Center)
+        font: font(t, size, if kind == .Primary { 1u8 } else { 0u8 })
         bg: .Some(bg)
         color: .Some(fg)
-        radius: 6.0
+        radius: 7.0
         border_w: bw
         border: .Some(border)
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if enabled { 1.0 } else { 0.45 }
+        opacity
     }
     if enabled {
         v.style(ui.Style { hover_bg: .Some(hover), pressed_bg: .Some(pressed), ..base })
@@ -60,12 +67,14 @@ pub fn button_style<Msg>(mut v: ui.View<Msg>, kind: ButtonKind, t: Theme, enable
     }
 }
 
-/// Horizontal padding for a gpui-component button of height `h` (xsmall, small/medium).
+/// Horizontal padding for a button of height `h`.
 pub fn button_pad_x(h: f32) -> f32 {
-    if h <= 22.0 { 4.0 } else if h <= 24.0 { 8.0 } else { 10.0 }
+    if h <= 22.0 { 6.0 } else if h <= 28.0 { 10.0 } else { 12.0 }
 }
 
-/// A push button. Disabled buttons keep their shape at reduced opacity and send nothing.
+/// A push button. Rendered as a centered row so single-line labels sit on the exact optical
+/// midline regardless of font ascender/descender metrics (Blood's `button_box` top-anchors
+/// fixed-height labels with zero vertical padding).
 pub fn button<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonKind, t: Theme, enabled: bool, move msg: Msg) {
     button_sized(mut v, key, text, kind, t, enabled, CONTROL_H, msg)
 }
@@ -73,51 +82,65 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonKind, t
 pub fn button_sized<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, move msg: Msg) {
     let pad_x = button_pad_x(h)
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
-    let st = button_style(mut v, kind, t, enabled, h, pad_x)
-    if !enabled {
-        let _ = move msg
-        v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
-            v.describe(ui.DISABLED, text)
-            let fg = kind.colors(t).1
-            let lst = v.style(ui.Style { font: ui.Font.aligned(size, t.faces.regular, .Center), color: .Some(fg) })
-            v.text("label", text, lst)
-        }
-        return
+    let weight: u8 = if kind == .Primary { 1u8 } else { 0u8 }
+    let (raw_bg, raw_fg, hover, pressed, border, bw) = kind.colors(t)
+    let (bg, fg, opacity): (ui.Color, ui.Color, f32) = if enabled {
+        (raw_bg, raw_fg, 1.0)
+    } else if kind == .Primary {
+        (t.muted(), t.muted_fg(), 1.0)
+    } else {
+        (raw_bg, raw_fg, 0.5)
     }
-    let id = v.scope_id().child(key)
-    let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(size, t.faces.regular, .Center)
+        font: font(t, size, weight)
         bg: .Some(bg)
         color: .Some(fg)
-        radius: 6.0
-        border_w: bw
-        border: .Some(border)
-        hover_bg: .Some(hover)
-        pressed_bg: .Some(pressed)
-        focus_for: id
-        pad: ui.Insets.xy(pad_x, 0.0)
-    })
-    v.button_box(key, text, .Hug, .Fixed { pt: h }, st, move msg)
-}
-
-/// A button with a Lucide glyph before its label.
-pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, move msg: Msg) {
-    let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
-    let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
-    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 16.0 }
-    let gap: f32 = if h <= 22.0 { 4.0 } else { 8.0 }
-    let st = v.style(ui.Style {
-        font: font(t, size, 0u8)
-        bg: .Some(bg)
-        color: .Some(fg)
-        radius: 6.0
+        radius: 7.0
         border_w: bw
         border: .Some(border)
         hover_bg: if enabled { .Some(hover) } else { .None }
         pressed_bg: if enabled { .Some(pressed) } else { .None }
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if enabled { 1.0 } else { 0.45 }
+        opacity
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+        if enabled {
+            v.describe(0u8, text)
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+            v.describe(ui.DISABLED, text)
+        }
+        let lst = v.style(ui.Style { font: font(t, size, weight), color: .Some(fg), text_trim: .Cap })
+        v.text("label", text, lst)
+    }
+}
+
+/// A button with a Lucide glyph before its label.
+pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, move msg: Msg) {
+    let (raw_bg, raw_fg, hover, pressed, border, bw) = kind.colors(t)
+    let (bg, fg, opacity): (ui.Color, ui.Color, f32) = if enabled {
+        (raw_bg, raw_fg, 1.0)
+    } else if kind == .Primary {
+        (t.muted(), t.muted_fg(), 1.0)
+    } else {
+        (raw_bg, raw_fg, 0.5)
+    }
+    let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
+    let weight: u8 = if kind == .Primary { 1u8 } else { 0u8 }
+    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 14.0 }
+    let gap: f32 = if h <= 22.0 { 4.0 } else { 6.0 }
+    let st = v.style(ui.Style {
+        font: font(t, size, weight)
+        bg: .Some(bg)
+        color: .Some(fg)
+        radius: 7.0
+        border_w: bw
+        border: .Some(border)
+        hover_bg: if enabled { .Some(hover) } else { .None }
+        pressed_bg: if enabled { .Some(pressed) } else { .None }
+        pad: ui.Insets.xy(pad_x, 0.0)
+        opacity
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, min_w, gap, align: .Center, justify: .Center }) { mut v =>
         if enabled { v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
@@ -125,35 +148,43 @@ pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
-        let lst = v.style(ui.Style { font: font(t, size, 0u8), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, size, weight), color: .Some(fg), text_trim: .Cap })
         v.text("label", text, lst)
     }
 }
 
 /// An icon+label button presenting a floating menu anchored to its own rect.
 pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, menu: Menu) {
-    let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
+    let (raw_bg, raw_fg, hover, pressed, border, bw) = kind.colors(t)
+    let (bg, fg, opacity): (ui.Color, ui.Color, f32) = if enabled {
+        (raw_bg, raw_fg, 1.0)
+    } else if kind == .Primary {
+        (t.muted(), t.muted_fg(), 1.0)
+    } else {
+        (raw_bg, raw_fg, 0.5)
+    }
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
-    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 16.0 }
-    let gap: f32 = if h <= 22.0 { 4.0 } else { 8.0 }
+    let weight: u8 = if kind == .Primary { 1u8 } else { 0u8 }
+    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 14.0 }
+    let gap: f32 = if h <= 22.0 { 4.0 } else { 6.0 }
     let st = v.style(ui.Style {
-        font: font(t, size, 0u8)
+        font: font(t, size, weight)
         bg: .Some(bg)
         color: .Some(fg)
-        radius: 6.0
+        radius: 7.0
         border_w: bw
         border: .Some(border)
         hover_bg: if enabled { .Some(hover) } else { .None }
         pressed_bg: if enabled { .Some(pressed) } else { .None }
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if enabled { 1.0 } else { 0.45 }
+        opacity
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, min_w, gap, align: .Center, justify: .Center }) { mut v =>
         let ist = v.style(ui.Style { color: .Some(fg) })
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
-        let lst = v.style(ui.Style { font: font(t, size, 0u8), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, size, weight), color: .Some(fg), text_trim: .Cap })
         v.text("label", text, lst)
         if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
     }
@@ -292,50 +323,47 @@ pub fn segmented_icons<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], symbol
     let shell = v.style(ui.Style {
         radius: 8.0
         bg: .Some(t.muted())
-        border_w: 1.0
-        border: .Some(t.border())
-        pad: ui.Insets.all(2.0)
+        border_w: if t.dark { 1.0 } else { 0.0 }
+        border: .Some(t.border().with_alpha(0.75))
+        pad: ui.Insets.all(3.0)
     })
-    v.row(key, ui.Box { style: shell, w: .Hug, h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: shell, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
         for i in 0u64..labels.len {
             let selected = i == choice
             let st = v.style(ui.Style {
-                font: font(t, 13.0, if selected { 1u8 } else { 0u8 })
+                font: font(t, TEXT_SM, if selected { 1u8 } else { 0u8 })
                 radius: 6.0
                 bg: .Some(if selected { t.surface() } else { ui.Color.clear() })
                 hover_bg: if selected { .None } else { .Some(t.secondary_hover().with_alpha(0.65)) }
                 color: .Some(if selected { t.fg() } else { t.muted_fg() })
-                border_w: if selected { 1.0 } else { 0.0 }
+                border_w: if selected && t.dark { 1.0 } else { 0.0 }
                 border: .Some(t.border())
-                pad: ui.Insets.xy(10.0, 0.0)
+                shadow_blur: if selected && !t.dark { 4.0 } else { 0.0 }
+                shadow_dy: if selected && !t.dark { 1.0 } else { 0.0 }
+                shadow_alpha: if selected && !t.dark { 0.08 } else { 0.0 }
+                pad: ui.Insets.xy(11.0, 0.0)
             })
             let label = labels[i].clone()
-            if i < symbols.len && symbols[i] != .None {
-                v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            let has_icon = i < symbols.len && symbols[i] != .None
+            if has_icon {
+                v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(pick(i))
                     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
                     let ic = if selected { t.primary() } else { t.muted_fg() }
                     let ist = v.style(ui.Style { color: .Some(ic) })
                     v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        icon(mut v, "icon", symbols[i], 14.0, ic)
+                        icon(mut v, "icon", symbols[i], 13.5, ic)
                     }
-                    let lst = v.style(ui.Style { font: font(t, 13.0, if selected { 1u8 } else { 0u8 }), color: .Some(if selected { t.fg() } else { t.muted_fg() }) })
+                    let lst = v.style(ui.Style { font: font(t, TEXT_SM, if selected { 1u8 } else { 0u8 }), color: .Some(if selected { t.fg() } else { t.muted_fg() }), text_trim: .Cap })
                     v.text("label", label, lst)
                 }
             } else {
-                let id = v.scope_id().child(label)
-                let bst = v.style(ui.Style {
-                    font: font(t, 13.0, if selected { 1u8 } else { 0u8 })
-                    radius: 6.0
-                    bg: .Some(if selected { t.surface() } else { ui.Color.clear() })
-                    hover_bg: if selected { .None } else { .Some(t.secondary_hover().with_alpha(0.65)) }
-                    color: .Some(if selected { t.fg() } else { t.muted_fg() })
-                    border_w: if selected { 1.0 } else { 0.0 }
-                    border: .Some(t.border())
-                    focus_for: id
-                })
-                v.button_box(label, labels[i], .Hug, .Fixed { pt: 28.0 }, bst, pick(i))
-                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.row(label.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(pick(i))
+                    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label.clone())
+                    let lst = v.style(ui.Style { font: font(t, TEXT_SM, if selected { 1u8 } else { 0u8 }), color: .Some(if selected { t.fg() } else { t.muted_fg() }), text_trim: .Cap })
+                    v.text("label", label, lst)
+                }
             }
         }
     }
@@ -356,8 +384,8 @@ priv fn text_input_with<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: st
         bg: .Some(bg)
         border_w: 1.0
         border: .Some(t.input())
-        radius: 6.0
-        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+        radius: 7.0
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }
     })
     v.row(key, ui.Box { style: box_st, w, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
         let fst = v.style(ui.Style {
@@ -369,7 +397,7 @@ priv fn text_input_with<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: st
             caret_ink: .Some(t.caret())
         })
         let clear: Option<Msg> = if !value.is_empty() { .Some(send("")) } else { .None }
-        v.field("field", name, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: h }, style: fst }, send)
+        v.field("field", name, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: h - 2.0 }, style: fst }, send)
         if clear is .Some(msg) {
             icon_button_sized(mut v, "clear", .Close, "Clear", t, true, t.muted_fg(), 20.0, msg)
         }
@@ -411,66 +439,67 @@ pub fn warning_tag<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
     v.text_box(key, text, .Hug, .Hug, st)
 }
 
-/// A floating popover surface: surface fill, rounded corners, hairline edge and a soft shadow.
+/// A floating popover surface: overlay layer, crisp hairline edge, and soft shadow.
+/// Keeps geometry immediate (no `enter_dy` slide) so hit rects match pixels on frame 0.
 pub fn menu_panel<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, width: f32, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
         bg: .Some(t.surface())
-        border_w: if t.dark { 1.0 } else { 0.0 }
-        border: .Some(t.border())
-        radius: 8.0
+        border_w: 1.0
+        border: .Some(t.border().with_alpha(if t.dark { 1.0 } else { 0.85 }))
+        radius: 10.0
         pad: ui.Insets.all(4.0)
-        shadow_blur: 18.0
-        shadow_dy: 6.0
-        shadow_alpha: if t.dark { 0.42 } else { 0.16 }
-        fade_enter: true
-        fade_exit: true
-        enter_dy: 4.0
+        shadow_blur: 22.0
+        shadow_dy: 8.0
+        shadow_alpha: if t.dark { 0.50 } else { 0.16 }
     })
-    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug, gap: 2.0 }) { mut v =>
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug, gap: 1.0 }) { mut v =>
         body(mut v)
     }
 }
 
-/// One row inside a menu panel. `leading` (0 or 1) reserves the 12 pt icon/check slot for the
-/// whole menu, as gpui-component's PopupMenu does when any item carries an icon or check.
+/// One row inside a menu panel. `leading` (0 or 1) reserves the 14 pt icon/check slot for the
+/// whole menu so every label aligns on one left edge.
 pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, text: str, glyph: IconName, mode: u8, leading: u8, enabled: bool, t: Theme, move msg: Msg) {
     // mode: 0 normal, 1 checked, 2 destructive.
     let checked = mode == 1u8 || mode == 3u8
     let destructive = mode == 2u8
     let fg = if !enabled { t.muted_fg() } else if destructive { t.danger() } else { t.fg() }
+    let icon_fg = if !enabled { t.muted_fg() } else if destructive { t.danger() } else if checked { t.primary() } else { t.muted_fg() }
     let st = v.style(ui.Style {
         font: font(t, TEXT_SM, 0u8)
         bg: .Some(ui.Color.clear())
-        hover_bg: if enabled { .Some(t.accent()) } else { .None }
-        hover_color: if enabled { .Some(t.accent_fg()) } else { .None }
+        hover_bg: if enabled { .Some(if destructive { t.danger_bg() } else { t.accent() }) } else { .None }
+        hover_color: if enabled { .Some(if destructive { t.danger_fg() } else { t.accent_fg() }) } else { .None }
         color: .Some(fg)
         radius: 6.0
-        pad: ui.Insets.xy(7.0, 0.0)
+        pad: ui.Insets.xy(10.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.75 }, gap: 4.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
         if enabled { v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
         if leading != 0u8 {
             if glyph != .None || checked {
                 let shown_icon = if glyph != .None { glyph } else { IconName.Check }
-                let ist = v.style(ui.Style { color: .Some(fg) })
-                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    icon(mut v, "icon", shown_icon, 12.0, fg)
+                let ist = v.style(ui.Style { color: .Some(icon_fg) })
+                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    icon(mut v, "icon", shown_icon, 13.5, icon_fg)
                 }
             } else {
-                v.spacer("glyph_pad", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
+                v.spacer("glyph_pad", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
             }
         }
-        let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, TEXT_SM, if checked { 1u8 } else { 0u8 }), color: .Some(fg), text_trim: .Cap })
         v.text_box("label", text, .Fill, .Hug, lst)
     }
 }
 
-/// A 2 pt rule with 2 pt above and below; panel gaps add the remaining 2 pt each side.
+/// A 1 pt rule with 4 pt breathing room above and below inside menus.
 pub fn menu_separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 2.0 } })
-    v.col(key, ui.Box { h: .Fixed { pt: 6.0 }, style: pad, w: .Fill }) { mut v =>
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 4.0 } })
+    v.col(key, ui.Box { h: .Fixed { pt: 9.0 }, style: pad, w: .Fill }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(t.border()) })
-        v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 2.0 } })
+        v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
     }
 }
 
@@ -523,8 +552,8 @@ pub fn search_input<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, value:
         bg: .Some(t.surface())
         border_w: 1.0
         border: .Some(t.input())
-        radius: 6.0
-        pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 }
+        radius: 7.0
+        pad: ui.Insets { left: 10.0, right: 8.0, top: 0.0, bottom: 0.0 }
     })
     v.row(key, ui.Box { style: box_st, w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
         let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
@@ -539,34 +568,36 @@ pub fn search_input<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, value:
             caret_ink: .Some(t.caret())
         })
         let clear: Option<Msg> = if !value.is_empty() { .Some(send("")) } else { .None }
-        v.field("field", placeholder, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: h }, style: fst }, send)
+        v.field("field", placeholder, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: h - 2.0 }, style: fst }, send)
         if clear is .Some(msg) {
             icon_button_sized(mut v, "clear", .Close, "Clear", t, true, t.muted_fg(), 20.0, msg)
         }
     }
 }
 
-/// A secondary dropdown trigger: label on the left, a small caret on the right.
+/// A dropdown trigger: clean surface fill, hairline border, label left, small caret right.
 pub fn dropdown_button(mut v: ui.View<Msg>, key: str, text: str, t: Theme, enabled: bool, h: f32, menu: Menu) {
     dropdown_button_sized(mut v, key, text, t, enabled, h, button_pad_x(h), 0.0, menu)
 }
 
 pub fn dropdown_button_sized(mut v: ui.View<Msg>, key: str, text: str, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, menu: Menu) {
-    let caret_side: f32 = if h <= 24.0 { 14.0 } else { 16.0 }
-    let gap: f32 = if h <= 24.0 { 4.0 } else { 8.0 }
-    let caret_ink = t.fg().with_alpha(0.75)
+    let caret_side: f32 = if h <= 24.0 { 13.0 } else { 14.0 }
+    let gap: f32 = if h <= 24.0 { 6.0 } else { 8.0 }
+    let caret_ink = t.muted_fg()
     let st = v.style(ui.Style {
         font: font(t, TEXT_SM, 0u8)
-        bg: .Some(t.secondary())
-        hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.border())
+        hover_bg: if enabled { .Some(t.muted()) } else { .None }
         pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
         color: .Some(t.fg())
-        radius: 6.0
+        radius: 7.0
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if enabled { 1.0 } else { 0.45 }
+        opacity: if enabled { 1.0 } else { 0.5 }
     })
     v.row(key, ui.Box { style: st, w: .Hug, min_w: min_w, h: .Fixed { pt: h }, gap, align: .Center, justify: .SpaceBetween }) { mut v =>
-        let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.fg()) })
+        let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.fg()), text_trim: .Cap })
         v.text("label", text, lst)
         let ist = v.style(ui.Style { color: .Some(caret_ink) })
         v.row("caret", ui.Box { style: ist, w: .Fixed { pt: caret_side }, h: .Fixed { pt: caret_side }, align: .Center, justify: .Center }) { mut v =>

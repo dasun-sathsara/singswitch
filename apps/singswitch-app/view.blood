@@ -3,7 +3,7 @@
 namespace singswitch_app
 
 /// Space reserved for the native traffic lights in the full-size content view.
-pub const TITLEBAR_H: f32 = 44.0
+pub const TITLEBAR_H: f32 = 46.0
 pub const TRAFFIC_LIGHTS_INSET: f32 = 76.0
 
 /// The Runner `draw` callback.
@@ -107,52 +107,58 @@ priv fn title_bar(s: State, t: Theme, mut v: ui.View<Msg>) {
 priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
     let track = v.style(ui.Style {
         bg: .Some(t.muted())
-        border_w: 1.0
-        border: .Some(t.border())
+        border_w: if t.dark { 1.0 } else { 0.0 }
+        border: .Some(t.border().with_alpha(0.75))
         radius: 8.0
-        pad: ui.Insets.all(2.0)
+        pad: ui.Insets.all(3.0)
     })
-    v.row("nav_track", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.row("nav_track", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
         let errors = s.error_log_count()
         let has_update = s.update.latest.is_some()
         for tab in [Tab.Profiles, Tab.Logs, Tab.Settings] {
             let active = s.tab == tab
             let label_text = tab.title()
             let st = v.style(ui.Style {
-                font: font(t, 13.0, if active { 1u8 } else { 0u8 })
+                font: font(t, TEXT_SM, if active { 1u8 } else { 0u8 })
                 bg: .Some(if active { t.surface() } else { ui.Color.clear() })
                 hover_bg: if active { .None } else { .Some(t.secondary_hover().with_alpha(0.65)) }
                 color: .Some(if active { t.fg() } else { t.muted_fg() })
-                border_w: if active { 1.0 } else { 0.0 }
+                border_w: if active && t.dark { 1.0 } else { 0.0 }
                 border: .Some(t.border())
+                shadow_blur: if active && !t.dark { 4.0 } else { 0.0 }
+                shadow_dy: if active && !t.dark { 1.0 } else { 0.0 }
+                shadow_alpha: if active && !t.dark { 0.08 } else { 0.0 }
                 radius: 6.0
-                pad: ui.Insets.xy(10.0, 0.0)
+                pad: ui.Insets.xy(11.0, 0.0)
             })
-            v.row(label_text.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            v.row(label_text.clone(), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                 v.on_click(.SelectTab { tab })
                 v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label_text.clone())
                 let icon_color = if active { t.primary() } else { t.muted_fg() }
                 let ist = v.style(ui.Style { color: .Some(icon_color) })
                 v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    icon(mut v, "icon", tab.glyph(), 14.0, icon_color)
+                    icon(mut v, "icon", tab.glyph(), 13.5, icon_color)
                 }
-                label(mut v, "label", label_text, t, 13.0, if active { 1u8 } else { 0u8 }, if active { t.fg() } else { t.muted_fg() })
+                let lst = v.style(ui.Style { font: font(t, TEXT_SM, if active { 1u8 } else { 0u8 }), color: .Some(if active { t.fg() } else { t.muted_fg() }), text_trim: .Cap })
+                v.text("label", label_text, lst)
                 if tab == .Logs && errors > 0u64 {
-                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.danger().with_alpha(if t.dark { 0.06 } else { 0.16 })), pad: ui.Insets.xy(5.0, 1.0) })
-                    v.row("errors", ui.Box { style: pill, w: .Hug, h: .Hug }) { mut v =>
+                    let pill = v.style(ui.Style { corners: .Capsule, bg: .Some(t.danger().with_alpha(if t.dark { 0.18 } else { 0.14 })), pad: ui.Insets.xy(5.0, 0.0) })
+                    v.row("errors", ui.Box { style: pill, w: .Hug, min_w: 17.0, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(.SelectTab { tab })
-                        label(mut v, "count", "$errors", t, 11.0, 1u8, t.danger())
+                        let cst = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.danger()), text_trim: .Cap })
+                        v.text("count", "$errors", cst)
                     }
                 }
                 if tab == .Settings && has_update {
-                    let pill = v.style(ui.Style { corners: .Circle, bg: .Some(t.accent()), pad: ui.Insets.xy(6.0, 1.0) })
-                    v.row("update", ui.Box { style: pill, w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                    let pill = v.style(ui.Style { corners: .Capsule, bg: .Some(t.accent()), pad: ui.Insets.xy(6.0, 0.0) })
+                    v.row("update", ui.Box { style: pill, w: .Hug, h: .Fixed { pt: 18.0 }, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(.SelectTab { tab })
                         let ust = v.style(ui.Style { color: .Some(t.accent_fg()) })
                         v.row("icon", ui.Box { style: ust, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, align: .Center, justify: .Center }) { mut v =>
                             icon(mut v, "glyph", .CloudDownload, 11.0, t.accent_fg())
                         }
-                        label(mut v, "text", "Update", t, 11.0, 1u8, t.accent_fg())
+                        let tst = v.style(ui.Style { font: font(t, 10.5, 1u8), color: .Some(t.accent_fg()), text_trim: .Cap })
+                        v.text("text", "Update", tst)
                     }
                 }
             }
@@ -162,15 +168,18 @@ priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
 
 priv fn connection_indicator(s: State, t: Theme, mut v: ui.View<Msg>) {
     let color = state_color(s, t)
-    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), corners: .Capsule, pad: ui.Insets.xy(8.0, 0.0) })
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), corners: .Capsule, pad: ui.Insets.xy(10.0, 0.0) })
     v.row("connection_indicator", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center }) { mut v =>
         dot(mut v, "dot", color, 6.0)
-        label(mut v, "label", s.status_label(), t, 12.0, 1u8, t.fg())
+        let lst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.fg()), text_trim: .Cap })
+        v.text("label", s.status_label(), lst)
         if s.status is .Some(st) {
             if st.running {
                 if s.live_profile() is .Some(name) {
-                    label(mut v, "sep", "·", t, 12.0, 0u8, t.muted_fg())
-                    label(mut v, "profile", clip(name, 20u64), t, 12.0, 0u8, t.muted_fg())
+                    let sst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+                    v.text("sep", "·", sst)
+                    let pst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+                    v.text("profile", clip(name, 20u64), pst)
                 }
             }
         }
@@ -184,9 +193,7 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     let scrim = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.58 } else { 0.30 }))
-        fade_enter: true
-        fade_exit: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.62 } else { 0.36 }))
     })
     v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseDialog)
@@ -197,7 +204,7 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
             let width: f32 = match s.dialog {
                 .Add { mode: .New } => 420.0
                 .Add { mode: .Url } => 480.0
-                .Add { mode: .Link } => 520.0
+                .Add { mode: .Link } => 500.0
                 .ConfirmDelete { .. } => 420.0
                 .ConfirmSaveDraft { .. } => 420.0
                 .None => 420.0
@@ -206,18 +213,15 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
                 overlay: true
                 blocks_input: true
                 bg: .Some(t.surface())
-                border_w: if t.dark { 1.0 } else { 0.0 }
-                border: .Some(t.border())
-                radius: 12.0
-                pad: ui.Insets.all(20.0)
-                shadow_blur: 34.0
-                shadow_dy: 12.0
-                shadow_alpha: if t.dark { 0.50 } else { 0.20 }
-                fade_enter: true
-                fade_exit: true
-                enter_dy: 8.0
+                border_w: 1.0
+                border: .Some(t.border().with_alpha(if t.dark { 1.0 } else { 0.8 }))
+                radius: 14.0
+                pad: ui.Insets.all(22.0)
+                shadow_blur: 36.0
+                shadow_dy: 14.0
+                shadow_alpha: if t.dark { 0.56 } else { 0.22 }
             })
-            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, h: .Hug, gap: 12.0 }) { mut v =>
+            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, h: .Hug, gap: 14.0 }) { mut v =>
                 v.describe_dialog()
                 match s.dialog {
                     .Add { mode } => add_dialog(s, t, mode, mut v)

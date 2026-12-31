@@ -403,3 +403,31 @@ test "settings pills, switches, endpoint save, update, and path copy respond" {
     assert !s2.effects.is_empty()
 }
 
+test "menus stay open on release and click items under full motion" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    scene.prefer(.Full)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let trigger = click_content().child("connections").child("library_wrap").child("library_header").child("add_actions").child("add_profile")
+    let .Some(tr) = scene.rect_of(trigger) else { assert false; return }
+    let tx = tr.x + tr.w * 0.5
+    let ty = tr.y + tr.h * 0.5
+    scene.input_with(mut s, .Move { x: tx, y: ty }, tap_draw, tap_on)
+    scene.input_with(mut s, .Down { x: tx, y: ty }, tap_draw, tap_on)
+    assert match s.menu { .Add => true, _ => false }
+    scene.input_with(mut s, .Up { x: tx, y: ty }, tap_draw, tap_on)
+    assert match s.menu { .Add => true, _ => false }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let .Some(item) = scene.rect_of(menu_id("add_link")) else { assert false; return }
+    let ix = item.x + item.w * 0.5
+    let iy = item.y + item.h * 0.5
+    scene.input_with(mut s, .Move { x: ix, y: iy }, tap_draw, tap_on)
+    scene.input_with(mut s, .Down { x: ix, y: iy }, tap_draw, tap_on)
+    scene.input_with(mut s, .Up { x: ix, y: iy }, tap_draw, tap_on)
+    assert s.menu == .None
+    assert match s.dialog { .Add { mode: .Link } => true, _ => false }
+}
+

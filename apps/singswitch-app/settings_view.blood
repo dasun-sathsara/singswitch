@@ -8,10 +8,10 @@ pub const SYNC_CHOICES: [u32; 5] = [0u32, 15u32, 60u32, 360u32, 1440u32]
 pub const SPEED_CHOICES: [u64; 4] = [1_048_576u64, 4_194_304u64, 16_777_216u64, 67_108_864u64]
 
 pub fn settings_view(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let outer = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+    let outer = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     v.col("settings_stage", ui.Box { style: outer, w: .Fill, h: .Fill }) { mut v =>
         v.scroll("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("settings_col", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.col("settings_col", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
                 v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                     label(mut v, "title", "Settings", t, 16.0, 1u8, t.fg())
                     let bar = v.style(ui.Style { bg: .Some(t.border()) })
@@ -29,7 +29,7 @@ pub fn settings_view(s: State, t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn card(mut v: ui.View<Msg>, key: str, t: Theme, gap: f32, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, pad: ui.Insets.all(12.0), clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.border()), radius: 12.0, pad: ui.Insets.all(16.0), clip_children: true })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: gap }) { mut v =>
         body(mut v)
     }
@@ -115,7 +115,7 @@ priv fn endpoint_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, descri
         v.row("input_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             text_input_h(mut v, "field", title, value, .Fill, false, 32.0, t, send)
             if dirty {
-                button_sized(mut v, "save", "Save", .Secondary, t, true, 24.0, move save)
+                button_sized(mut v, "save", "Save", .Secondary, t, true, 28.0, move save)
             }
         }
     }
@@ -137,7 +137,7 @@ priv fn speed_size_row(s: State, t: Theme, mut v: ui.View<Msg>) {
                 label(mut v, "title", "Download sample size", t, TEXT_SM, 1u8, t.fg())
                 label(mut v, "desc", "Larger samples are steadier but use more data.", t, TEXT_XS, 0u8, t.muted_fg())
             }
-            dropdown_button_sized(mut v, "size", speed_label(s.settings.speed_test_bytes), t, true, 26.0, 8.0, 90.0, .SpeedBytes)
+            dropdown_button_sized(mut v, "size", speed_label(s.settings.speed_test_bytes), t, true, 28.0, 10.0, 96.0, .SpeedBytes)
         }
     }
 }
@@ -162,7 +162,7 @@ priv fn auto_sync_row(s: State, t: Theme, mut v: ui.View<Msg>) {
                     label(mut v, "title", "Sync remote profiles", t, TEXT_SM, 1u8, t.fg())
                     label(mut v, "desc", "Re-fetch subscriptions in the background. The service only restarts when a profile actually changes.", t, TEXT_XS, 0u8, t.muted_fg())
                 }
-                dropdown_button_sized(mut v, "sync", sync_label(s.settings.auto_sync_interval_minutes), t, true, 26.0, 8.0, 130.0, .AutoSync)
+                dropdown_button_sized(mut v, "sync", sync_label(s.settings.auto_sync_interval_minutes), t, true, 28.0, 10.0, 148.0, .AutoSync)
             }
         }
     }
@@ -231,10 +231,10 @@ priv fn update_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             }
             v.row("update_buttons", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let check_label = if checking { "Checking…" } else { "Check now" }
-                button_sized(mut v, "check_update", check_label, .Secondary, t, !busy && !checking && !installing, 24.0, .CheckUpdate)
+                button_sized(mut v, "check_update", check_label, .Secondary, t, !busy && !checking && !installing, 28.0, .CheckUpdate)
                 if has_update || installing {
                     let install_label = if installing { "Installing…" } else { "Install" }
-                    button_sized(mut v, "install_update", install_label, .Primary, t, !busy && !checking && can_install && !installing, 24.0, .InstallUpdate)
+                    button_sized(mut v, "install_update", install_label, .Primary, t, !busy && !checking && can_install && !installing, 28.0, .InstallUpdate)
                 }
             }
         }
@@ -264,14 +264,14 @@ priv fn paths_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             let (name, value) = paths[i].clone()
             v.col("path_row_wrap_${i}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                 hairline_alpha(mut v, "rule", t, 0.4)
-                let rowpad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } })
+                let rowpad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 6.0 } })
                 v.row("path_row_${i}", ui.Box { style: rowpad, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                     let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(t.muted_fg()) })
                     v.text_box("label", name, .Fixed { pt: 160.0 }, .Hug, lst)
                     let vst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
                     v.text_box("value", clip(value, 84u64), .Fill, .Hug, vst)
                     let copy_text = value.clone()
-                    icon_button_sized(mut v, "copy", .Copy, "Copy path", t, true, t.fg(), 24.0, .Copy { text: copy_text })
+                    icon_button_sized(mut v, "copy", .Copy, "Copy path", t, true, t.muted_fg(), 24.0, .Copy { text: copy_text })
                 }
             }
         }

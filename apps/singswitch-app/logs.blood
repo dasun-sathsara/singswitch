@@ -44,7 +44,7 @@ priv fn logs_header(s: State, t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
     v.col("toolbar_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             search_input(mut v, "log_search", "Filter logs…", s.logs.search, 220.0, 32.0, t) { move text => Msg.LogSearch { text } }
@@ -52,7 +52,8 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
             v.spacer("spacer", .Fill, .Fixed { pt: 1.0 })
             v.row("follow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 toggle(mut v, "follow_switch", "Follow logs", s.logs.follow, t, { next => Msg.SetLogFollow { on: next } })
-                label(mut v, "follow_label", if s.logs.follow { "Following" } else { "Paused" }, t, TEXT_XS, 1u8, t.fg())
+                let flst = v.style(ui.Style { font: font(t, TEXT_XS, 1u8), color: .Some(t.fg()), text_trim: .Cap })
+                v.text("follow_label", if s.logs.follow { "Following" } else { "Paused" }, flst)
             }
             let records = visible_logs(s)
             let total = active_logs(s).len()
@@ -62,21 +63,21 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
                 corners: .Capsule
                 border_w: 1.0
                 border: .Some(t.border())
-                bg: .Some(t.subtle_pill_bg())
-                pad: ui.Insets.xy(8.0, 0.0)
+                bg: .Some(t.muted())
+                pad: ui.Insets.xy(9.0, 0.0)
             })
-            v.row("count_pill", ui.Box { style: pill, w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
-                let cst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.fg().with_alpha(0.8)) })
-                v.text_box("count", count_text, .Hug, .Hug, cst)
+            v.row("count_pill", ui.Box { style: pill, w: .Hug, min_w: 28.0, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                let cst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg()), text_trim: .Cap })
+                v.text("count", count_text, cst)
             }
-            button_sized(mut v, "clear", "Clear", .Ghost, t, total > 0u64 && !s.logs.reloading, 32.0, .ClearLogs)
-            icon_button_sized(mut v, "reload", .RefreshCw, "Reload from disk", t, !s.logs.reloading, t.fg(), 32.0, .ReloadLogs)
+            button_sized(mut v, "clear", "Clear", .Ghost, t, total > 0u64 && !s.logs.reloading, 30.0, .ClearLogs)
+            icon_button_sized(mut v, "reload", .RefreshCw, "Reload from disk", t, !s.logs.reloading, t.muted_fg(), 30.0, .ReloadLogs)
             let copy_text = ""
             for i in 0u64..records.len() {
                 if i > 0u64 { copy_text.push("\n") }
                 copy_text.push(records[i].text.clone())
             }
-            icon_button_sized(mut v, "copy_filtered", .Copy, "Copy filtered lines", t, shown > 0u64, t.fg(), 32.0, .Copy { text: copy_text })
+            icon_button_sized(mut v, "copy_filtered", .Copy, "Copy filtered lines", t, shown > 0u64, t.muted_fg(), 30.0, .Copy { text: copy_text })
         }
     }
 }
@@ -161,7 +162,7 @@ priv fn log_row(s: State, t: Theme, r: LogRecord, i: u64, mut v: ui.View<Msg>) {
     let (tag, tone_ix) = level_tag(r.level)
     let tone = if tone_ix == 0u8 { t.danger() } else if tone_ix == 1u8 { t.warning() } else { t.muted_fg() }
     let id = r.id
-    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 22.0 }, gap: 0.0, align: .Center }) { mut v =>
+    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 24.0 }, gap: 0.0, align: .Center }) { mut v =>
         v.on_click(.SelectLogLine { id })
         if selected {
             let edge = v.style(ui.Style { bg: .Some(t.ring()) })

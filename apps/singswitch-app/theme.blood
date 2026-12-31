@@ -128,8 +128,8 @@ pub fn Theme.muted(t: Theme) -> ui.Color { rgb(t.c.muted) }
 pub fn Theme.muted_fg(t: Theme) -> ui.Color { rgb(t.c.muted_foreground) }
 pub fn Theme.border(t: Theme) -> ui.Color { rgb(t.c.border) }
 pub fn Theme.input(t: Theme) -> ui.Color { rgb(t.c.input) }
-/// The Input component background: page background in light, translucent input ink in dark.
-pub fn Theme.input_bg(t: Theme) -> ui.Color { if t.dark { t.input().with_alpha(0.24) } else { t.bg() } }
+/// The Input component background: crisp surface in light, subtle inset in dark.
+pub fn Theme.input_bg(t: Theme) -> ui.Color { if t.dark { rgb(t.c.background).with_alpha(0.65) } else { t.surface() } }
 pub fn Theme.surface(t: Theme) -> ui.Color { rgb(t.c.popover) }
 pub fn Theme.sidebar(t: Theme) -> ui.Color { rgb(t.c.title_bar) }
 pub fn Theme.secondary(t: Theme) -> ui.Color { rgb(t.c.secondary) }
@@ -169,228 +169,228 @@ pub fn Theme.tint(t: Theme, c: ui.Color, alpha: f32) -> ui.Color { ui.Color.over
 
 priv fn aster_light() -> Colors {
     Colors {
-        background: 0xF3F4FBu32
-        foreground: 0x14172Bu32
-        muted: 0xE7E9F6u32
-        muted_foreground: 0x4E5670u32
-        border: 0xCCD1E6u32
-        input: 0x8791B2u32
-        secondary: 0xE4E7F6u32
-        secondary_foreground: 0x14172Bu32
-        secondary_hover: 0xD8DCF0u32
-        secondary_active: 0xC9CEE9u32
+        background: 0xF4F5F8u32
+        foreground: 0x111520u32
+        muted: 0xEAECF2u32
+        muted_foreground: 0x525B6Eu32
+        border: 0xDFE3ECu32
+        input: 0xC9D0DEu32
+        secondary: 0xECEEF4u32
+        secondary_foreground: 0x111520u32
+        secondary_hover: 0xE2E5EEu32
+        secondary_active: 0xD5DAE6u32
         warning_foreground: 0xFFFFFFu32
         popover: 0xFFFFFFu32
-        popover_foreground: 0x14172Bu32
-        title_bar: 0xECEEF9u32
-        title_bar_border: 0xCCD1E6u32
-        accent: 0xE6E7FFu32
-        accent_foreground: 0x3730A3u32
-        primary: 0x4F46E5u32
-        primary_hover: 0x4338CAu32
-        primary_active: 0x3730A3u32
+        popover_foreground: 0x111520u32
+        title_bar: 0xEFF1F5u32
+        title_bar_border: 0xDFE3ECu32
+        accent: 0xECEFFEu32
+        accent_foreground: 0x3340A3u32
+        primary: 0x4452C4u32
+        primary_hover: 0x3845ADu32
+        primary_active: 0x2F3A94u32
         primary_foreground: 0xFFFFFFu32
         success: 0x15803Du32
-        warning: 0xA6540Bu32
-        danger: 0xC81E3Au32
+        warning: 0xA15308u32
+        danger: 0xBE1E36u32
         button_danger: 0xFDE8ECu32
-        button_danger_hover: 0xFBDAE1u32
-        button_danger_active: 0xF8CBD5u32
-        button_danger_foreground: 0xA4132Bu32
-        ring: 0x5B5FEFu32
-        selection: 0xDFE0FFu32
-        caret: 0x4338CAu32
-        switch: 0x7E88A8u32
+        button_danger_hover: 0xFBD9DFu32
+        button_danger_active: 0xF7C7D0u32
+        button_danger_foreground: 0x9E1328u32
+        ring: 0x4F5FD1u32
+        selection: 0xE2E7FDu32
+        caret: 0x3845ADu32
+        switch: 0xA5AEBFu32
         switch_thumb: 0xFFFFFFu32
     }
 }
 
 priv fn aster_dark() -> Colors {
     Colors {
-        background: 0x0D0F1Au32
-        foreground: 0xF1F2FBu32
-        muted: 0x1B1F33u32
-        muted_foreground: 0xA2A9C4u32
-        border: 0x2D3350u32
-        input: 0x5B668Au32
-        secondary: 0x1E233Au32
-        secondary_foreground: 0xF1F2FBu32
-        secondary_hover: 0x282F4Du32
-        secondary_active: 0x343D62u32
+        background: 0x0E1016u32
+        foreground: 0xEFF1F7u32
+        muted: 0x1B1F2Au32
+        muted_foreground: 0x9099ADu32
+        border: 0x262C3Bu32
+        input: 0x353D52u32
+        secondary: 0x1F2432u32
+        secondary_foreground: 0xEFF1F7u32
+        secondary_hover: 0x282E3Fu32
+        secondary_active: 0x31394Eu32
         warning_foreground: 0x1A1308u32
-        popover: 0x141827u32
-        popover_foreground: 0xF1F2FBu32
-        title_bar: 0x101322u32
-        title_bar_border: 0x252B43u32
-        accent: 0x232447u32
-        accent_foreground: 0xC7C9FFu32
-        primary: 0x818CF8u32
-        primary_hover: 0x9BA3FFu32
-        primary_active: 0xB4BAFFu32
-        primary_foreground: 0x111331u32
-        success: 0x4ADE80u32
-        warning: 0xFBBF24u32
-        danger: 0xFB7185u32
-        button_danger: 0x3B1D28u32
-        button_danger_hover: 0x4A2433u32
-        button_danger_active: 0x5A2C3Eu32
+        popover: 0x151821u32
+        popover_foreground: 0xEFF1F7u32
+        title_bar: 0x11141Bu32
+        title_bar_border: 0x222735u32
+        accent: 0x1F2442u32
+        accent_foreground: 0xC7D0FFu32
+        primary: 0x7A8BFFu32
+        primary_hover: 0x91A0FFu32
+        primary_active: 0xA8B4FFu32
+        primary_foreground: 0x0D1022u32
+        success: 0x3DD67Cu32
+        warning: 0xF4B740u32
+        danger: 0xF87185u32
+        button_danger: 0x3B1A24u32
+        button_danger_hover: 0x4A212Eu32
+        button_danger_active: 0x592838u32
         button_danger_foreground: 0xFFC2CCu32
-        ring: 0xA5B4FCu32
-        selection: 0x2C2F61u32
-        caret: 0xB4BAFFu32
-        switch: 0x5A658Au32
-        switch_thumb: 0x111331u32
+        ring: 0x8C9BFFu32
+        selection: 0x242B4Du32
+        caret: 0xA8B4FFu32
+        switch: 0x4A5368u32
+        switch_thumb: 0x0D1022u32
     }
 }
 
 priv fn slate_light() -> Colors {
     Colors {
-        background: 0xEFF7F5u32
-        foreground: 0x0F2424u32
-        muted: 0xE0EEEBu32
-        muted_foreground: 0x3F5C59u32
-        border: 0xC3DAD5u32
-        input: 0x769A94u32
-        secondary: 0xDCEEE9u32
-        secondary_foreground: 0x0F2424u32
-        secondary_hover: 0xCDE6E0u32
-        secondary_active: 0xBBDBD4u32
+        background: 0xF2F5F5u32
+        foreground: 0x111D1Eu32
+        muted: 0xE5ECECu32
+        muted_foreground: 0x4B5F61u32
+        border: 0xD8E2E2u32
+        input: 0xBFCFCFu32
+        secondary: 0xE6EEEEu32
+        secondary_foreground: 0x111D1Eu32
+        secondary_hover: 0xDAE5E5u32
+        secondary_active: 0xCCDADCu32
         warning_foreground: 0xFFFFFFu32
         popover: 0xFFFFFFu32
-        popover_foreground: 0x0F2424u32
-        title_bar: 0xE8F4F1u32
-        title_bar_border: 0xC3DAD5u32
-        accent: 0xD9F4EEu32
+        popover_foreground: 0x111D1Eu32
+        title_bar: 0xECF1F1u32
+        title_bar_border: 0xD8E2E2u32
+        accent: 0xE4F3F1u32
         accent_foreground: 0x115E59u32
         primary: 0x0F766Eu32
         primary_hover: 0x0B615Au32
         primary_active: 0x094F49u32
         primary_foreground: 0xFFFFFFu32
         success: 0x15803Du32
-        warning: 0xA6540Bu32
-        danger: 0xC81E3Au32
+        warning: 0xA15308u32
+        danger: 0xBE1E36u32
         button_danger: 0xFDE8ECu32
-        button_danger_hover: 0xFBDAE1u32
-        button_danger_active: 0xF8CBD5u32
-        button_danger_foreground: 0xA4132Bu32
+        button_danger_hover: 0xFBD9DFu32
+        button_danger_active: 0xF7C7D0u32
+        button_danger_foreground: 0x9E1328u32
         ring: 0x0D9488u32
-        selection: 0xD2EEEAu32
+        selection: 0xD9EEECu32
         caret: 0x115E59u32
-        switch: 0x6F908Au32
+        switch: 0x9CB2B1u32
         switch_thumb: 0xFFFFFFu32
     }
 }
 
 priv fn slate_dark() -> Colors {
     Colors {
-        background: 0x081416u32
-        foreground: 0xEAF7F4u32
-        muted: 0x14282Au32
-        muted_foreground: 0x9ABDB8u32
-        border: 0x234042u32
-        input: 0x4D7375u32
-        secondary: 0x162E30u32
-        secondary_foreground: 0xEAF7F4u32
-        secondary_hover: 0x1F3D40u32
-        secondary_active: 0x2A4F53u32
+        background: 0x0B1112u32
+        foreground: 0xECF4F4u32
+        muted: 0x162224u32
+        muted_foreground: 0x8AA3A6u32
+        border: 0x223134u32
+        input: 0x31464Au32
+        secondary: 0x19272Au32
+        secondary_foreground: 0xECF4F4u32
+        secondary_hover: 0x223438u32
+        secondary_active: 0x2B4146u32
         warning_foreground: 0x1A1308u32
-        popover: 0x0E2022u32
-        popover_foreground: 0xEAF7F4u32
-        title_bar: 0x0B1A1Cu32
-        title_bar_border: 0x1F383Au32
-        accent: 0x123A3Au32
-        accent_foreground: 0xB8F3E8u32
-        primary: 0x5EEAD4u32
-        primary_hover: 0x7FF0DFu32
-        primary_active: 0xA0F5E8u32
-        primary_foreground: 0x042F2Eu32
-        success: 0x4ADE80u32
-        warning: 0xFBBF24u32
-        danger: 0xFB7185u32
-        button_danger: 0x3B1D28u32
-        button_danger_hover: 0x4A2433u32
-        button_danger_active: 0x5A2C3Eu32
+        popover: 0x121B1Du32
+        popover_foreground: 0xECF4F4u32
+        title_bar: 0x0E1617u32
+        title_bar_border: 0x1D2B2Du32
+        accent: 0x132E30u32
+        accent_foreground: 0xA7F0E5u32
+        primary: 0x3AD4BEu32
+        primary_hover: 0x5CE0CDu32
+        primary_active: 0x80EBDCu32
+        primary_foreground: 0x062321u32
+        success: 0x3DD67Cu32
+        warning: 0xF4B740u32
+        danger: 0xF87185u32
+        button_danger: 0x3B1A24u32
+        button_danger_hover: 0x4A212Eu32
+        button_danger_active: 0x592838u32
         button_danger_foreground: 0xFFC2CCu32
-        ring: 0x2DD4BFu32
-        selection: 0x164747u32
-        caret: 0xA0F5E8u32
-        switch: 0x4F7375u32
-        switch_thumb: 0x042F2Eu32
+        ring: 0x3AD4BEu32
+        selection: 0x173A3Du32
+        caret: 0x80EBDCu32
+        switch: 0x3E575Bu32
+        switch_thumb: 0x062321u32
     }
 }
 
 priv fn ember_light() -> Colors {
     Colors {
-        background: 0xFBF5EEu32
-        foreground: 0x2A1810u32
-        muted: 0xF2E6DAu32
-        muted_foreground: 0x6B5145u32
-        border: 0xE0CDBCu32
-        input: 0xA98168u32
-        secondary: 0xF1E3D4u32
-        secondary_foreground: 0x2A1810u32
-        secondary_hover: 0xE8D6C4u32
-        secondary_active: 0xDDC5AFu32
+        background: 0xF7F4F0u32
+        foreground: 0x221814u32
+        muted: 0xEFEAE3u32
+        muted_foreground: 0x63544Bu32
+        border: 0xE4DBD2u32
+        input: 0xD0C3B6u32
+        secondary: 0xF0EAE2u32
+        secondary_foreground: 0x221814u32
+        secondary_hover: 0xE6DDD3u32
+        secondary_active: 0xDACFC2u32
         warning_foreground: 0xFFFFFFu32
         popover: 0xFFFFFFu32
-        popover_foreground: 0x2A1810u32
-        title_bar: 0xF6EBDDu32
-        title_bar_border: 0xE0CDBCu32
-        accent: 0xFCE7D5u32
-        accent_foreground: 0x9A3412u32
-        primary: 0xC2410Cu32
-        primary_hover: 0xA8380Au32
-        primary_active: 0x8C2E08u32
+        popover_foreground: 0x221814u32
+        title_bar: 0xF2EDE6u32
+        title_bar_border: 0xE4DBD2u32
+        accent: 0xFCEBE1u32
+        accent_foreground: 0x96320Bu32
+        primary: 0xBF4310u32
+        primary_hover: 0xA6390Cu32
+        primary_active: 0x8B2F0Au32
         primary_foreground: 0xFFFFFFu32
         success: 0x15803Du32
-        warning: 0xA6540Bu32
-        danger: 0xC81E3Au32
+        warning: 0x9A4E08u32
+        danger: 0xBE1E36u32
         button_danger: 0xFDE8ECu32
-        button_danger_hover: 0xFBDAE1u32
-        button_danger_active: 0xF8CBD5u32
-        button_danger_foreground: 0xA4132Bu32
-        ring: 0xC2410Cu32
-        selection: 0xF6DDC9u32
-        caret: 0xA8380Au32
-        switch: 0x9A8576u32
+        button_danger_hover: 0xFBD9DFu32
+        button_danger_active: 0xF7C7D0u32
+        button_danger_foreground: 0x9E1328u32
+        ring: 0xBF4310u32
+        selection: 0xF6E1D5u32
+        caret: 0xA6390Cu32
+        switch: 0xB3A499u32
         switch_thumb: 0xFFFFFFu32
     }
 }
 
 priv fn ember_dark() -> Colors {
     Colors {
-        background: 0x17100Cu32
-        foreground: 0xFBEFE6u32
-        muted: 0x2C1E16u32
-        muted_foreground: 0xC8AA97u32
-        border: 0x4A3225u32
-        input: 0x84634Fu32
-        secondary: 0x2E1F17u32
-        secondary_foreground: 0xFBEFE6u32
-        secondary_hover: 0x3E2A20u32
-        secondary_active: 0x50372Au32
+        background: 0x13100Eu32
+        foreground: 0xF5EFEAu32
+        muted: 0x231D19u32
+        muted_foreground: 0xAC9C91u32
+        border: 0x302722u32
+        input: 0x453830u32
+        secondary: 0x261F1Bu32
+        secondary_foreground: 0xF5EFEAu32
+        secondary_hover: 0x332A24u32
+        secondary_active: 0x41352Eu32
         warning_foreground: 0x1A1308u32
-        popover: 0x21160Fu32
-        popover_foreground: 0xFBEFE6u32
-        title_bar: 0x1B130Eu32
-        title_bar_border: 0x3C2A20u32
-        accent: 0x47281Au32
-        accent_foreground: 0xFFD1B3u32
-        primary: 0xFB923Cu32
-        primary_hover: 0xFDAA61u32
-        primary_active: 0xFFBE86u32
-        primary_foreground: 0x301303u32
-        success: 0x4ADE80u32
-        warning: 0xFBBF24u32
-        danger: 0xFB7185u32
-        button_danger: 0x3B1D28u32
-        button_danger_hover: 0x4A2433u32
-        button_danger_active: 0x5A2C3Eu32
+        popover: 0x1B1613u32
+        popover_foreground: 0xF5EFEAu32
+        title_bar: 0x161210u32
+        title_bar_border: 0x2B231Eu32
+        accent: 0x332016u32
+        accent_foreground: 0xFFD2B0u32
+        primary: 0xF79248u32
+        primary_hover: 0xFAA667u32
+        primary_active: 0xFCBA88u32
+        primary_foreground: 0x261004u32
+        success: 0x3DD67Cu32
+        warning: 0xF4B740u32
+        danger: 0xF87185u32
+        button_danger: 0x3B1A24u32
+        button_danger_hover: 0x4A212Eu32
+        button_danger_active: 0x592838u32
         button_danger_foreground: 0xFFC2CCu32
-        ring: 0xFB923Cu32
-        selection: 0x4C2B1Bu32
-        caret: 0xFFBE86u32
-        switch: 0x7A5E4Du32
-        switch_thumb: 0x301303u32
+        ring: 0xF79248u32
+        selection: 0x3E2619u32
+        caret: 0xFCBA88u32
+        switch: 0x5D4E44u32
+        switch_thumb: 0x261004u32
     }
 }
