@@ -50,8 +50,22 @@ pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
         let dot_c = if s.is_probing() { tone } else if visual == .Connected { t.success() } else { tone }
         let accent_c = if visual == .Connected { t.success() } else if visual == .Broken { t.danger() } else if visual == .Transitioning { t.warning() } else { t.muted_fg().with_alpha(0.4) }
         v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            let accent = v.style(ui.Style { bg: .Some(accent_c), corners: .Capsule })
-            v.rect("accent", ui.Box { style: accent, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 38.0 } })
+            if visual == .Transitioning {
+                // Rust pulses the accent rule's alpha over 900 ms; the canvas breathe runs on
+                // display frames so the pulse stays smooth without a UI ticker.
+                v.canvas("accent", ui.Size { w: 3.0, h: 38.0 }, |mut c, _| {
+                    let st = ui.canvas.StrokeStyle {
+                        width: 3.0
+                        ink: accent_c
+                        caps: ui.CAP_ROUND
+                        drift: .Breathe { period_ns: 450_000_000u64, low: 0.62 }
+                    }
+                    c.line(ui.canvas.Pt.new(1.5, 1.5), ui.canvas.Pt.new(1.5, 36.5), st)
+                })
+            } else {
+                let accent = v.style(ui.Style { bg: .Some(accent_c), corners: .Capsule })
+                v.rect("accent", ui.Box { style: accent, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 38.0 } })
+            }
             // LEFT: state tile and identity.
             v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 12.0, align: .Center }) { mut v =>
                 let tile_bg = if visual == .Connected { t.success().with_alpha(0.12) } else if visual == .Broken { t.danger().with_alpha(0.12) } else if visual == .Transitioning { t.warning().with_alpha(0.12) } else { t.muted().with_alpha(0.6) }
@@ -60,7 +74,11 @@ pub fn connection_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                     let glyph = if visual == .Connected { IconName.CircleCheck } else if visual == .Broken { IconName.TriangleAlert } else if visual == .Transitioning { IconName.RotateCw } else { IconName.PowerOff }
                     let ist = v.style(ui.Style { color: .Some(tone) })
                     v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
-                        icon(mut v, "icon", glyph, 18.0, tone)
+                        if visual == .Transitioning && !s.is_probing() {
+                            spinner(mut v, "icon", 18.0, tone, 6.2831855)
+                        } else {
+                            icon(mut v, "icon", glyph, 18.0, tone)
+                        }
                     }
                 }
                 v.col("identity", ui.Box { w: .Fill, min_w: 60.0, gap: 2.0 }) { mut v =>
@@ -427,10 +445,7 @@ priv fn row_actions(s: State, t: Theme, r: ProfileRow, live: bool, selected: boo
                 let st = button_style(mut v, kind, t, false, 26.0, 8.0)
                 v.row("connect_loading", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                     v.describe(ui.DISABLED, label_text)
-                    let ist = v.style(ui.Style { color: .Some(kind.colors(t).1) })
-                    v.row("spinner", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
-                        icon(mut v, "icon", .RotateCw, 12.0, kind.colors(t).1)
-                    }
+                    spinner(mut v, "spinner", 12.0, kind.colors(t).1, 6.2831855)
                     let lst = v.style(ui.Style { font: ui.Font.aligned(TEXT_SM, t.faces.medium, .Center), color: .Some(kind.colors(t).1) })
                     v.text("label", label_text, lst)
                 }

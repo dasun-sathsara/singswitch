@@ -9,3 +9,6 @@
 /target/
 /dist/
 .DS_Store
+
+# Local proprietary fonts (staged by scripts/stage-fonts.sh)
+assets/fonts/FeixenStandard*.ttf

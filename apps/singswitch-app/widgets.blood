@@ -44,7 +44,7 @@ pub fn button_style<Msg>(mut v: ui.View<Msg>, kind: ButtonKind, t: Theme, enable
     let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
     let size = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
     let base = ui.Style {
-        font: ui.Font.aligned(size, t.faces.medium, .Center)
+        font: ui.Font.aligned(size, t.faces.regular, .Center)
         bg: .Some(bg)
         color: .Some(fg)
         radius: 6.0
@@ -62,7 +62,7 @@ pub fn button_style<Msg>(mut v: ui.View<Msg>, kind: ButtonKind, t: Theme, enable
 
 /// Horizontal padding for a gpui-component button of height `h` (xsmall, small/medium).
 pub fn button_pad_x(h: f32) -> f32 {
-    if h <= 22.0 { 4.0 } else if h < 30.0 { 8.0 } else { 10.0 }
+    if h <= 22.0 { 4.0 } else if h <= 24.0 { 8.0 } else { 10.0 }
 }
 
 /// A push button. Disabled buttons keep their shape at reduced opacity and send nothing.
@@ -79,7 +79,7 @@ pub fn button_sized<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonK
         v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
             v.describe(ui.DISABLED, text)
             let fg = kind.colors(t).1
-            let lst = v.style(ui.Style { font: ui.Font.aligned(size, t.faces.medium, .Center), color: .Some(fg) })
+            let lst = v.style(ui.Style { font: ui.Font.aligned(size, t.faces.regular, .Center), color: .Some(fg) })
             v.text("label", text, lst)
         }
         return
@@ -87,7 +87,7 @@ pub fn button_sized<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonK
     let id = v.scope_id().child(key)
     let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(size, t.faces.medium, .Center)
+        font: ui.Font.aligned(size, t.faces.regular, .Center)
         bg: .Some(bg)
         color: .Some(fg)
         radius: 6.0
@@ -105,10 +105,10 @@ pub fn button_sized<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: ButtonK
 pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, move msg: Msg) {
     let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
-    let icon_side: f32 = if h >= 30.0 { 16.0 } else if h > 22.0 { 14.0 } else { 12.0 }
-    let gap: f32 = if h <= 26.0 { 6.0 } else { 8.0 }
+    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 16.0 }
+    let gap: f32 = if h <= 22.0 { 4.0 } else { 8.0 }
     let st = v.style(ui.Style {
-        font: font(t, size, 1u8)
+        font: font(t, size, 0u8)
         bg: .Some(bg)
         color: .Some(fg)
         radius: 6.0
@@ -125,7 +125,7 @@ pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
-        let lst = v.style(ui.Style { font: font(t, size, 1u8), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, size, 0u8), color: .Some(fg) })
         v.text("label", text, lst)
     }
 }
@@ -134,10 +134,10 @@ pub fn icon_label_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, te
 pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, text: str, kind: ButtonKind, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, menu: Menu) {
     let (bg, fg, hover, pressed, border, bw) = kind.colors(t)
     let size: f32 = if h <= 22.0 { TEXT_XS } else { TEXT_SM }
-    let icon_side: f32 = if h >= 30.0 { 16.0 } else if h > 22.0 { 14.0 } else { 12.0 }
-    let gap: f32 = if h <= 26.0 { 6.0 } else { 8.0 }
+    let icon_side: f32 = if h <= 22.0 { 12.0 } else { 16.0 }
+    let gap: f32 = if h <= 22.0 { 4.0 } else { 8.0 }
     let st = v.style(ui.Style {
-        font: font(t, size, 1u8)
+        font: font(t, size, 0u8)
         bg: .Some(bg)
         color: .Some(fg)
         radius: 6.0
@@ -153,7 +153,7 @@ pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
-        let lst = v.style(ui.Style { font: font(t, size, 1u8), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, size, 0u8), color: .Some(fg) })
         v.text("label", text, lst)
         if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
     }
@@ -169,12 +169,12 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, name: st
 }
 
 pub fn icon_side_for(side: f32) -> f32 {
-    if side <= 22.0 { 12.0 } else if side <= 26.0 { 14.0 } else { 16.0 }
+    if side <= 22.0 { 12.0 } else { 16.0 }
 }
 
 pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, name: str, t: Theme, enabled: bool, color: ui.Color, side: f32, move msg: Msg) {
     let st = v.style(ui.Style {
-        radius: 5.0
+        radius: 6.0
         bg: .Some(ui.Color.clear())
         hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
         pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
@@ -195,7 +195,7 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, glyph: IconName, na
 /// An icon-only button that opens a floating menu anchored to its own rect.
 pub fn menu_icon_button_sized(mut v: ui.View<Msg>, key: str, glyph: IconName, name: str, t: Theme, enabled: bool, color: ui.Color, side: f32, menu: Menu) {
     let st = v.style(ui.Style {
-        radius: 5.0
+        radius: 6.0
         bg: .Some(ui.Color.clear())
         hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
         pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
@@ -222,6 +222,25 @@ pub fn dot<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32) {
     v.rect(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } })
 }
 
+/// A rotating 270-degree spinner arc. The canvas drift runs on display frames with no state
+/// ticks, so the spin stays smooth while the main thread is idle.
+pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, side: f32, color: ui.Color, rad_per_s: f32) {
+    let size = if std.f32.is_finite(side) && side > 0.0 { side } else { 16.0 }
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| {
+        let stroke_w = std.num.max<f32>(1.5, size * 0.125)
+        let radius = std.num.max<f32>(0.5, (size - stroke_w) * 0.5)
+        let center = ui.canvas.Pt.new(size * 0.5, size * 0.5)
+        let st = ui.canvas.StrokeStyle {
+            width: stroke_w
+            ink: color
+            caps: ui.CAP_ROUND
+            drift: .Spin { rad_per_s }
+        }
+        c.arc(center, radius, 0.0, 6.2831855 * 0.75, st)
+    })
+    v.decorative()
+}
+
 /// An on/off switch.
 pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, move msg: Msg) {
     let track = v.style(ui.Style {
@@ -235,6 +254,23 @@ pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme,
         v.describe(if on { ui.SELECTED } else { 0u8 }, name)
         let knob = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(t.c.switch_thumb)), animate: true })
         v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } })
+    }
+    v.on_click(move msg)
+}
+
+/// The compact 28x16 switch gpui-component uses for `.small()`.
+pub fn toggle_small<Msg>(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, move msg: Msg) {
+    let track = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if on { t.primary() } else { t.switch_off() })
+        pad: ui.Insets.all(2.0)
+        animate: true
+    })
+    let justify: ui.Justify = if on { .End } else { .Start }
+    v.row(key, ui.Box { style: track, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify }) { mut v =>
+        v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+        let knob = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(t.c.switch_thumb)), animate: true })
+        v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 } })
     }
     v.on_click(move msg)
 }
@@ -298,20 +334,25 @@ pub fn segmented_icons<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], symbol
     }
 }
 
-/// A single-line text field.
+/// A single-line text field on a surface (dialogs and search bars).
 pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: ui.Sizing, mono: bool, t: Theme, send: |move str| -> Msg) {
-    text_input_h(mut v, key, name, value, w, mono, CONTROL_H, t, send)
+    text_input_with(mut v, key, name, value, w, mono, CONTROL_H, t, t.surface(), send)
 }
 
+/// A single-line form field on a card: the Rust Input default background.
 pub fn text_input_h<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: ui.Sizing, mono: bool, h: f32, t: Theme, send: |move str| -> Msg) {
+    text_input_with(mut v, key, name, value, w, mono, h, t, t.input_bg(), send)
+}
+
+priv fn text_input_with<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, w: ui.Sizing, mono: bool, h: f32, t: Theme, bg: ui.Color, send: |move str| -> Msg) {
     let box_st = v.style(ui.Style {
-        bg: .Some(t.surface())
+        bg: .Some(bg)
         border_w: 1.0
         border: .Some(t.input())
         radius: 6.0
-        pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
     })
-    v.row(key, ui.Box { style: box_st, w, h: .Fixed { pt: h }, gap: 4.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: box_st, w, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
         let fst = v.style(ui.Style {
             font: font(t, TEXT_SM, if mono { 3u8 } else { 0u8 })
             // No `color`: the window theme's ink keeps the placeholder muted.
@@ -363,63 +404,66 @@ pub fn warning_tag<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
     v.text_box(key, text, .Hug, .Hug, st)
 }
 
-/// A floating popover surface: surface fill, rounded corners, hairline ring and a soft shadow.
+/// A floating popover surface: surface fill, rounded corners, hairline edge and a soft shadow.
 pub fn menu_panel<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, width: f32, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style {
         bg: .Some(t.surface())
         border_w: 1.0
-        border: .Some(t.border().with_alpha(0.65))
-        radius: 8.0
+        border: .Some(t.border())
+        radius: 6.0
         pad: ui.Insets.all(4.0)
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: 0.20
+        shadow_blur: 12.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.16
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 4.0
     })
-    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug, gap: 1.0 }) { mut v =>
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug, gap: 2.0 }) { mut v =>
         body(mut v)
     }
 }
 
-/// One row inside a menu panel.
-pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, text: str, glyph: IconName, mode: u8, enabled: bool, t: Theme, move msg: Msg) {
+/// One row inside a menu panel. `leading` (0 or 1) reserves the 12 pt icon/check slot for the
+/// whole menu, as gpui-component's PopupMenu does when any item carries an icon or check.
+pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, text: str, glyph: IconName, mode: u8, leading: u8, enabled: bool, t: Theme, move msg: Msg) {
     // mode: 0 normal, 1 checked, 2 destructive.
     let checked = mode == 1u8 || mode == 3u8
     let destructive = mode == 2u8
     let fg = if !enabled { t.muted_fg() } else if destructive { t.danger() } else { t.fg() }
     let st = v.style(ui.Style {
-        font: font(t, TEXT_SM, if checked { 1u8 } else { 0u8 })
-        bg: .Some(if checked { t.accent() } else { ui.Color.clear() })
-        hover_bg: if enabled { .Some(if checked { t.accent() } else { t.secondary_hover() }) } else { .None }
-        hover_color: if enabled && checked { .Some(t.accent_fg()) } else { .None }
+        font: font(t, TEXT_SM, 0u8)
+        bg: .Some(ui.Color.clear())
+        hover_bg: if enabled { .Some(t.accent()) } else { .None }
+        hover_color: if enabled { .Some(t.accent_fg()) } else { .None }
         color: .Some(fg)
-        radius: 5.0
-        pad: ui.Insets.xy(8.0, 0.0)
-        opacity: if enabled { 1.0 } else { 0.45 }
+        radius: 6.0
+        pad: ui.Insets.xy(7.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.75 }, gap: 4.0, align: .Center }) { mut v =>
         if enabled { v.on_click(move msg) } else { let _ = move msg; v.describe(ui.DISABLED, text) }
-        if glyph != .None {
-            let ist = v.style(ui.Style { color: .Some(fg) })
-            v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                icon(mut v, "icon", glyph, 12.0, fg)
+        if leading != 0u8 {
+            if glyph != .None || checked {
+                let shown_icon = if glyph != .None { glyph } else { IconName.Check }
+                let ist = v.style(ui.Style { color: .Some(fg) })
+                v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    icon(mut v, "icon", shown_icon, 12.0, fg)
+                }
+            } else {
+                v.spacer("glyph_pad", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
             }
         }
-        let lst = v.style(ui.Style { font: font(t, TEXT_SM, if checked { 1u8 } else { 0u8 }), color: .Some(fg) })
+        let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(fg) })
         v.text_box("label", text, .Fill, .Hug, lst)
-        if checked {
-            let cst = v.style(ui.Style { color: .Some(t.primary()) })
-            v.row("check", ui.Box { style: cst, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
-                icon(mut v, "icon", .Check, 12.0, t.primary())
-            }
-        }
     }
 }
 
+/// A 2 pt rule with 2 pt above and below; panel gaps add the remaining 2 pt each side.
 pub fn menu_separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(4.0, 3.0) })
-    v.col(key, ui.Box { h: .Hug, style: pad }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(t.border().with_alpha(0.7)) })
-        v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 2.0 } })
+    v.col(key, ui.Box { h: .Fixed { pt: 6.0 }, style: pad, w: .Fill }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(t.border()) })
+        v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 2.0 } })
     }
 }
 
@@ -432,6 +476,9 @@ pub fn notice_strip<Msg>(mut v: ui.View<Msg>, key: str, n: Notice, t: Theme, mov
         border: .Some(tone.with_alpha(0.28))
         radius: 8.0
         pad: ui.Insets.xy(12.0, 6.0)
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 4.0
     })
     v.row(key, ui.Box { style: st, w: .Fill, min_h: 36.0, gap: 10.0, align: .Center }) { mut v =>
         let ist = v.style(ui.Style { color: .Some(tone) })
@@ -470,7 +517,7 @@ pub fn search_input<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, value:
         border_w: 1.0
         border: .Some(t.input())
         radius: 6.0
-        pad: ui.Insets { left: 10.0, right: 6.0, top: 0.0, bottom: 0.0 }
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 }
     })
     v.row(key, ui.Box { style: box_st, w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
         let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
@@ -498,9 +545,11 @@ pub fn dropdown_button(mut v: ui.View<Msg>, key: str, text: str, t: Theme, enabl
 }
 
 pub fn dropdown_button_sized(mut v: ui.View<Msg>, key: str, text: str, t: Theme, enabled: bool, h: f32, pad_x: f32, min_w: f32, menu: Menu) {
-    let size: f32 = if h <= 26.0 { TEXT_SM } else { TEXT_SM }
+    let caret_side: f32 = if h <= 24.0 { 14.0 } else { 16.0 }
+    let gap: f32 = if h <= 24.0 { 4.0 } else { 8.0 }
+    let caret_ink = t.fg().with_alpha(0.75)
     let st = v.style(ui.Style {
-        font: font(t, size, 1u8)
+        font: font(t, TEXT_SM, 0u8)
         bg: .Some(t.secondary())
         hover_bg: if enabled { .Some(t.secondary_hover()) } else { .None }
         pressed_bg: if enabled { .Some(t.secondary_active()) } else { .None }
@@ -509,12 +558,12 @@ pub fn dropdown_button_sized(mut v: ui.View<Msg>, key: str, text: str, t: Theme,
         pad: ui.Insets.xy(pad_x, 0.0)
         opacity: if enabled { 1.0 } else { 0.45 }
     })
-    v.row(key, ui.Box { style: st, w: .Hug, min_w: min_w, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
-        let lst = v.style(ui.Style { font: font(t, size, 1u8), color: .Some(t.fg()) })
+    v.row(key, ui.Box { style: st, w: .Hug, min_w: min_w, h: .Fixed { pt: h }, gap, align: .Center, justify: .SpaceBetween }) { mut v =>
+        let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.fg()) })
         v.text("label", text, lst)
-        let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
-        v.row("caret", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
-            icon(mut v, "icon", .ChevronDown, 12.0, t.muted_fg())
+        let ist = v.style(ui.Style { color: .Some(caret_ink) })
+        v.row("caret", ui.Box { style: ist, w: .Fixed { pt: caret_side }, h: .Fixed { pt: caret_side }, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "icon", .ChevronDown, caret_side, caret_ink)
         }
         if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
     }

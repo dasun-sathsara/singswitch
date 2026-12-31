@@ -1,4 +1,4 @@
-.PHONY: all check fmt lint test build bundle install uninstall snap clean
+.PHONY: all check fmt lint test stage-fonts build bundle install uninstall snap clean
 
 BLOOD ?= blood
 
@@ -15,7 +15,10 @@ lint:
 test:
 	$(BLOOD) test
 
-build:
+stage-fonts:
+	./scripts/stage-fonts.sh
+
+build: stage-fonts
 	mkdir -p target
 	$(BLOOD) build singswitch_cli.main --release -o target/singswitch
 	$(BLOOD) build singswitch_app.main --release -o target/singswitch-app
@@ -29,7 +32,7 @@ install:
 uninstall:
 	./scripts/uninstall-macos.sh
 
-snap:
+snap: stage-fonts
 	$(BLOOD) run singswitch_app.snap.main -- target/snaps
 
 clean:

@@ -1,22 +1,27 @@
 /// Floating dropdown menus: one overlay layer over the window, anchored beneath the trigger
 /// that opened it and flipped/clamped to stay inside the viewport. Matches gpui-component's
-/// PopupMenu surface, row height, hover accent and check mark.
+/// PopupMenu surface, item height, leading check slot, accent hover and separators.
 namespace singswitch_app
+
+priv const MENU_ITEM_H: f32 = 22.75
+priv const MENU_GAP: f32 = 2.0
+priv const MENU_CHROME: f32 = 10.0
+priv const MENU_NODE_SCROLL_H: f32 = 310.0
 
 pub fn menu_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     if s.menu == .None { return }
     let view_w = v.width()
     let view_h = v.height()
     let anchor = s.menu_anchor
-    let width = menu_width(s)
+    let width = menu_width(s, t, mut v)
     let height = menu_height(s)
     let align_right = menu_align_right(s.menu)
     let fallback = if align_right { view_w - width - 14.0 } else { 14.0 }
     let raw_left = if anchor.w == 0.0 && anchor.h == 0.0 { fallback } else if align_right { anchor.x + anchor.w - width } else { anchor.x }
     let right_limit = view_w - width - 6.0
     let left = if raw_left < 6.0 { 6.0 } else if raw_left > right_limit { if right_limit < 6.0 { 6.0 } else { right_limit } } else { raw_left }
-    let below = if anchor.h > 0.0 { anchor.y + anchor.h + 4.0 } else { 48.0 }
-    let above = anchor.y - height - 4.0
+    let below = if anchor.h > 0.0 { anchor.y + anchor.h + 3.5 } else { 48.0 }
+    let above = anchor.y - height - 3.5
     let picked = if below + height > view_h - 6.0 && above >= 6.0 { above } else { below }
     let max_top = view_h - height - 6.0
     let top = if picked + height > view_h - 6.0 {
@@ -41,14 +46,35 @@ pub fn menu_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn menu_width(s: State) -> f32 {
-    match s.menu {
-        .Node { .. } => 140.0
-        .SpeedBytes => 150.0
-        .LogLevel => 200.0
-        .Add | .ConnectionOptions | .Profile { .. } | .AutoSync | .EditorOverflow => 220.0
-        .None => 200.0
+/// The measured natural width of a menu: inner padding 8, item inline padding 14, plus the
+/// 12 pt leading slot and 4 pt gap when any item shows an icon or check. Minimum 112 pt.
+pub fn menu_width(s: State, t: Theme, mut v: ui.View<Msg>) -> f32 {
+    if s.menu is .Node { .. } { return 140.0 }
+    let f = font(t, TEXT_SM, 0u8)
+    let labels: Vec<str> = match s.menu {
+        .LogLevel => ["All levels", "Errors only", "Warnings and up", "Info and up"]
+        .ConnectionOptions => ["Restart service"]
+        .Add => ["New profile…", "Import from URL…", "Import from share link…"]
+        .Profile { name } => {
+            let has_source = false
+            for r in s.rows() {
+                if r.name == name { has_source = r.source_url.is_some(); break }
+            }
+            if has_source { ["Sync from source", "Copy config path", "Delete profile…"] } else { ["Copy config path", "Delete profile…"] }
+        }
+        .EditorOverflow => ["Validate", "Format JSON", "Revert changes", "Save as draft…"]
+        .SpeedBytes => ["1 MiB", "4 MiB", "16 MiB", "64 MiB"]
+        .AutoSync => ["Off", "Every 15 minutes", "Every hour", "Every 6 hours", "Daily"]
+        .Node | .None => []
     }
+    let max_w: f32 = 0.0
+    for i in 0u64..labels.len() {
+        let w = v.measure_text(labels[i], f)
+        if w > max_w { max_w = w }
+    }
+    let extra: f32 = if menu_leading(s) { 16.0 } else { 0.0 }
+    let natural = 2.0 + 8.0 + 14.0 + extra + max_w
+    if natural < 112.0 { 112.0 } else { natural }
 }
 
 pub fn menu_align_right(menu: Menu) -> bool {
@@ -59,54 +85,78 @@ pub fn menu_align_right(menu: Menu) -> bool {
     }
 }
 
-pub fn menu_height(s: State) -> f32 {
+/// Whether the menu reserves a leading 12 pt icon/check slot on every row.
+pub fn menu_leading(s: State) -> bool {
     match s.menu {
-        .LogLevel => 8.0 + 4.0 * 24.0 + 3.0,
-        .ConnectionOptions => 8.0 + 24.0,
-        .Add => 8.0 + 3.0 * 24.0 + 2.0,
-        .EditorOverflow => 8.0 + 4.0 * 24.0 + 4.0 + 7.0,
-        .SpeedBytes => 8.0 + 4.0 * 24.0 + 3.0,
-        .AutoSync => 8.0 + 5.0 * 24.0 + 4.0,
-        .Profile { .. } => {
-            let target: str = match s.menu.clone() { .Profile { name } => name, _ => "" }
-            let owned = 0u64
-            for r in s.rows() {
-                if r.name == target {
-                    if r.source_url.is_some() { owned = 1u64 }
+        .Add | .ConnectionOptions | .Profile { .. } | .EditorOverflow => true,
+        .LogLevel => true,
+        .SpeedBytes => {
+            let checked = SPEED_CHOICES[0u64] == s.settings.speed_test_bytes || SPEED_CHOICES[1u64] == s.settings.speed_test_bytes || SPEED_CHOICES[2u64] == s.settings.speed_test_bytes || SPEED_CHOICES[3u64] == s.settings.speed_test_bytes
+            checked
+        }
+        .AutoSync => {
+            let m = s.settings.auto_sync_interval_minutes
+            m == 0u32 || m == 15u32 || m == 60u32 || m == 360u32 || m == 1440u32
+        }
+        .Node { group } => {
+            let checked = false
+            for g in s.groups.groups {
+                if g.tag == group {
+                    match g.selected { .Some(sel) => { checked = true; let _ = sel }, .None => {} }
                     break
                 }
             }
-            if owned > 0u64 { 90.0 } else { 65.0 }
+            checked
+        }
+        .None => false,
+    }
+}
+
+pub fn menu_height(s: State) -> f32 {
+    match s.menu {
+        .ConnectionOptions => MENU_CHROME + MENU_ITEM_H,
+        .Add => MENU_CHROME + 3.0 * MENU_ITEM_H + 2.0 * MENU_GAP,
+        .LogLevel => MENU_CHROME + 4.0 * MENU_ITEM_H + 3.0 * MENU_GAP,
+        .SpeedBytes => MENU_CHROME + 4.0 * MENU_ITEM_H + 3.0 * MENU_GAP,
+        .AutoSync => MENU_CHROME + 5.0 * MENU_ITEM_H + 4.0 * MENU_GAP,
+        .EditorOverflow => MENU_CHROME + 4.0 * MENU_ITEM_H + 6.0 + 4.0 * MENU_GAP,
+        .Profile { name } => {
+            let has_source = false
+            for r in s.rows() {
+                if r.name == name { has_source = r.source_url.is_some(); break }
+            }
+            if has_source { MENU_CHROME + 3.0 * MENU_ITEM_H + 6.0 + 3.0 * MENU_GAP } else { MENU_CHROME + 2.0 * MENU_ITEM_H + 6.0 + 2.0 * MENU_GAP }
         }
         .Node { group } => {
             let n = 0u64
             for g in s.groups.groups {
                 if g.tag == group { n = g.members.len(); break }
             }
-            if n == 0u64 { 36.0 } else if n > 10u64 { 248.0 } else {
-                8.0 + n.to_f32() * 24.0
+            if n == 0u64 { MENU_CHROME + MENU_ITEM_H } else if n > 10u64 { 320.0 } else {
+                MENU_CHROME + n.to_f32() * MENU_ITEM_H + (n - 1u64).to_f32() * MENU_GAP
             }
         }
-        .None => 0.0
+        .None => 0.0,
     }
 }
 
 pub fn menu_body(s: State, t: Theme, mut v: ui.View<Msg>) {
+    let leading: u8 = if menu_leading(s) { 1u8 } else { 0u8 }
     match s.menu.clone() {
         .LogLevel => {
             let level = s.logs.level
-            menu_item(mut v, "level_all", "All levels", .None, if level == .All { 1u8 } else { 0u8 }, true, t, .SetLogLevel { level: .All })
-            menu_item(mut v, "level_err", "Errors only", .None, if level == .Error { 1u8 } else { 0u8 }, true, t, .SetLogLevel { level: .Error })
-            menu_item(mut v, "level_warn", "Warnings and up", .None, if level == .Warn { 1u8 } else { 0u8 }, true, t, .SetLogLevel { level: .Warn })
-            menu_item(mut v, "level_info", "Info and up", .None, if level == .Info { 1u8 } else { 0u8 }, true, t, .SetLogLevel { level: .Info })
+            menu_item(mut v, "level_all", "All levels", .None, if level == .All { 1u8 } else { 0u8 }, leading, true, t, .SetLogLevel { level: .All })
+            menu_item(mut v, "level_err", "Errors only", .None, if level == .Error { 1u8 } else { 0u8 }, leading, true, t, .SetLogLevel { level: .Error })
+            menu_item(mut v, "level_warn", "Warnings and up", .None, if level == .Warn { 1u8 } else { 0u8 }, leading, true, t, .SetLogLevel { level: .Warn })
+            menu_item(mut v, "level_info", "Info and up", .None, if level == .Info { 1u8 } else { 0u8 }, leading, true, t, .SetLogLevel { level: .Info })
         }
         .ConnectionOptions => {
-            menu_item(mut v, "restart", "Restart service", .RotateCw, 0u8, !s.is_busy(), t, .RestartService)
+            menu_item(mut v, "restart", "Restart service", .RotateCw, 0u8, leading, !s.is_busy(), t, .RestartService)
         }
         .Add => {
-            menu_item(mut v, "add_new", "New profile…", .FilePlus, 0u8, true, t, .OpenAdd { mode: .New })
-            menu_item(mut v, "add_url", "Import from URL…", .Link, 0u8, true, t, .OpenAdd { mode: .Url })
-            menu_item(mut v, "add_link", "Import from share link…", .ExternalLink, 0u8, true, t, .OpenAdd { mode: .Link })
+            menu_item(mut v, "add_new", "New profile…", .FilePlus, 0u8, leading, true, t, .OpenAdd { mode: .New })
+            menu_item(mut v, "add_url", "Import from URL…", .Link, 0u8, leading, true, t, .OpenAdd { mode: .Url })
+            menu_item(mut v, "add_link", "Import from share link…", .ExternalLink, 0u8, leading, true, t, .OpenAdd { mode: .Link })
         }
         .Profile { name } => {
             let busy = s.is_busy()
@@ -115,12 +165,12 @@ pub fn menu_body(s: State, t: Theme, mut v: ui.View<Msg>) {
                 if r.name == name { has_source = r.source_url.is_some(); break }
             }
             if has_source {
-                menu_item(mut v, "sync_one", "Sync from source", .CloudDownload, 0u8, !busy, t, .SyncOne { name: name.clone() })
+                menu_item(mut v, "sync_one", "Sync from source", .CloudDownload, 0u8, leading, !busy, t, .SyncOne { name: name.clone() })
             }
             let path = std.path.join(s.layout.profiles_dir, "${name}.json")
-            menu_item(mut v, "copy_path", "Copy config path", .Copy, 0u8, true, t, .Copy { text: path })
+            menu_item(mut v, "copy_path", "Copy config path", .Copy, 0u8, leading, true, t, .Copy { text: path })
             menu_separator(mut v, "sep", t)
-            menu_item(mut v, "delete_profile", "Delete profile…", .Trash, 0u8, !busy, t, .AskDelete { name: name.clone() })
+            menu_item(mut v, "delete_profile", "Delete profile…", .Trash, 0u8, leading, !busy, t, .AskDelete { name: name.clone() })
         }
         .Node { group } => {
             let members: Vec<str> = []
@@ -129,47 +179,51 @@ pub fn menu_body(s: State, t: Theme, mut v: ui.View<Msg>) {
                 if g.tag == group { members = g.members.clone(); selected = g.selected.clone(); break }
             }
             if members.is_empty() {
-                let lst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()), pad: ui.Insets.xy(8.0, 4.0) })
-                v.text_box("empty", "No members", .Fill, .Hug, lst)
+                menu_item(mut v, "empty", "No members", .None, 0u8, 0u8, false, t, .CloseMenu)
+            } else if members.len() <= 10u64 {
+                for i in 0u64..members.len() {
+                    let member = members[i].clone()
+                    let checked = match selected.clone() { .Some(x) => x == member, .None => false }
+                    let enabled = s.running() && !s.is_busy()
+                    menu_item(mut v, member.clone(), member.clone(), .None, if checked { 1u8 } else { 0u8 }, leading, enabled, t, .SelectMember { group: group.clone(), member: member.clone() })
+                }
             } else {
-                let max_rows = if members.len() > 10u64 { 10u64 } else { members.len() }
-                let list_h = max_rows.to_f32() * 24.0 + (max_rows - 1u64).to_f32()
-                let box_h: ui.Sizing = if members.len() > 10u64 { .Fixed { pt: 240.0 } } else { .Hug }
-                v.scroll("node_members", ui.Box { w: .Fill, h: box_h }) { mut v =>
-                    for i in 0u64..members.len() {
-                        let member = members[i].clone()
-                        let checked = match selected.clone() { .Some(x) => x == member, .None => false }
-                        let enabled = s.running() && !s.is_busy()
-                        menu_item(mut v, member.clone(), member.clone(), .None, if checked { 1u8 } else { 0u8 }, enabled, t, .SelectMember { group: group.clone(), member: member.clone() })
+                v.scroll("node_members", ui.Box { w: .Fill, h: .Fixed { pt: MENU_NODE_SCROLL_H } }) { mut v =>
+                    v.col("node_rows", ui.Box { w: .Fill, h: .Hug, gap: MENU_GAP }) { mut v =>
+                        for i in 0u64..members.len() {
+                            let member = members[i].clone()
+                            let checked = match selected.clone() { .Some(x) => x == member, .None => false }
+                            let enabled = s.running() && !s.is_busy()
+                            menu_item(mut v, member.clone(), member.clone(), .None, if checked { 1u8 } else { 0u8 }, leading, enabled, t, .SelectMember { group: group.clone(), member: member.clone() })
+                        }
                     }
                 }
-                let _ = list_h
             }
         }
         .EditorOverflow => {
             let busy = s.is_busy()
             let dirty = s.editor.dirty
             let active = s.status is .Some(st) && st.running && s.live_profile() is .Some(live) && s.editor.profile is .Some(editing_name) && live == editing_name
-            menu_item(mut v, "validate", "Validate", .CircleCheck, 0u8, !busy, t, .EditorValidate)
-            menu_item(mut v, "format", "Format JSON", .FileText, 0u8, !busy, t, .EditorFormat)
+            menu_item(mut v, "validate", "Validate", .CircleCheck, 0u8, leading, !busy, t, .EditorValidate)
+            menu_item(mut v, "format", "Format JSON", .FileText, 0u8, leading, !busy, t, .EditorFormat)
             menu_separator(mut v, "sep", t)
-            menu_item(mut v, "revert", "Revert changes", .RefreshCw, 0u8, dirty && !busy, t, .EditorRevert)
-            menu_item(mut v, "draft", "Save as draft…", .FilePlus, 0u8, !busy && !active, t, .AskSaveDraft)
+            menu_item(mut v, "revert", "Revert changes", .RefreshCw, 0u8, leading, dirty && !busy, t, .EditorRevert)
+            menu_item(mut v, "draft", "Save as draft…", .FilePlus, 0u8, leading, !busy && !active, t, .AskSaveDraft)
         }
         .SpeedBytes => {
             let bytes = s.settings.speed_test_bytes
-            menu_item(mut v, "size_1", "1 MiB", .None, if bytes == SPEED_CHOICES[0u64] { 1u8 } else { 0u8 }, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[0u64] })
-            menu_item(mut v, "size_4", "4 MiB", .None, if bytes == SPEED_CHOICES[1u64] { 1u8 } else { 0u8 }, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[1u64] })
-            menu_item(mut v, "size_16", "16 MiB", .None, if bytes == SPEED_CHOICES[2u64] { 1u8 } else { 0u8 }, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[2u64] })
-            menu_item(mut v, "size_64", "64 MiB", .None, if bytes == SPEED_CHOICES[3u64] { 1u8 } else { 0u8 }, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[3u64] })
+            menu_item(mut v, "size_1", "1 MiB", .None, if bytes == SPEED_CHOICES[0u64] { 1u8 } else { 0u8 }, leading, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[0u64] })
+            menu_item(mut v, "size_4", "4 MiB", .None, if bytes == SPEED_CHOICES[1u64] { 1u8 } else { 0u8 }, leading, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[1u64] })
+            menu_item(mut v, "size_16", "16 MiB", .None, if bytes == SPEED_CHOICES[2u64] { 1u8 } else { 0u8 }, leading, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[2u64] })
+            menu_item(mut v, "size_64", "64 MiB", .None, if bytes == SPEED_CHOICES[3u64] { 1u8 } else { 0u8 }, leading, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[3u64] })
         }
         .AutoSync => {
             let minutes = s.settings.auto_sync_interval_minutes
-            menu_item(mut v, "sync_0", "Off", .None, if minutes == 0u32 { 1u8 } else { 0u8 }, true, t, .SetAutoSync { minutes: 0u32 })
-            menu_item(mut v, "sync_15", "Every 15 minutes", .None, if minutes == 15u32 { 1u8 } else { 0u8 }, true, t, .SetAutoSync { minutes: 15u32 })
-            menu_item(mut v, "sync_60", "Every hour", .None, if minutes == 60u32 { 1u8 } else { 0u8 }, true, t, .SetAutoSync { minutes: 60u32 })
-            menu_item(mut v, "sync_360", "Every 6 hours", .None, if minutes == 360u32 { 1u8 } else { 0u8 }, true, t, .SetAutoSync { minutes: 360u32 })
-            menu_item(mut v, "sync_1440", "Daily", .None, if minutes == 1440u32 { 1u8 } else { 0u8 }, true, t, .SetAutoSync { minutes: 1440u32 })
+            menu_item(mut v, "sync_0", "Off", .None, if minutes == 0u32 { 1u8 } else { 0u8 }, leading, true, t, .SetAutoSync { minutes: 0u32 })
+            menu_item(mut v, "sync_15", "Every 15 minutes", .None, if minutes == 15u32 { 1u8 } else { 0u8 }, leading, true, t, .SetAutoSync { minutes: 15u32 })
+            menu_item(mut v, "sync_60", "Every hour", .None, if minutes == 60u32 { 1u8 } else { 0u8 }, leading, true, t, .SetAutoSync { minutes: 60u32 })
+            menu_item(mut v, "sync_360", "Every 6 hours", .None, if minutes == 360u32 { 1u8 } else { 0u8 }, leading, true, t, .SetAutoSync { minutes: 360u32 })
+            menu_item(mut v, "sync_1440", "Daily", .None, if minutes == 1440u32 { 1u8 } else { 0u8 }, leading, true, t, .SetAutoSync { minutes: 1440u32 })
         }
         .None => {}
     }

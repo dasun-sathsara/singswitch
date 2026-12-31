@@ -24,7 +24,7 @@ pub fn cli_path(override_path: Option<str>, exe: Option<str>) -> str {
     "/Applications/SingSwitch.app/Contents/MacOS/singswitch"
 }
 
-/// Where the bundled Geist files may be: an explicit folder, the bundle's Resources, or a
+/// Where the bundled font files may be: an explicit folder, the bundle's Resources, or a
 /// `fonts` folder beside the binary.
 pub fn font_dirs(override_dir: Option<str>, exe: Option<str>) -> Vec<str> {
     let out: Vec<str> = []
@@ -36,9 +36,19 @@ pub fn font_dirs(override_dir: Option<str>, exe: Option<str>) -> Vec<str> {
     out
 }
 
+pub const FEIXEN_FILES: [str; 5] = ["FeixenStandard-Regular.ttf", "FeixenStandard-Bold.ttf", "GeistMono-Regular.ttf", "GeistMono-Medium.ttf", "GeistMono-Bold.ttf"]
 pub const GEIST_FILES: [str; 6] = ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-Bold.ttf", "GeistMono-Regular.ttf", "GeistMono-Medium.ttf", "GeistMono-Bold.ttf"]
 
-/// The first folder holding every Geist file, if any.
+/// The first folder holding Studio Feixen Standard plus Geist Mono, if any.
+pub fn find_feixen_dir(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
+    for d in dirs {
+        let all = for f in FEIXEN_FILES { if !(std.sys.Fs.exists(std.path.join(d, f)) ?? false) { break false } } else { true }
+        if all { return .Some(d.clone()) }
+    }
+    .None
+}
+
+/// The first folder holding every Geist fallback file, if any.
 pub fn find_font_dir(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
     for d in dirs {
         let all = for f in GEIST_FILES { if !(std.sys.Fs.exists(std.path.join(d, f)) ?? false) { break false } } else { true }
@@ -47,15 +57,26 @@ pub fn find_font_dir(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// Registers Geist with the runner, or keeps the system faces when the files are missing.
+/// Registers Studio Feixen Standard with the runner when present, else Geist, else keeps the
+/// system faces.
 priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, exe: Option<str>) -> Faces needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
-    let .Some(dir) = find_font_dir(font_dirs(std.sys.Env.var("SINGSWITCH_FONTS_DIR"), exe).view_of()) else { return Faces {} }
-    r.font(FACE_GEIST, std.path.join(dir, GEIST_FILES[0]), 0u8)
-    r.font(FACE_GEIST_MEDIUM, std.path.join(dir, GEIST_FILES[1]), 1u8)
-    r.font(FACE_GEIST_BOLD, std.path.join(dir, GEIST_FILES[2]), 3u8)
-    r.font(FACE_GEIST_MONO, std.path.join(dir, GEIST_FILES[3]), 0u8)
-    r.font(FACE_GEIST_MONO_MEDIUM, std.path.join(dir, GEIST_FILES[4]), 1u8)
-    r.font(FACE_GEIST_MONO_BOLD, std.path.join(dir, GEIST_FILES[5]), 3u8)
+    let dirs = font_dirs(std.sys.Env.var("SINGSWITCH_FONTS_DIR"), exe)
+    if find_feixen_dir(dirs.view_of()) is .Some(dir) {
+        r.font(FACE_UI_REGULAR, std.path.join(dir, FEIXEN_FILES[0]), 0u8)
+        r.font(FACE_UI_MEDIUM, std.path.join(dir, FEIXEN_FILES[1]), 1u8)
+        r.font(FACE_UI_BOLD, std.path.join(dir, FEIXEN_FILES[1]), 3u8)
+        r.font(FACE_MONO_REGULAR, std.path.join(dir, FEIXEN_FILES[2]), 0u8)
+        r.font(FACE_MONO_MEDIUM, std.path.join(dir, FEIXEN_FILES[3]), 1u8)
+        r.font(FACE_MONO_BOLD, std.path.join(dir, FEIXEN_FILES[4]), 3u8)
+        return Faces.feixen()
+    }
+    let .Some(dir) = find_font_dir(dirs.view_of()) else { return Faces {} }
+    r.font(FACE_UI_REGULAR, std.path.join(dir, GEIST_FILES[0]), 0u8)
+    r.font(FACE_UI_MEDIUM, std.path.join(dir, GEIST_FILES[1]), 1u8)
+    r.font(FACE_UI_BOLD, std.path.join(dir, GEIST_FILES[2]), 3u8)
+    r.font(FACE_MONO_REGULAR, std.path.join(dir, GEIST_FILES[3]), 0u8)
+    r.font(FACE_MONO_MEDIUM, std.path.join(dir, GEIST_FILES[4]), 1u8)
+    r.font(FACE_MONO_BOLD, std.path.join(dir, GEIST_FILES[5]), 3u8)
     Faces.geist()
 }
 

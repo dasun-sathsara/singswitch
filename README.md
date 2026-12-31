@@ -24,7 +24,7 @@ Windows support is out of scope; see `docs/architecture.md`.
 make check          # blood check + lint + test over the workspace
 make build          # target/singswitch and target/singswitch-app (release)
 make snap           # render the main views to target/snaps/*.png
-make bundle         # dist/SingSwitch.app (binaries, Geist fonts, pinned sing-box, ad-hoc signed)
+make bundle         # dist/SingSwitch.app (binaries, Studio Feixen/Geist fonts, pinned sing-box, ad-hoc signed)
 make install        # copy the bundle to /Applications and install the daemon/sudoers rules (asks for sudo)
 make uninstall      # remove the app, CLI, daemon, and sudoers file
 ```
@@ -38,7 +38,9 @@ Run straight from the build tree:
 ```
 
 `SINGSWITCH_CLI=/path/to/singswitch` points the app at another worker during development;
-`SINGSWITCH_FONTS_DIR=/path/to/fonts` overrides the bundled fonts.
+`SINGSWITCH_FONTS_DIR=/path/to/fonts` overrides the bundled fonts. `make build` stages the locally
+licensed Studio Feixen Standard cut from `~/Home/config/personal/custom-fonts` when present
+(and falls back to the bundled Geist faces otherwise).
 
 ## Layout
 

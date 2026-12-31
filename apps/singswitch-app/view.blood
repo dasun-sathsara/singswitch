@@ -179,7 +179,13 @@ priv fn connection_indicator(s: State, t: Theme, mut v: ui.View<Msg>) {
 
 priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
     if s.dialog is .None { return }
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.55 } else { 0.25 })) })
+    let scrim = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if t.dark { 0.55 } else { 0.25 }))
+        fade_enter: true
+        fade_exit: true
+    })
     v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseDialog)
         let backdrop = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
@@ -205,6 +211,9 @@ priv fn dialog_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
                 shadow_blur: 24.0
                 shadow_dy: 8.0
                 shadow_alpha: 0.18
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 8.0
             })
             v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, h: .Hug, gap: 12.0 }) { mut v =>
                 v.describe_dialog()

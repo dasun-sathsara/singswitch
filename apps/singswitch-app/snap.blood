@@ -1,6 +1,6 @@
 /// `make snap`: renders the main views headlessly with fixture state to PNG files, so UI
 /// changes are checked by looking at them. `blood run singswitch_app.snap.main -- DIR`
-/// (run from the repository root, where `assets/fonts` holds Geist).
+/// (run from the repository root, where `assets/fonts` holds Studio Feixen/Geist).
 ///
 /// The scene set matches the Rust preview's `--preview` names: empty, connections, profiles,
 /// notice, editor-guided, editor-json, logs, settings, nodes.
@@ -53,13 +53,24 @@ priv fn shot(dir: str, name: str, move s: singswitch_app.State) -> u64 needs { u
         return 1u64
     }
     let state = move s
-    if (std.sys.Fs.exists("assets/fonts/Geist-Regular.ttf") ?? false) {
-        let _ = sh.font(singswitch_app.FACE_GEIST, "assets/fonts/Geist-Regular.ttf", 0u8)
-        let _ = sh.font(singswitch_app.FACE_GEIST_MEDIUM, "assets/fonts/Geist-Medium.ttf", 1u8)
-        let _ = sh.font(singswitch_app.FACE_GEIST_BOLD, "assets/fonts/Geist-Bold.ttf", 3u8)
-        let _ = sh.font(singswitch_app.FACE_GEIST_MONO, "assets/fonts/GeistMono-Regular.ttf", 0u8)
-        let _ = sh.font(singswitch_app.FACE_GEIST_MONO_MEDIUM, "assets/fonts/GeistMono-Medium.ttf", 1u8)
-        let _ = sh.font(singswitch_app.FACE_GEIST_MONO_BOLD, "assets/fonts/GeistMono-Bold.ttf", 3u8)
+    let has_feixen = (std.sys.Fs.exists("assets/fonts/FeixenStandard-Regular.ttf") ?? false)
+        && (std.sys.Fs.exists("assets/fonts/FeixenStandard-Bold.ttf") ?? false)
+        && (std.sys.Fs.exists("assets/fonts/GeistMono-Regular.ttf") ?? false)
+    if has_feixen {
+        let _ = sh.font(singswitch_app.FACE_UI_REGULAR, "assets/fonts/FeixenStandard-Regular.ttf", 0u8)
+        let _ = sh.font(singswitch_app.FACE_UI_MEDIUM, "assets/fonts/FeixenStandard-Bold.ttf", 1u8)
+        let _ = sh.font(singswitch_app.FACE_UI_BOLD, "assets/fonts/FeixenStandard-Bold.ttf", 3u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_REGULAR, "assets/fonts/GeistMono-Regular.ttf", 0u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_MEDIUM, "assets/fonts/GeistMono-Medium.ttf", 1u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_BOLD, "assets/fonts/GeistMono-Bold.ttf", 3u8)
+        state.faces = singswitch_app.Faces.feixen()
+    } else if (std.sys.Fs.exists("assets/fonts/Geist-Regular.ttf") ?? false) {
+        let _ = sh.font(singswitch_app.FACE_UI_REGULAR, "assets/fonts/Geist-Regular.ttf", 0u8)
+        let _ = sh.font(singswitch_app.FACE_UI_MEDIUM, "assets/fonts/Geist-Medium.ttf", 1u8)
+        let _ = sh.font(singswitch_app.FACE_UI_BOLD, "assets/fonts/Geist-Bold.ttf", 3u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_REGULAR, "assets/fonts/GeistMono-Regular.ttf", 0u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_MEDIUM, "assets/fonts/GeistMono-Medium.ttf", 1u8)
+        let _ = sh.font(singswitch_app.FACE_MONO_BOLD, "assets/fonts/GeistMono-Bold.ttf", 3u8)
         state.faces = singswitch_app.Faces.geist()
     }
     let scene = ui.Scene.open<singswitch_app.Msg>(8192, W, H)

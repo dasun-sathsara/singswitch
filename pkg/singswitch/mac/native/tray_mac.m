@@ -238,7 +238,7 @@ static CGPathRef ssw_path_from_svg(const char *d) {
 #define SSW_VIEWBOX 24.0
 #define SSW_STROKE 1.7
 #define SSW_ICON_PT 18.0
-#define SSW_SPIN_FRAMES 42
+#define SSW_SPIN_FRAMES 240
 #define SSW_SPIN_SECONDS 2.18
 
 typedef struct {

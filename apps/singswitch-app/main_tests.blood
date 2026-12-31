@@ -15,8 +15,14 @@ test "fonts are looked up in the override, the bundle's Resources, then beside t
     assert font_dirs(.Some("relative"), .None).is_empty()
     provide { std.sys.Host } {
         assert find_font_dir(["/nonexistent"]).is_none()
+        assert find_feixen_dir(["/nonexistent"]).is_none()
         assert find_font_dir(["assets/fonts"]).is_some() || !(std.sys.Fs.exists("assets/fonts") ?? false)
     }
+    let feixen = Faces.feixen()
+    assert feixen.regular == FACE_UI_REGULAR && feixen.medium == FACE_UI_BOLD && feixen.bold == FACE_UI_BOLD
+    assert feixen.mono == FACE_MONO_REGULAR
+    let geist = Faces.geist()
+    assert geist.regular == FACE_UI_REGULAR && geist.medium == FACE_UI_MEDIUM && geist.bold == FACE_UI_BOLD
 }
 
 test "the shell declares the window only while open and the job timer only while jobs live" {

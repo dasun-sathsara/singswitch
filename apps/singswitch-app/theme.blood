@@ -43,8 +43,9 @@ pub struct Colors {
     pub switch_thumb: u32
 }
 
-/// Type faces. Geist is registered into user slots when its files are found; otherwise the
-/// system faces stand in.
+/// Type faces. Studio Feixen Standard is registered into the UI slots when its files are
+/// found, with Geist as the fallback; Geist Mono always carries values and code. Otherwise
+/// the system faces stand in.
 @derive(Copy, Eq, Show)
 pub struct Faces {
     pub regular: u8 = ui.FACE_REGULAR
@@ -55,23 +56,36 @@ pub struct Faces {
     pub mono_bold: u8 = ui.FACE_MONO
 }
 
-/// User font slots for the bundled Geist files.
-pub const FACE_GEIST: u8 = 16u8
-pub const FACE_GEIST_MEDIUM: u8 = 17u8
-pub const FACE_GEIST_BOLD: u8 = 18u8
-pub const FACE_GEIST_MONO: u8 = 19u8
-pub const FACE_GEIST_MONO_MEDIUM: u8 = 20u8
-pub const FACE_GEIST_MONO_BOLD: u8 = 21u8
+/// User font slots for the bundled UI and mono faces.
+pub const FACE_UI_REGULAR: u8 = 16u8
+pub const FACE_UI_MEDIUM: u8 = 17u8
+pub const FACE_UI_BOLD: u8 = 18u8
+pub const FACE_MONO_REGULAR: u8 = 19u8
+pub const FACE_MONO_MEDIUM: u8 = 20u8
+pub const FACE_MONO_BOLD: u8 = 21u8
 
-/// Faces after the Geist files registered: three UI weights and three mono weights.
+/// Faces after Studio Feixen Standard registered: Regular carries body text and Bold carries
+/// emphasis (the cut has two weights), with Geist Mono for values.
+pub fn Faces.feixen() -> Faces {
+    Faces {
+        regular: FACE_UI_REGULAR
+        medium: FACE_UI_BOLD
+        bold: FACE_UI_BOLD
+        mono: FACE_MONO_REGULAR
+        mono_medium: FACE_MONO_MEDIUM
+        mono_bold: FACE_MONO_BOLD
+    }
+}
+
+/// Faces after the bundled Geist fallback registered: three UI weights and three mono weights.
 pub fn Faces.geist() -> Faces {
     Faces {
-        regular: FACE_GEIST
-        medium: FACE_GEIST_MEDIUM
-        bold: FACE_GEIST_BOLD
-        mono: FACE_GEIST_MONO
-        mono_medium: FACE_GEIST_MONO_MEDIUM
-        mono_bold: FACE_GEIST_MONO_BOLD
+        regular: FACE_UI_REGULAR
+        medium: FACE_UI_MEDIUM
+        bold: FACE_UI_BOLD
+        mono: FACE_MONO_REGULAR
+        mono_medium: FACE_MONO_MEDIUM
+        mono_bold: FACE_MONO_BOLD
     }
 }
 
@@ -114,6 +128,8 @@ pub fn Theme.muted(t: Theme) -> ui.Color { rgb(t.c.muted) }
 pub fn Theme.muted_fg(t: Theme) -> ui.Color { rgb(t.c.muted_foreground) }
 pub fn Theme.border(t: Theme) -> ui.Color { rgb(t.c.border) }
 pub fn Theme.input(t: Theme) -> ui.Color { rgb(t.c.input) }
+/// The Input component background: page background in light, translucent input ink in dark.
+pub fn Theme.input_bg(t: Theme) -> ui.Color { if t.dark { t.input().with_alpha(0.7) } else { t.bg() } }
 pub fn Theme.surface(t: Theme) -> ui.Color { rgb(t.c.popover) }
 pub fn Theme.sidebar(t: Theme) -> ui.Color { rgb(t.c.title_bar) }
 pub fn Theme.secondary(t: Theme) -> ui.Color { rgb(t.c.secondary) }
