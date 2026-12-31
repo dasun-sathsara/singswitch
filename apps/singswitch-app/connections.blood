@@ -187,8 +187,6 @@ priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>
     })
     let tag = g.tag.clone()
     v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
-        let open = tag.clone()
-        v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(Msg.OpenMenu { menu: Menu.Node { group: open.clone() }, anchor: MenuAnchor.from_rect(ev.rect) }))
         v.describe(0u8, label_text.clone())
         let lst = v.style(ui.Style { font: font(t, TEXT_XS, 1u8), color: .Some(fg) })
         v.text_box("label", clip(label_text, 36u64), .Fill, .Hug, lst)
@@ -197,6 +195,8 @@ priv fn selector_group(s: State, t: Theme, g: Group, i: u64, mut v: ui.View<Msg>
             icon(mut v, "icon", .ChevronDown, 12.0, fg)
         }
     }
+    let open = tag
+    v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(Msg.OpenMenu { menu: Menu.Node { group: open.clone() }, anchor: MenuAnchor.from_rect(ev.rect) }))
 }
 
 priv fn urltest_group(t: Theme, g: Group, i: u64, mut v: ui.View<Msg>) {

@@ -149,18 +149,17 @@ pub fn menu_icon_label_button(mut v: ui.View<Msg>, key: str, glyph: IconName, te
         opacity: if enabled { 1.0 } else { 0.45 }
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, min_w, gap, align: .Center, justify: .Center }) { mut v =>
-        if enabled {
-            let item = menu.clone()
-            v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(singswitch_app.Msg.OpenMenu { menu: item.clone(), anchor: MenuAnchor.from_rect(ev.rect) }))
-        } else {
-            v.describe(ui.DISABLED, text)
-        }
         let ist = v.style(ui.Style { color: .Some(fg) })
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: icon_side }, h: .Fixed { pt: icon_side }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", glyph, icon_side, fg)
         }
         let lst = v.style(ui.Style { font: font(t, size, 1u8), color: .Some(fg) })
         v.text("label", text, lst)
+        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
+    }
+    if enabled {
+        let item = menu.clone()
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(singswitch_app.Msg.OpenMenu { menu: item.clone(), anchor: MenuAnchor.from_rect(ev.rect) }))
     }
 }
 
@@ -367,8 +366,6 @@ pub fn warning_tag<Msg>(mut v: ui.View<Msg>, key: str, text: str, t: Theme) {
 /// A floating popover surface: surface fill, rounded corners, hairline ring and a soft shadow.
 pub fn menu_panel<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, width: f32, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style {
-        overlay: true
-        blocks_input: true
         bg: .Some(t.surface())
         border_w: 1.0
         border: .Some(t.border().with_alpha(0.65))
@@ -513,17 +510,16 @@ pub fn dropdown_button_sized(mut v: ui.View<Msg>, key: str, text: str, t: Theme,
         opacity: if enabled { 1.0 } else { 0.45 }
     })
     v.row(key, ui.Box { style: st, w: .Hug, min_w: min_w, h: .Fixed { pt: h }, gap: 6.0, align: .Center }) { mut v =>
-        if enabled {
-            let item = menu.clone()
-            v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(singswitch_app.Msg.OpenMenu { menu: item.clone(), anchor: MenuAnchor.from_rect(ev.rect) }))
-        } else {
-            v.describe(ui.DISABLED, text)
-        }
         let lst = v.style(ui.Style { font: font(t, size, 1u8), color: .Some(t.fg()) })
         v.text("label", text, lst)
         let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
         v.row("caret", ui.Box { style: ist, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
             icon(mut v, "icon", .ChevronDown, 12.0, t.muted_fg())
         }
+        if enabled { v.describe(0u8, text) } else { v.describe(ui.DISABLED, text) }
+    }
+    if enabled {
+        let item = menu.clone()
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| ui.Reply.Send(singswitch_app.Msg.OpenMenu { menu: item.clone(), anchor: MenuAnchor.from_rect(ev.rect) }))
     }
 }

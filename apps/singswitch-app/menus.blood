@@ -83,8 +83,8 @@ pub fn menu_height(s: State) -> f32 {
             for g in s.groups.groups {
                 if g.tag == group { n = g.members.len(); break }
             }
-            if n == 0u64 { 36.0 } else if n > 10u64 { 304.0 } else {
-                8.0 + n.to_f32() * 24.0 + (n - 1u64).to_f32()
+            if n == 0u64 { 36.0 } else if n > 10u64 { 248.0 } else {
+                8.0 + n.to_f32() * 24.0
             }
         }
         .None => 0.0

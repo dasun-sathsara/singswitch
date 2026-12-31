@@ -467,3 +467,71 @@ test "log lines strip ANSI escapes before display and classification" {
     assert s.logs.service[0u64].text == "ERROR dial failed"
     assert match s.logs.service[0u64].level { .Error => true, _ => false }
 }
+
+priv fn menu_test_draw(s: State, mut v: ui.View<Msg>) { draw_window(.Main, s, mut v) }
+
+priv fn menu_test_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    cmds
+}
+
+test "menu triggers open on press, anchor to the button, and items close the menu" {
+    let s = fixture_connected(false)
+    let w = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    let sh = ui.Window.headless(.Light)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    // Add profile sits at the right end of the library header.
+    w.input_with(mut s, .Down { x: 870.0, y: 197.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Add => true, _ => false }
+    let anchor = s.menu_anchor
+    assert anchor.w > 0.0 && anchor.h > 0.0 && anchor.x > 700.0 && anchor.y > 150.0
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    w.input_with(mut s, .Up { x: 870.0, y: 197.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Add => true, _ => false }
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    // Clicking outside dismisses without touching anything under the backdrop.
+    w.input_with(mut s, .Down { x: 120.0, y: 500.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Add => true, _ => false }
+    w.input_with(mut s, .Up { x: 120.0, y: 500.0 }, menu_test_draw, menu_test_on)
+    assert s.menu == .None
+    assert s.dialog == .None
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    // Reopen and pick the first item (New profile...).
+    w.input_with(mut s, .Down { x: 870.0, y: 197.0 }, menu_test_draw, menu_test_on)
+    w.input_with(mut s, .Up { x: 870.0, y: 197.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Add => true, _ => false }
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    let width = 220.0
+    let right_limit = 960.0 - width - 6.0
+    let left = if anchor.x > right_limit { right_limit } else { anchor.x }
+    let top = anchor.y + anchor.h + 4.0
+    let item_x = left + 110.0
+    let item_y = top + 4.0 + 12.0
+    w.input_with(mut s, .Down { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
+    w.input_with(mut s, .Up { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
+    assert match s.dialog { .Add { .. } => true, _ => false }
+    assert s.menu == .None
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+}
+
+test "node selector opens its anchored member menu and picking a member closes it" {
+    let s = fixture_connected(false)
+    let w = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    let sh = ui.Window.headless(.Light)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    w.input_with(mut s, .Down { x: 120.0, y: 143.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Node { .. } => true, _ => false }
+    let anchor = s.menu_anchor
+    assert anchor.w == 140.0 && anchor.h == 28.0 && anchor.x < 120.0 && anchor.y > 100.0
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    w.input_with(mut s, .Up { x: 120.0, y: 143.0 }, menu_test_draw, menu_test_on)
+    assert match s.menu { .Node { .. } => true, _ => false }
+    let _ = w.step_with(s, mut sh, text, menu_test_draw)
+    let item_x = anchor.x + 70.0
+    let item_y = anchor.y + anchor.h + 4.0 + 4.0 + 12.0
+    w.input_with(mut s, .Down { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
+    w.input_with(mut s, .Up { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
+    assert s.menu == .None
+}
