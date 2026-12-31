@@ -102,8 +102,19 @@ pub fn cmd_off(ctx: Context) needs { singswitch.service.Daemon, std.sys.Fs, std.
 // Logs
 // ---------------------------------------------------------------------------
 
-pub fn cmd_logs(ctx: Context, lines: u64, follow: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { singswitch.Error } {
-    let path = ctx.ctrl.layout.error_log_path
+/// What `singswitch logs` should read and how far it should go.
+@derive(Copy, Eq, Show)
+pub struct LogRequest {
+    pub lines: u64 = 200u64
+    pub follow: bool = false
+    pub access: bool = false
+}
+
+pub fn cmd_logs(ctx: Context, req: LogRequest) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { singswitch.Error } {
+    let lines = req.lines
+    let follow = req.follow
+    let access = req.access
+    let path = if access { ctx.ctrl.layout.access_log_path } else { ctx.ctrl.layout.error_log_path }
     if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
         fail singswitch.Error.general("there is no log file at $path yet")
             .with_hint("sing-box writes it once it has run; start it with: singswitch use <name>")
@@ -334,7 +345,24 @@ pub fn cmd_rm(ctx: Context, name: str, force: bool) needs { singswitch.service.D
     }
 }
 
-pub fn cmd_check(ctx: Context, name: Option<str>) needs { singswitch.SingBox, std.sys.Fs, std.sys.Stdio } fails { singswitch.Error } {
+pub fn cmd_check(ctx: Context, name: Option<str>, from: Option<str>) needs { singswitch.SingBox, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { singswitch.Error } {
+    if from is .Some(src) {
+        let label = name ?? "-"
+        let content = read_document(src)?
+        let r = try singswitch.controller.check_json_content(label, content)
+        match move r {
+            .Ok(_) => {
+                if ctx.json { return emit(ctx, check_ok_doc(label))? }
+                if !ctx.quiet { say(ctx.theme.ok("$label is a valid configuration"))? }
+            }
+            .Err(e) => {
+                if !ctx.json { fail e }
+                emit(ctx, check_failed_doc(label, e))?
+                fail reported(e.code, e.message)
+            }
+        }
+        return
+    }
     let r = try ctx.ctrl.check_profile(name)
     match move r {
         .Ok(checked) => {

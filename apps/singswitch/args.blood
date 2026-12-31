@@ -48,6 +48,8 @@ pub enum Command {
         lines: u64,
         @cli.Command(short: "f", help: "Follow new log lines until interrupted")
         follow: bool,
+        @cli.Command(help: "Read the access log instead of the service log")
+        access: bool,
     },
     @cli.Command(help: "Create a profile from the template and edit it")
     Add {
@@ -88,6 +90,8 @@ pub enum Command {
     Check {
         @cli.Command(positional: true, value_name: "NAME", help: "Profile name")
         name: Option<str>,
+        @cli.Command(value_name: "PATH", help: "Validate this document (\"-\" for stdin) instead of the saved profile")
+        from: Option<str>,
     },
     @cli.Command(help: "Create a profile from a vless://, vmess://, trojan://, ss:// or hysteria2:// share link")
     Import {

@@ -48,7 +48,9 @@ rotates or truncates mid-stream it emits a marker line:
 
 The marker separates a quiet service from a lost tail. Every line, the marker included, also
 carries `"schema": 1`. Without `--follow`, `logs --json` prints one document:
-`{"schema": 1, "lines": ["..."]}`.
+`{"schema": 1, "lines": ["..."]}`. `logs --access` reads the access log at
+`/var/log/sing-box/access.log` instead of the service error log; `-n N` limits the initial tail
+and `--follow` streams after it.
 
 ## `--set`
 
@@ -82,7 +84,7 @@ With `--json`, writes one JSON Lines event per activation phase before the final
 normal `use` document or the error document, written as one compact line. Phase lines carry no
 `schema`. Without `--json`, `--progress` prints the phase labels on stderr.
 
-### `edit <name> --from - --allow-invalid`
+### `edit <name> --from - [--allow-invalid]`
 
 Saves the document read from stdin even when `sing-box check` rejects it (or it is not JSON, or
 required fields are empty), and reports `"valid": false` with the checker's text in `message`
@@ -113,6 +115,17 @@ an inert temporary copy. `--from` measures an unsaved document instead of the fi
 `latency_ms` and `elapsed_ms` are rounded to 0.1, `mbps` to 0.01. `--bytes` defaults to 4194304
 and must lie in 262144..=67108864; a `{bytes}` in a speed `--url` is replaced with it. A failed
 probe is an error document (exit 1, or 2 for a profile with no outbound to test).
+
+### `check [NAME] --from PATH|-`
+
+Validates an unsaved document through `sing-box check` without touching a profile. `-` reads
+stdin. With `--json` it prints the same `check` document as the saved-profile form:
+`{"schema": 1, "profile": "-", "valid": true, "missing": []}` or an error document with exit 2.
+
+### `logs -n N [--follow] [--access]`
+
+Reads the service error log, or the access log with `--access`. Without `--follow` the document
+is `{"schema": 1, "lines": [...]}`; with `--follow` the output is the JSON Lines stream above.
 
 ### `groups`
 

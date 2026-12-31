@@ -183,11 +183,36 @@ test "logs --json returns the tail as one document" {
         std.sys.Fs.make_dir_all(std.path.parent(path)?)?
         std.sys.write_text(path, "one\ntwo\nthree\n")?
         provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
-            cmd_logs(ctx, 2u64, false)?
+            cmd_logs(ctx, LogRequest { lines: 2u64 })?
             assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"schema\": 1,\n  \"lines\": [\n    \"two\",\n    \"three\"\n  ]\n}\n"
             std.sys.Stdio.Capture.clear_stdout()
-            cmd_logs(ctx, 0u64, false)?
+            cmd_logs(ctx, LogRequest { lines: 0u64 })?
             assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"schema\": 1,\n  \"lines\": []\n}\n"
+        }
+    }
+}
+
+test "logs --access reads the access log and check --from validates unsaved text" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-cli-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ctx = json_context(t.path())
+        let path = ctx.ctrl.layout.access_log_path
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.write_text(path, "GET /one\nGET /two\n")?
+        provide { singswitch.SingBox.Accept, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            cmd_logs(ctx, LogRequest { lines: 1u64, access: true })?
+            assert std.sys.Stdio.Capture.stdout_text()? == "{\n  \"schema\": 1,\n  \"lines\": [\n    \"GET /two\"\n  ]\n}\n"
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text("{\"outbounds\": [{\"type\": \"direct\", \"tag\": \"direct\"}]}")
+            let ok_check = try cmd_check(ctx, .None, .Some("-"))
+            assert ok_check is .Ok(())
+            let ok = singswitch.json.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert singswitch.json.bool_field(ok, "valid") == .Some(true)
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text("not json")
+            let bad_check = try cmd_check(ctx, .None, .Some("-"))
+            assert bad_check is .Err(_)
         }
     }
 }

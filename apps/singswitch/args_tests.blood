@@ -24,8 +24,9 @@ test "every command parses with its flags" {
         assert name == "home" && from == .Some("-") && allow_invalid
         assert set == ["server=1.2.3.4", "port=443"]
     } else { assert false }
-    assert parsed(["logs", "-n", "5", "-f"]).cmd is .Logs { lines: 5, follow: true }
-    assert parsed(["logs"]).cmd is .Logs { lines: 80, follow: false }
+    assert parsed(["logs", "-n", "5", "-f"]).cmd is .Logs { lines: 5, follow: true, access: false }
+    assert parsed(["logs", "--access"]).cmd is .Logs { lines: 80, follow: false, access: true }
+    assert parsed(["logs"]).cmd is .Logs { lines: 80, follow: false, access: false }
     assert parsed(["delete", "home", "--force"]).cmd is .Rm { force: true, .. }
     assert parsed(["remove", "home"]).cmd is .Rm { force: false, .. }
     let probe = parsed(["probe", "home", "--speed", "--bytes", "1048576", "--url", "https://x/{bytes}"])
@@ -39,6 +40,8 @@ test "every command parses with its flags" {
     assert parsed(["import", "home", "vless://x"]).cmd is .Import { .. }
     assert parsed(["completion", "zsh"]).cmd is .Completion { shell: .Zsh }
     assert parsed(["print-sudoers", "--user", "bob"]).cmd is .PrintSudoers { user: .Some(_) }
+    let checked = parsed(["check", "home", "--from", "-"])
+    if checked.cmd is .Check { name, from } { assert name == .Some("home") && from == .Some("-") } else { assert false }
     assert parsed(["groups"]).cmd is .Groups
     assert parsed(["doctor"]).cmd is .Doctor
 }

@@ -147,13 +147,13 @@ pub fn dispatch(ctx: Context, cmd: Command) needs { singswitch.SingBox, singswit
         .List => cmd_list(ctx)?
         .Off => cmd_off(ctx)?
         .Status => cmd_status(ctx)?
-        .Logs { lines, follow } => cmd_logs(ctx, lines, follow)?
+        .Logs { lines, follow, access } => cmd_logs(ctx, LogRequest { lines, follow, access })?
         .Add { name } => cmd_add(ctx, name)?
         .Pull { name, url } => cmd_pull(ctx, name, url)?
         .Sync { name } => cmd_sync(ctx, name)?
         .Edit { name, from, set, allow_invalid } => cmd_edit(ctx, name, from, set.view_of(), allow_invalid)?
         .Rm { name, force } => cmd_rm(ctx, name, force)?
-        .Check { name } => cmd_check(ctx, name)?
+        .Check { name, from } => cmd_check(ctx, name, from)?
         .Import { name, link } => cmd_import(ctx, name, link)?
         .Probe { name, from, url, speed, bytes } => cmd_probe(ctx, name, from, url, speed, bytes)?
         .Groups => cmd_groups(ctx)?
