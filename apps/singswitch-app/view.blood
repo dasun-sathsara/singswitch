@@ -30,6 +30,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         dialog_overlay(s, t, mut v)
+        menu_overlay(s, t, mut v)
     }
     let dialog_open = match s.dialog {
         .None => false
@@ -69,11 +70,11 @@ pub fn Tab.title(t: Tab) -> str {
     }
 }
 
-priv fn Tab.symbol(t: Tab) -> str {
+priv fn Tab.glyph(t: Tab) -> IconName {
     match t {
-        .Profiles => "point.3.connected.trianglepath.dotted"
-        .Logs => "doc.plaintext"
-        .Settings => "gearshape"
+        .Profiles => .Waypoints
+        .Logs => .ScrollText
+        .Settings => .Settings
     }
 }
 
@@ -111,7 +112,7 @@ priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
         radius: 8.0
         pad: ui.Insets.all(2.0)
     })
-    v.row("nav_track", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.row("nav_track", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v =>
         let errors = s.error_log_count()
         let has_update = s.update.latest.is_some()
         for tab in [Tab.Profiles, Tab.Logs, Tab.Settings] {
@@ -133,7 +134,7 @@ priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
                 let icon_color = if active { t.primary() } else { t.muted_fg() }
                 let ist = v.style(ui.Style { color: .Some(icon_color) })
                 v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.icon("icon", tab.symbol(), ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+                    icon(mut v, "icon", tab.glyph(), 14.0, icon_color)
                 }
                 label(mut v, "label", label_text, t, 13.0, if active { 1u8 } else { 0u8 }, if active { t.fg() } else { t.muted_fg() })
                 if tab == .Logs && errors > 0u64 {
@@ -147,7 +148,7 @@ priv fn navigation(s: State, t: Theme, mut v: ui.View<Msg>) {
                     v.row("update", ui.Box { style: pill, w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
                         let ust = v.style(ui.Style { color: .Some(t.accent_fg()) })
                         v.row("icon", ui.Box { style: ust, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.icon("glyph", "icloud.and.arrow.down", ui.Size { w: 10.0, h: 10.0 }, ui.IconSpec { pt_size: 10.0 })
+                            icon(mut v, "glyph", .CloudDownload, 11.0, t.accent_fg())
                         }
                         label(mut v, "text", "Update", t, 11.0, 1u8, t.accent_fg())
                     }
@@ -244,14 +245,14 @@ priv fn add_dialog(s: State, t: Theme, mode: AddMode, mut v: ui.View<Msg>) {
         )
     }
     label(mut v, "title", title, t, 16.0, 1u8, t.fg())
-    let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+    let dst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
     v.text_box("description", description, .Fill, .Hug, dst)
     text_input(mut v, "name", name_placeholder, f.name, .Fill, false, t) { move text => Msg.AddName { text } }
     if mode != .New {
         text_input(mut v, "source", source_placeholder, f.source, .Fill, false, t) { move text => Msg.AddSource { text } }
     }
     if !f.error.is_empty() {
-        let est = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.danger()) })
+        let est = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.danger()) })
         v.text_box("error", f.error, .Fill, .Hug, est)
     }
     v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
@@ -264,7 +265,7 @@ priv fn add_dialog(s: State, t: Theme, mode: AddMode, mut v: ui.View<Msg>) {
 priv fn delete_dialog(t: Theme, mut v: ui.View<Msg>, name: str, live: bool) {
     label(mut v, "title", "Delete $name", t, 16.0, 1u8, t.fg())
     let desc = if live { "$name is running. Deleting it stops sing-box first." } else { "Delete $name.json and any saved source URL?" }
-    let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+    let dst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
     v.text_box("desc", desc, .Fill, .Hug, dst)
     v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
         button(mut v, "cancel", "Cancel", .Secondary, t, true, .CloseDialog)
@@ -275,7 +276,7 @@ priv fn delete_dialog(t: Theme, mut v: ui.View<Msg>, name: str, live: bool) {
 
 priv fn savedraft_dialog(t: Theme, mut v: ui.View<Msg>, name: str) {
     label(mut v, "title", "Save $name as draft?", t, 16.0, 1u8, t.fg())
-    let dst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+    let dst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
     v.text_box("desc", "This saves the current changes without requiring the configuration to pass validation.", .Fill, .Hug, dst)
     v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
         button(mut v, "cancel", "Cancel", .Secondary, t, true, .CloseDialog)

@@ -15,7 +15,7 @@ priv fn editor_centered(mut v: ui.View<Msg>, t: Theme, title: str, subtitle: str
     v.col("editor_center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
         label(mut v, "title", title, t, 14.0, 1u8, t.fg())
         if !subtitle.is_empty() {
-            label(mut v, "subtitle", subtitle, t, 14.0, 0u8, t.fg())
+            label(mut v, "subtitle", subtitle, t, TEXT_SM, 0u8, t.muted_fg())
         }
         if back || reload {
             v.row("buttons", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -61,7 +61,7 @@ priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
             match editor_model(s) { .Ok(m) => missing_labels(m), .Err(_) => [] }
         } else if s.editor.syntax_error.is_none() { s.editor.missing.clone() } else { [] }
         if form_error is .Some(msg) {
-            let st = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.danger()) })
+            let st = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.danger()) })
             v.text_box("form_error", clip(msg, 240u64), .Fill, .Hug, st)
         }
         if !live_missing.is_empty() { missing_strip(t, live_missing, mut v) }
@@ -70,7 +70,6 @@ priv fn editor_panel(s: State, t: Theme, mut v: ui.View<Msg>) {
             .Guided => guided_form(s, t, guided_model, is_busy, mut v)
             .Json => json_pane(s, t, mut v)
         }
-        if s.menu == .EditorOverflow { overflow_menu(s, t, dirty, is_busy, is_active, mut v) }
         let can_activate = match s.editor.tab {
             .Guided => match editor_model(s) { .Ok(m) => m.missing().is_empty(), .Err(_) => false }
             .Json => s.editor.syntax_error.is_none() && s.editor.missing.is_empty()
@@ -91,18 +90,18 @@ priv fn disk_change_banner(t: Theme, mut v: ui.View<Msg>) {
         v.row("left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             let ist = v.style(ui.Style { color: .Some(t.warning()) })
             v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
-                v.icon("icon", "exclamationmark.triangle", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+                icon(mut v, "icon", .TriangleAlert, 14.0, t.warning())
             }
-            label(mut v, "message", "Modified on disk outside SingSwitch.", t, 12.0, 1u8, t.fg())
+            label(mut v, "message", "Modified on disk outside SingSwitch.", t, TEXT_XS, 1u8, t.fg())
         }
-        button_sized(mut v, "reload_disk", "Reload", .Secondary, t, true, 24.0, .ReloadEditor)
+        button_sized(mut v, "reload_disk", "Reload", .Secondary, t, true, 20.0, .ReloadEditor)
     }
 }
 
 priv fn editor_toolbar(s: State, t: Theme, name: str, mut v: ui.View<Msg>) {
     v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
         v.row("left", ui.Box { w: .Fill, min_w: 120.0, gap: 8.0, align: .Center }) { mut v =>
-            icon_label_button(mut v, "editor_back", "chevron.left", "Connections", .Ghost, t, true, 28.0, 8.0, 0.0, .EndEdit)
+            icon_label_button(mut v, "editor_back", .ChevronLeft, "Connections", .Ghost, t, true, 28.0, 8.0, 0.0, .EndEdit)
             let nst = v.style(ui.Style { font: font(t, 14.0, 1u8), color: .Some(t.fg()) })
             v.text_box("name", clip(name, 46u64), .Hug, .Hug, nst)
         }
@@ -114,11 +113,11 @@ priv fn editor_toolbar(s: State, t: Theme, name: str, mut v: ui.View<Msg>) {
 }
 
 priv fn validation_banner(s: State, t: Theme, profile_name: str, is_active: bool, is_busy: bool, mut v: ui.View<Msg>) {
-    let (color, symbol, message, invalid): (ui.Color, str, str, bool) = match s.editor.validation.clone() {
+    let (color, glyph, message, invalid): (ui.Color, IconName, str, bool) = match s.editor.validation.clone() {
         .None => return,
-        .Validating => (t.border(), "info.circle", "Checking config...", false),
-        .Valid => (t.success_text(), "checkmark.circle", "Config valid.", false),
-        .Invalid { message } => (t.danger(), "xmark.circle", message.clone(), true)
+        .Validating => (t.border(), .Info, "Checking config...", false),
+        .Valid => (t.success_text(), .CircleCheck, "Config valid.", false),
+        .Invalid { message } => (t.danger(), .CircleX, message.clone(), true)
     }
     let can_force_draft = invalid && !is_active && !is_busy
     let st = v.style(ui.Style {
@@ -132,20 +131,20 @@ priv fn validation_banner(s: State, t: Theme, profile_name: str, is_active: bool
         v.row("left", ui.Box { w: .Fill, min_w: 80.0, gap: 8.0, align: .Center }) { mut v =>
             let ist = v.style(ui.Style { color: .Some(color) })
             v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
-                v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+                icon(mut v, "icon", glyph, 14.0, color)
             }
-            let mst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.fg()) })
+            let mst = v.style(ui.Style { font: font(t, TEXT_XS, 1u8), color: .Some(t.fg()) })
             v.text_box("message", clip(message, 320u64), .Fill, .Hug, mst)
         }
         if can_force_draft {
-            button_sized(mut v, "save_draft", "Save Draft...", .Outline, t, true, 24.0, .SaveDraftFromBanner)
+            button_sized(mut v, "save_draft", "Save Draft...", .Outline, t, true, 20.0, .SaveDraftFromBanner)
         }
     }
 }
 
 priv fn missing_strip(t: Theme, missing: [str], mut v: ui.View<Msg>) {
     v.row("missing", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-        label(mut v, "still_needed", "Still needed:", t, 12.0, 1u8, t.warning())
+        label(mut v, "still_needed", "Still needed:", t, TEXT_XS, 1u8, t.warning())
         for i in 0u64..missing.len() {
             warning_tag(mut v, "tag_${i}", missing[i].clone(), t)
         }
@@ -156,9 +155,9 @@ priv fn leak_advisory(t: Theme, warning: str, mut v: ui.View<Msg>) {
     v.row("advisory", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         let ist = v.style(ui.Style { color: .Some(t.warning()) })
         v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
-            v.icon("icon", "exclamationmark.triangle", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+            icon(mut v, "icon", .TriangleAlert, 14.0, t.warning())
         }
-        let wst = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(t.fg()) })
+        let wst = v.style(ui.Style { font: font(t, TEXT_XS, 1u8), color: .Some(t.fg()) })
         v.text_box("warning", clip(warning, 360u64), .Fill, .Hug, wst)
     }
 }
@@ -197,9 +196,9 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
     } else {
         v.style(ui.Style {})
     }
-    v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+    v.col("${key}_col", ui.Box { style: st, w: .Fill, h: .Hug, gap: 3.5 }) { mut v =>
         let lcolor = if unavailable { t.muted_fg().with_alpha(0.6) } else { t.muted_fg() }
-        let lst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(lcolor) })
+        let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(lcolor) })
         v.text("label", name, lst)
         if unavailable {
             let box_st = v.style(ui.Style {
@@ -207,10 +206,10 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
                 border_w: 1.0
                 border: .Some(t.input())
                 radius: 6.0
-                pad: ui.Insets.xy(9.0, 0.0)
+                pad: ui.Insets.xy(10.0, 0.0)
             })
             v.row("disabled_input", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
-                let vst = v.style(ui.Style { font: font(t, 13.0, 0u8), color: .Some(t.muted_fg()) })
+                let vst = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
                 v.text_box("value", clip(value, 60u64), .Fill, .Hug, vst)
             }
         } else {
@@ -222,7 +221,7 @@ priv fn labeled_input(s: State, t: Theme, mut v: ui.View<Msg>, key: str, name: s
 priv fn switch_field(mut v: ui.View<Msg>, key: str, name: str, on: bool, t: Theme, field: EditorBool) {
     v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
         toggle(mut v, "switch", name, on, t, .EditorBool { field: field, on: !on })
-        label(mut v, "label", name, t, 13.0, 0u8, t.fg())
+        label(mut v, "label", name, t, TEXT_SM, 0u8, t.fg())
     }
 }
 
@@ -295,8 +294,8 @@ priv fn latency_row(s: State, t: Theme, m: singswitch.form.Model, is_busy: bool,
     let can_test = enabled && testable && !is_busy
     let (message, color, _busy) = editor_latency_readout(s, t, enabled)
     v.row("latency_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        icon_label_button(mut v, "test_latency", "gauge", "Test latency", .Secondary, t, can_test, 24.0, 8.0, 0.0, .EditorTestLatency)
-        let st = v.style(ui.Style { font: font(t, 12.0, 1u8), color: .Some(color) })
+        icon_label_button(mut v, "test_latency", .Gauge, "Test latency", .Secondary, t, can_test, 20.0, 4.0, 0.0, .EditorTestLatency)
+        let st = v.style(ui.Style { font: font(t, TEXT_XS, 1u8), color: .Some(color) })
         v.text_box("latency_readout", clip(message, 80u64), .Fill, .Hug, st)
     }
 }
@@ -352,20 +351,20 @@ priv fn json_pane(s: State, t: Theme, mut v: ui.View<Msg>) {
                 v.row("invalid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     let ist = v.style(ui.Style { color: .Some(t.danger()) })
                     v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
-                        v.icon("icon", "xmark.circle", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+                        icon(mut v, "icon", .CircleX, 12.0, t.danger())
                     }
-                    label(mut v, "error", clip(msg, 70u64), t, 12.0, 1u8, t.danger())
+                    label(mut v, "error", clip(msg, 70u64), t, TEXT_XS, 1u8, t.danger())
                 }
             } else {
                 v.row("valid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     let ist = v.style(ui.Style { color: .Some(t.success_text()) })
                     v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }) { mut v =>
-                        v.icon("icon", "checkmark.circle", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 11.5 })
+                        icon(mut v, "icon", .CircleCheck, 12.0, t.success_text())
                     }
-                    label(mut v, "valid_label", "Valid JSON", t, 12.0, 1u8, t.success_text())
+                    label(mut v, "valid_label", "Valid JSON", t, TEXT_XS, 1u8, t.success_text())
                 }
             }
-            label(mut v, "hint", "⌘S to save", t, 12.0, 0u8, t.muted_fg())
+            label(mut v, "hint", "⌘S to save", t, TEXT_XS, 0u8, t.muted_fg())
         }
     }
 }
@@ -486,27 +485,15 @@ priv fn json_line(s: State, t: Theme, index: u64, text: str, mut v: ui.View<Msg>
 
 // ---- overflow + save bar ------------------------------------------------------------------
 
-priv fn overflow_menu(s: State, t: Theme, dirty: bool, is_busy: bool, is_active: bool, mut v: ui.View<Msg>) {
-    v.row("overflow_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
-        menu_panel(mut v, "editor_overflow_panel", t, 220.0) { mut v =>
-            menu_item(mut v, "validate", "Validate", "", false, false, !is_busy, t, .EditorValidate)
-            menu_item(mut v, "format", "Format JSON", "", false, false, !is_busy, t, .EditorFormat)
-            menu_separator(mut v, "sep", t)
-            menu_item(mut v, "revert", "Revert changes", "", false, false, dirty && !is_busy, t, .EditorRevert)
-            menu_item(mut v, "draft", "Save as draft…", "", false, false, !is_busy && !is_active, t, .AskSaveDraft)
-        }
-    }
-}
-
 priv fn save_bar(s: State, t: Theme, dirty: bool, is_busy: bool, is_active: bool, is_active_running: bool, can_activate: bool, mut v: ui.View<Msg>) {
     v.col("save_bar_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         hairline(mut v, "save_rule", t)
         let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } })
         v.row("save_bar", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            let st = v.style(ui.Style { font: font(t, 14.0, 0u8), color: .Some(t.muted_fg()) })
+            let st = v.style(ui.Style { font: font(t, TEXT_SM, 0u8), color: .Some(t.muted_fg()) })
             let text = if dirty { "Unsaved changes" } else { "All changes saved" }
             v.text_box("state", text, .Fill, .Hug, st)
-            icon_button_sized(mut v, "editor_overflow", "ellipsis", "Editor options", t, true, t.fg(), 32.0, .OpenMenu { menu: .EditorOverflow })
+            menu_icon_button_sized(mut v, "editor_overflow", .Ellipsis, "Editor options", t, true, t.fg(), 32.0, .EditorOverflow)
             if !is_active_running {
                 button_sized(mut v, "save", "Save", .Primary, t, !is_busy && dirty, 32.0, .EditorSave { activate: false })
             }

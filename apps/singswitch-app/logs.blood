@@ -48,11 +48,11 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
     v.col("toolbar_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             search_input(mut v, "log_search", "Filter logs…", s.logs.search, 220.0, 32.0, t) { move text => Msg.LogSearch { text } }
-            dropdown_button(mut v, "severity", s.logs.level.label(), t, true, 32.0, .OpenMenu { menu: .LogLevel })
+            dropdown_button(mut v, "severity", s.logs.level.label(), t, true, 32.0, .LogLevel)
             v.spacer("spacer", .Fill, .Fixed { pt: 1.0 })
             v.row("follow", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 toggle(mut v, "follow_switch", "Follow logs", s.logs.follow, t, .SetLogFollow { on: !s.logs.follow })
-                label(mut v, "follow_label", if s.logs.follow { "Following" } else { "Paused" }, t, 12.0, 1u8, t.fg())
+                label(mut v, "follow_label", if s.logs.follow { "Following" } else { "Paused" }, t, TEXT_XS, 1u8, t.fg())
             }
             let records = visible_logs(s)
             let total = active_logs(s).len()
@@ -70,24 +70,13 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
                 v.text_box("count", count_text, .Hug, .Hug, cst)
             }
             button_sized(mut v, "clear", "Clear", .Ghost, t, total > 0u64 && !s.logs.reloading, 32.0, .ClearLogs)
-            icon_button_sized(mut v, "reload", "arrow.clockwise", "Reload from disk", t, !s.logs.reloading, t.fg(), 32.0, .ReloadLogs)
+            icon_button_sized(mut v, "reload", .RefreshCw, "Reload from disk", t, !s.logs.reloading, t.fg(), 32.0, .ReloadLogs)
             let copy_text = ""
             for i in 0u64..records.len() {
                 if i > 0u64 { copy_text.push("\n") }
                 copy_text.push(records[i].text.clone())
             }
-            icon_button_sized(mut v, "copy_filtered", "square.on.square", "Copy filtered lines", t, shown > 0u64, t.fg(), 32.0, .Copy { text: copy_text })
-        }
-        if s.menu == .LogLevel {
-            let level = s.logs.level
-            v.row("severity_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .Start }) { mut v =>
-                menu_panel(mut v, "severity_panel", t, 200.0) { mut v =>
-                    menu_item(mut v, "level_all", "All levels", "", level == .All, false, true, t, .SetLogLevel { level: .All })
-                    menu_item(mut v, "level_err", "Errors only", "", level == .Error, false, true, t, .SetLogLevel { level: .Error })
-                    menu_item(mut v, "level_warn", "Warnings and up", "", level == .Warn, false, true, t, .SetLogLevel { level: .Warn })
-                    menu_item(mut v, "level_info", "Info and up", "", level == .Info, false, true, t, .SetLogLevel { level: .Info })
-                }
-            }
+            icon_button_sized(mut v, "copy_filtered", .Copy, "Copy filtered lines", t, shown > 0u64, t.fg(), 32.0, .Copy { text: copy_text })
         }
     }
 }
@@ -132,7 +121,7 @@ priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
         else if total == 0u64 { log_path(s) }
         else { "$total line(s) hidden by the current search or level." }
     v.col("message", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
-        label(mut v, "title", title, t, 14.0, 0u8, t.fg())
+        label(mut v, "title", title, t, TEXT_SM, 0u8, t.fg())
         let dst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
         v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 460.0 }, .Hug, dst)
         let filtered_out = total > 0u64 && !s.logs.reloading
@@ -199,8 +188,8 @@ priv fn selected_line(text: str, t: Theme, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { style: head_pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             let hst = v.style(ui.Style { font: font(t, 11.5, 0u8), color: .Some(t.muted_fg()) })
             v.text_box("label", "Selected line", .Fill, .Hug, hst)
-            icon_label_button(mut v, "copy_line", "square.on.square", "Copy", .Ghost, t, true, 24.0, 8.0, 0.0, .Copy { text: text.clone() })
-            icon_button_sized(mut v, "close_detail", "xmark", "Dismiss detail", t, true, t.muted_fg(), 24.0, .SelectLogLine { id: 0u64 })
+            icon_label_button(mut v, "copy_line", .Copy, "Copy", .Ghost, t, true, 20.0, 4.0, 0.0, .Copy { text: text.clone() })
+            icon_button_sized(mut v, "close_detail", .Close, "Dismiss detail", t, true, t.muted_fg(), 20.0, .SelectLogLine { id: 0u64 })
         }
         let body_pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 10.0 } })
         // Hug short lines like the Rust pane; long ones scroll once they hit the 168 pt cap.

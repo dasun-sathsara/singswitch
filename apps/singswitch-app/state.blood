@@ -129,7 +129,22 @@ pub enum Watch { Off, ExpectUp, Stopping }
 @derive(Copy, Eq, Show)
 pub enum AddMode { New, Url, Link }
 
-/// The open in-window dropdown. One at a time, closed by Escape or the next action.
+/// The trigger rectangle an open menu is anchored to (window points).
+@derive(Copy, Eq, Show)
+pub struct MenuAnchor {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub fn MenuAnchor.none() -> MenuAnchor { MenuAnchor {} }
+
+pub fn MenuAnchor.from_rect(r: ui.Rect) -> MenuAnchor {
+    MenuAnchor { x: r.x, y: r.y, w: r.w, h: r.h }
+}
+
+/// The open floating dropdown. One at a time, closed by Escape, an outside click, or the next action.
 @derive(Eq, Show)
 pub enum Menu {
     None
@@ -395,6 +410,7 @@ pub struct State {
     pub tab: Tab = .Profiles
     pub dialog: Dialog = .None
     pub menu: Menu = .None
+    pub menu_anchor: MenuAnchor = MenuAnchor {}
     pub add: AddForm = AddForm {}
     /// Unsaved editor buffers, kept while their profile exists.
     pub drafts: Vec<Draft> = []

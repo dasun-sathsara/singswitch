@@ -40,11 +40,11 @@ priv fn appearance_card(s: State, t: Theme, mut v: ui.View<Msg>) {
         caption(mut v, "title", "APPEARANCE", t)
         v.row("theme_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.col("theme_text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-                label(mut v, "title", "Theme", t, 14.0, 1u8, t.fg())
-                label(mut v, "desc", "Light, dark, or follow system appearance.", t, 12.0, 0u8, t.muted_fg())
+                label(mut v, "title", "Theme", t, TEXT_SM, 1u8, t.fg())
+                label(mut v, "desc", "Light, dark, or follow system appearance.", t, TEXT_XS, 0u8, t.muted_fg())
             }
             let choice = match s.settings.theme { .Light => 0u64, .Dark => 1u64, .System => 2u64 }
-            segmented_icons(mut v, "theme_pick", ["Light", "Dark", "System"], ["sun.max", "moon", "display"], choice, t) { i =>
+            segmented_icons(mut v, "theme_pick", ["Light", "Dark", "System"], [IconName.Sun, IconName.Moon, IconName.Monitor], choice, t) { i =>
                 Msg.SetTheme { pref: if i == 0u64 { .Light } else if i == 1u64 { .Dark } else { .System } }
             }
         }
@@ -53,8 +53,8 @@ priv fn appearance_card(s: State, t: Theme, mut v: ui.View<Msg>) {
             hairline_alpha(mut v, "rule", t, 0.5)
             v.row("palette_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.col("palette_text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-                    label(mut v, "title", "Palette", t, 14.0, 1u8, t.fg())
-                    label(mut v, "desc", "Choose the atmosphere while keeping status meanings intact.", t, 12.0, 0u8, t.muted_fg())
+                    label(mut v, "title", "Palette", t, TEXT_SM, 1u8, t.fg())
+                    label(mut v, "desc", "Choose the atmosphere while keeping status meanings intact.", t, TEXT_XS, 0u8, t.muted_fg())
                 }
                 let choice = match s.settings.palette { .Aster => 0u64, .Slate => 1u64, .Ember => 2u64 }
                 segmented(mut v, "palette_pick", ["Aster", "Slate", "Ember"], choice, t) { i =>
@@ -81,8 +81,8 @@ priv fn switch_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, descript
             })
             v.col("${key}_text", ui.Box { style: text_st, w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
                 v.on_click(left_msg)
-                label(mut v, "title", title, t, 14.0, 1u8, t.fg())
-                label(mut v, "desc", description, t, 12.0, 0u8, t.muted_fg())
+                label(mut v, "title", title, t, TEXT_SM, 1u8, t.fg())
+                label(mut v, "desc", description, t, TEXT_XS, 0u8, t.muted_fg())
             }
             toggle(mut v, "switch", title, checked, t, toggle_msg)
         }
@@ -107,16 +107,16 @@ priv fn behavior_card(s: State, t: Theme, mut v: ui.View<Msg>) {
 priv fn endpoint_row(t: Theme, mut v: ui.View<Msg>, key: str, title: str, description: str, dirty: bool, value: str, error: Option<str>, send: |move str| -> Msg, move save: Msg) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
     v.col("${key}_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        label(mut v, "title", title, t, 14.0, 1u8, t.fg())
+        label(mut v, "title", title, t, TEXT_SM, 1u8, t.fg())
         if error is .Some(_) {
-            label(mut v, "desc", "Enter a complete HTTP or HTTPS URL.", t, 12.0, 0u8, t.danger())
+            label(mut v, "desc", "Enter a complete HTTP or HTTPS URL.", t, TEXT_XS, 0u8, t.danger())
         } else {
-            label(mut v, "desc", description, t, 12.0, 0u8, t.muted_fg())
+            label(mut v, "desc", description, t, TEXT_XS, 0u8, t.muted_fg())
         }
         v.row("input_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             text_input_h(mut v, "field", title, value, .Fill, false, 32.0, t, send)
             if dirty {
-                button_sized(mut v, "save", "Save", .Secondary, t, true, 26.0, move save)
+                button_sized(mut v, "save", "Save", .Secondary, t, true, 24.0, move save)
             }
         }
     }
@@ -135,20 +135,10 @@ priv fn speed_size_row(s: State, t: Theme, mut v: ui.View<Msg>) {
     v.col("speed_size_wrap", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("speed_size", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.col("speed_size_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
-                label(mut v, "title", "Download sample size", t, 14.0, 1u8, t.fg())
-                label(mut v, "desc", "Larger samples are steadier but use more data.", t, 12.0, 0u8, t.muted_fg())
+                label(mut v, "title", "Download sample size", t, TEXT_SM, 1u8, t.fg())
+                label(mut v, "desc", "Larger samples are steadier but use more data.", t, TEXT_XS, 0u8, t.muted_fg())
             }
-            dropdown_button_sized(mut v, "size", speed_label(s.settings.speed_test_bytes), t, true, 26.0, 12.0, 90.0, .OpenMenu { menu: .SpeedBytes })
-        }
-        if s.menu == .SpeedBytes {
-            v.row("size_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
-                menu_panel(mut v, "size_panel", t, 150.0) { mut v =>
-                    menu_item(mut v, "size_1", "1 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[0u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[0u64] })
-                    menu_item(mut v, "size_4", "4 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[1u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[1u64] })
-                    menu_item(mut v, "size_16", "16 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[2u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[2u64] })
-                    menu_item(mut v, "size_64", "64 MiB", "", s.settings.speed_test_bytes == SPEED_CHOICES[3u64], false, true, t, .SetSpeedBytes { bytes: SPEED_CHOICES[3u64] })
-                }
-            }
+            dropdown_button_sized(mut v, "size", speed_label(s.settings.speed_test_bytes), t, true, 26.0, 8.0, 90.0, .SpeedBytes)
         }
     }
 }
@@ -170,21 +160,10 @@ priv fn auto_sync_row(s: State, t: Theme, mut v: ui.View<Msg>) {
         v.col("auto_sync_inner", ui.Box { style: inner, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             v.row("auto_sync", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.col("auto_sync_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
-                    label(mut v, "title", "Sync remote profiles", t, 14.0, 1u8, t.fg())
-                    label(mut v, "desc", "Re-fetch subscriptions in the background. The service only restarts when a profile actually changes.", t, 12.0, 0u8, t.muted_fg())
+                    label(mut v, "title", "Sync remote profiles", t, TEXT_SM, 1u8, t.fg())
+                    label(mut v, "desc", "Re-fetch subscriptions in the background. The service only restarts when a profile actually changes.", t, TEXT_XS, 0u8, t.muted_fg())
                 }
-                dropdown_button_sized(mut v, "sync", sync_label(s.settings.auto_sync_interval_minutes), t, true, 26.0, 16.0, 130.0, .OpenMenu { menu: .AutoSync })
-            }
-            if s.menu == .AutoSync {
-                v.row("sync_menu_row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
-                    menu_panel(mut v, "sync_panel", t, 220.0) { mut v =>
-                        menu_item(mut v, "sync_0", "Off", "", s.settings.auto_sync_interval_minutes == 0u32, false, true, t, .SetAutoSync { minutes: 0u32 })
-                        menu_item(mut v, "sync_15", "Every 15 minutes", "", s.settings.auto_sync_interval_minutes == 15u32, false, true, t, .SetAutoSync { minutes: 15u32 })
-                        menu_item(mut v, "sync_60", "Every hour", "", s.settings.auto_sync_interval_minutes == 60u32, false, true, t, .SetAutoSync { minutes: 60u32 })
-                        menu_item(mut v, "sync_360", "Every 6 hours", "", s.settings.auto_sync_interval_minutes == 360u32, false, true, t, .SetAutoSync { minutes: 360u32 })
-                        menu_item(mut v, "sync_1440", "Daily", "", s.settings.auto_sync_interval_minutes == 1440u32, false, true, t, .SetAutoSync { minutes: 1440u32 })
-                    }
-                }
+                dropdown_button_sized(mut v, "sync", sync_label(s.settings.auto_sync_interval_minutes), t, true, 26.0, 8.0, 130.0, .AutoSync)
             }
         }
     }
@@ -248,15 +227,15 @@ priv fn update_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                 else if up_to_date { "Verified against official stable GitHub releases." }
                 else { "Check for the latest stable release from GitHub." }
             v.col("update_text", ui.Box { w: .Fill, min_w: 80.0, h: .Hug, gap: 2.0 }) { mut v =>
-                label(mut v, "headline", headline, t, 14.0, 1u8, t.fg())
-                label(mut v, "detail", detail, t, 12.0, 0u8, t.muted_fg())
+                label(mut v, "headline", headline, t, TEXT_SM, 1u8, t.fg())
+                label(mut v, "detail", detail, t, TEXT_XS, 0u8, t.muted_fg())
             }
             v.row("update_buttons", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let check_label = if checking { "Checking…" } else { "Check now" }
-                button_sized(mut v, "check_update", check_label, .Secondary, t, !busy && !checking && !installing, 26.0, .CheckUpdate)
+                button_sized(mut v, "check_update", check_label, .Secondary, t, !busy && !checking && !installing, 24.0, .CheckUpdate)
                 if has_update || installing {
                     let install_label = if installing { "Installing…" } else { "Install" }
-                    button_sized(mut v, "install_update", install_label, .Primary, t, !busy && !checking && can_install && !installing, 26.0, .InstallUpdate)
+                    button_sized(mut v, "install_update", install_label, .Primary, t, !busy && !checking && can_install && !installing, 24.0, .InstallUpdate)
                 }
             }
         }
@@ -278,7 +257,7 @@ priv fn paths_card(s: State, t: Theme, mut v: ui.View<Msg>) {
         v.row("paths_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             let ist = v.style(ui.Style { color: .Some(t.muted_fg()) })
             v.row("glyph", ui.Box { style: ist, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
-                v.icon("icon", "folder.badge.gearshape", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { pt_size: 12.0 })
+                icon(mut v, "icon", .FolderCog, 14.0, t.muted_fg())
             }
             caption(mut v, "title", "SYSTEM PATHS", t)
         }
@@ -288,12 +267,12 @@ priv fn paths_card(s: State, t: Theme, mut v: ui.View<Msg>) {
                 hairline_alpha(mut v, "rule", t, 0.4)
                 let rowpad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } })
                 v.row("path_row_${i}", ui.Box { style: rowpad, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                    let lst = v.style(ui.Style { font: font(t, 12.0, 0u8), color: .Some(t.muted_fg()) })
+                    let lst = v.style(ui.Style { font: font(t, TEXT_XS, 0u8), color: .Some(t.muted_fg()) })
                     v.text_box("label", name, .Fixed { pt: 160.0 }, .Hug, lst)
                     let vst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.fg()) })
                     v.text_box("value", clip(value, 84u64), .Fill, .Hug, vst)
                     let copy_text = value.clone()
-                    icon_button_sized(mut v, "copy", "square.on.square", "Copy path", t, true, t.fg(), 24.0, .Copy { text: copy_text })
+                    icon_button_sized(mut v, "copy", .Copy, "Copy path", t, true, t.fg(), 24.0, .Copy { text: copy_text })
                 }
             }
         }

@@ -29,6 +29,7 @@ chmod 755 "$APP_BUNDLE/Contents/MacOS/singswitch-app" "$APP_BUNDLE/Contents/MacO
 cp "$ROOT_DIR/resources/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ROOT_DIR/assets/icons/app.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$ROOT_DIR/assets/icons/tray/LICENSE" "$APP_BUNDLE/Contents/Resources/tabler-license.txt"
+cp "$ROOT_DIR/assets/icons/LICENSE-LUCIDE" "$APP_BUNDLE/Contents/Resources/lucide-license.txt"
 cp "$ROOT_DIR"/assets/fonts/*.ttf "$APP_BUNDLE/Contents/Resources/fonts/"
 cp "$ROOT_DIR/assets/fonts/README.md" "$APP_BUNDLE/Contents/Resources/fonts/README.md"
 

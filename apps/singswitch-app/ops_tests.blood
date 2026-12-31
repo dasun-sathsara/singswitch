@@ -459,3 +459,11 @@ test "public IP replies from an older generation are discarded and a pending ref
     assert s.ip.info is .Some(i) && i.ip == "103.219.171.115"
     assert !s.ip.loading
 }
+
+test "log lines strip ANSI escapes before display and classification" {
+    let s = fresh()
+    append_log(mut s, .Service, "\u{1b}[31mERROR\u{1b}[0m dial failed")
+    assert s.logs.service.len() == 1u64
+    assert s.logs.service[0u64].text == "ERROR dial failed"
+    assert match s.logs.service[0u64].level { .Error => true, _ => false }
+}

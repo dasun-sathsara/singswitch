@@ -27,7 +27,7 @@ pub enum Msg {
     DismissNotice
     Search { query: str }
     // Menus.
-    OpenMenu { menu: Menu }
+    OpenMenu { menu: Menu, anchor: MenuAnchor }
     CloseMenu
     // Connections.
     Connect { name: str, origin: Origin }
@@ -168,8 +168,8 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .DismissNotice => s.notice = .None
         .Search { query } => s.search = clip(query, 256u64)
-        .OpenMenu { menu } => {
-            if s.menu == menu { s.menu = .None } else { s.menu = menu }
+        .OpenMenu { menu, anchor } => {
+            if s.menu == menu && anchor.w == 0.0 && anchor.h == 0.0 { s.menu = .None } else { s.menu = menu; s.menu_anchor = anchor }
         }
         .CloseMenu => s.menu = .None
         .Connect { name, origin } => connect(mut s, name, origin)

@@ -803,9 +803,12 @@ priv fn trim_access(mut s: State) {
 pub fn append_log(mut s: State, stream: LogStream, text: str) {
     let id = s.logs.next_id
     s.logs.next_id += 1u64
-    let broken = text.starts_with("── log rotated")
-    let level = if broken { singswitch.logs.LogLevel.Other } else { singswitch.logs.classify(text) }
-    let rec = LogRecord { id, text: clip(text, MAX_TEXT_BYTES), level }
+    // sing-box colours its log lines even when writing to a file; strip escapes before
+    // classification or display so search, copy, and the detail pane all see clean text.
+    let clean = if text.contains("\u{1b}") { singswitch.strip_ansi(text) } else { text }
+    let broken = clean.starts_with("── log rotated")
+    let level = if broken { singswitch.logs.LogLevel.Other } else { singswitch.logs.classify(clean) }
+    let rec = LogRecord { id, text: clip(clean, MAX_TEXT_BYTES), level }
     match stream {
         .Service => { s.logs.service.push(move rec); trim_service(mut s) }
         .Access => { s.logs.access.push(move rec); trim_access(mut s) }
