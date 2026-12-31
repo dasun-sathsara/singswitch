@@ -61,6 +61,8 @@ test "parse_list keeps valid rows in order and drops names the core would refuse
     assert odd.len() == 1u64 && odd[0u64].name == "ok" && !odd[0u64].ready
     let missing = try parse_list(read_doc(r#"{"schema": 1}"#)?)
     assert missing.is_err()
+    let not_list = try parse_list(read_doc(r#"{"schema": 1, "profiles": {"name": "home"}}"#)?)
+    assert not_list.is_err()
 }
 
 test "parse_groups, parse_sync, parse_update, parse_doctor read their documents" {

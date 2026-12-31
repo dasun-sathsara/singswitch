@@ -48,3 +48,43 @@ test "encode_png writes a valid signature, IHDR, and chunk CRCs" {
     assert ihdr_crc == stored
     assert png[16u64..24u64].to_vec() == [0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8]
 }
+
+test "settings saves consume queued requests without writing for unrelated effects" {
+    let e1: Vec<Effect> = [.SaveSettings]
+    assert settings_save_requested(mut e1, false) && e1.is_empty()
+    let e2: Vec<Effect> = [.Activate, .SaveSettings, .CopyText { text: "x" }]
+    assert settings_save_requested(mut e2, false)
+    assert e2.len() == 2u64 && !e2.contains(.SaveSettings)
+    let e3: Vec<Effect> = [.Activate]
+    assert !settings_save_requested(mut e3, false) && e3.len() == 1u64
+    let e4: Vec<Effect> = []
+    assert settings_save_requested(mut e4, true)
+}
+
+test "native app-menu surface actions open a hidden window" {
+    for action in [1u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 15u32, 16u32, 17u32] {
+        let s = fixture_connected(false)
+        s.window_open = false
+        s.selected = .Some("home-vless")
+        apply_app_menu(mut s, action)
+        assert s.window_open
+    }
+    let closed = fixture_connected(false)
+    closed.window_open = true
+    apply_app_menu(mut closed, 9u32)
+    assert !closed.window_open
+    let quit = fixture_connected(false)
+    apply_app_menu(mut quit, 2u32)
+    assert quit.quit
+}
+
+test "new and import menu actions open the requested dialog on the connections tab" {
+    let s = fixture_connected(false)
+    s.window_open = false
+    apply_app_menu(mut s, 3u32)
+    assert s.window_open && s.tab == .Profiles && s.dialog is .Add { mode: .New }
+    let s2 = fixture_connected(false)
+    s2.window_open = false
+    apply_app_menu(mut s2, 4u32)
+    assert s2.window_open && s2.tab == .Profiles && s2.dialog is .Add { mode: .Url }
+}

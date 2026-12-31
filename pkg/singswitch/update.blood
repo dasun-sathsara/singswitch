@@ -158,6 +158,7 @@ pub fn download_to(u: BinaryUpdate, path: str) needs { std.sys.Process, std.sys.
 /// replacing a root-owned binary after the prompt.
 pub fn verify_archive(archive: str, expected_sha256: str) needs { std.sys.Process, std.sys.Fs } fails { singswitch.Error } {
     let st = std.sys.Fs.stat(archive) catch { e => fail singswitch.Error.general("could not read update archive: $e") }
+    if !(st.kind is .File) { fail singswitch.Error.general("could not read update archive: not a regular file") }
     if st.len > MAX_ARCHIVE_BYTES { fail singswitch.Error.general("sing-box download exceeded the safety limit") }
     let expected = std.text.ascii_lower_str(expected_sha256.trim())
     let actual = sha256_file(archive)?
@@ -171,11 +172,20 @@ pub fn sha256_file(path: str) -> str needs { std.sys.Process } fails { singswitc
     // `--` keeps a path starting with `-` from reading as an option.
     let o = singswitch.exec.run_bounded(SHASUM_BIN, ["-a", "256", "--", path.clone()], TOOL_TIMEOUT_NS)?
     if !o.ok { fail singswitch.Error.general("could not hash the update archive: ${singswitch.first_line(o.combined().trim())}") }
-    let out = o.stdout.trim()
-    let hex = if out.len() >= 64 { std.text.ascii_lower_str(out[0..64].clone()) } else { "" }
-    if !is_sha256_hex(hex) || (out.len() > 64 && out.byte(64) != ' ') {
-        fail singswitch.Error.general("shasum printed something unexpected: ${singswitch.first_line(out)}")
+    parse_sha256_output(o.stdout.trim())?
+}
+
+/// Extracts the 64 hex digits from the first line of `shasum` output, refusing malformed or
+/// non-ASCII text before slicing into it.
+priv fn parse_sha256_output(out: str) -> str fails { singswitch.Error } {
+    let unexpected = singswitch.Error.general("shasum printed something unexpected: ${singswitch.first_line(out)}")
+    if out.len() < 64u64 { fail unexpected }
+    for i in 0..64u64 {
+        if !std.text.is_ascii_hexdigit(out.byte(i)) { fail unexpected }
     }
+    if out.len() > 64u64 && out.byte(64u64) != ' ' { fail unexpected }
+    let hex = std.text.ascii_lower_str(out[0..64u64].clone())
+    if !is_sha256_hex(hex) { fail unexpected }
     hex
 }
 
@@ -269,7 +279,14 @@ priv fn leaf(path: str) -> str {
 priv fn tar(args: [str]) -> str needs { std.sys.Process } fails { singswitch.Error } {
     let o = singswitch.exec.run_with(TAR_BIN, args, singswitch.exec.Options { timeout_ns: TOOL_TIMEOUT_NS, max_capture_bytes: 4_194_304u64 })?
         .or_timeout(singswitch.exec.timeout_error(TAR_BIN, TOOL_TIMEOUT_NS))?
+    checked_tar_output(move o)?
+}
+
+/// Rejects a tar run that failed or whose listing was cut off by the capture cap; a partial
+/// listing must not be mistaken for the whole archive.
+priv fn checked_tar_output(move o: singswitch.exec.Outcome) -> str fails { singswitch.Error } {
     if !o.ok { fail singswitch.Error.general("could not read sing-box archive: ${singswitch.first_line(o.combined().trim())}") }
+    if o.stdout_len > 4_194_304u64 { fail singswitch.Error.general("sing-box archive listing exceeded the safety limit") }
     o.stdout
 }
 
@@ -280,7 +297,9 @@ pub fn verify_executable(path: str, expected_version: str) needs { std.sys.Proce
     }
     if o.timed_out { fail singswitch.Error.service("the downloaded sing-box did not answer its version command") }
     let out = o.combined()
-    if !o.ok || !out.contains(expected_version) {
+    let wanted = expected_version.trim()
+    let reported = if o.ok { singswitch.check.parse_version(out) } else { "" }
+    if wanted.is_empty() || !o.ok || reported != wanted {
         fail singswitch.Error.service("the downloaded sing-box reported an unexpected version: ${singswitch.first_line(out.trim())}")
     }
 }

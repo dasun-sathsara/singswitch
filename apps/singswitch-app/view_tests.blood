@@ -168,3 +168,66 @@ test "logs show the repair button only for a permission error" {
     let other = render(s)
     assert !shown(other, content().child("logs").child("card_wrap").child("log_card").child("message").child("fix_perms"))
 }
+
+test "editor JSON renders non-ASCII outside strings" {
+    let s = fixture_editor_json(false)
+    s.editor.json_text = "{\n  é\n}"
+    let _ = render(s)
+    assert true
+}
+
+test "cmd-s on logs keeps the tab" {
+    let s = fixture_logs(false)
+    let scene = render(s)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 's' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Logs
+}
+
+test "cmd-s on logs does not save or switch a hidden editor" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    update(mut s, .SelectTab { tab: .Logs })
+    s.requests.clear()
+    let scene = render(s)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 's' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Logs
+    assert !s.editor.saving
+    assert s.requests.is_empty()
+}
+
+test "escape on logs leaves a hidden editor open" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    update(mut s, .SelectTab { tab: .Logs })
+    assert s.editing is .Some("home-vless")
+    let scene = render(s)
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.tab == .Logs
+    assert s.editing is .Some("home-vless")
+    assert s.drafts.is_empty()
+}
+
+test "edit and delete shortcuts stay on the Profiles tab" {
+    let s = fixture_connected(false)
+    update(mut s, .SelectTab { tab: .Settings })
+    let scene = render(s)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'e' }, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.editing is .None && s.tab == .Settings
+    scene.input_with(mut s, .Key { key: .Backspace, mods: ui.Mods { cmd: true } }, draw) { mut st, move m, move cmds =>
+        update(mut st, move m)
+        move cmds
+    }
+    assert s.dialog is .None
+}

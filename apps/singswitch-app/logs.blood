@@ -20,6 +20,10 @@ pub fn logs_view(s: State, t: Theme, mut v: ui.View<Msg>) {
     }
 }
 
+/// Whether the Logs view is still waiting on a finite load. A follow stream stays open, so
+/// once it is live its buffer is ready even though the job never reports an end.
+priv fn logs_loading(s: State) -> bool { s.logs.reloading && !(s.logs.follow && s.logs.job.is_some()) }
+
 pub fn log_path(s: State) -> str {
     match s.logs.stream {
         .Service => s.layout.error_log_path.clone()
@@ -70,8 +74,9 @@ priv fn logs_toolbar(s: State, t: Theme, mut v: ui.View<Msg>) {
                 let cst = v.style(ui.Style { font: font(t, 11.5, 3u8), color: .Some(t.muted_fg()), text_trim: .Cap })
                 v.text("count", count_text, cst)
             }
-            button_sized(mut v, "clear", "Clear", .Ghost, t, total > 0u64 && !s.logs.reloading, 30.0, .ClearLogs)
-            icon_button_sized(mut v, "reload", .RefreshCw, "Reload from disk", t, !s.logs.reloading, t.muted_fg(), 30.0, .ReloadLogs)
+            let loading = logs_loading(s)
+            button_sized(mut v, "clear", "Clear", .Ghost, t, total > 0u64 && !loading, 30.0, .ClearLogs)
+            icon_button_sized(mut v, "reload", .RefreshCw, "Reload from disk", t, !loading, t.muted_fg(), 30.0, .ReloadLogs)
             let copy_text = ""
             for i in 0u64..records.len() {
                 if i > 0u64 { copy_text.push("\n") }
@@ -113,11 +118,12 @@ priv fn logs_card(s: State, t: Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
-    let title: str = if s.logs.reloading { "Reading recent logs…" }
+    let loading = logs_loading(s)
+    let title: str = if loading { "Reading recent logs…" }
         else if s.logs.error is .Some(_) { "Cannot read the log file" }
         else if total == 0u64 { "Nothing logged yet." }
         else { "No lines match this filter." }
-    let detail: str = if s.logs.reloading { log_path(s) }
+    let detail: str = if loading { log_path(s) }
         else if s.logs.error is .Some(err) { err.clone() }
         else if total == 0u64 { log_path(s) }
         else { "$total line(s) hidden by the current search or level." }
@@ -125,7 +131,7 @@ priv fn logs_message(s: State, t: Theme, total: u64, mut v: ui.View<Msg>) {
         label(mut v, "title", title, t, TEXT_SM, 0u8, t.fg())
         let dst = v.style(ui.Style { font: font(t, 12.0, 3u8), color: .Some(t.muted_fg()), text_align: .Some(.Center) })
         v.text_box("detail", clip(detail, 400u64), .Fixed { pt: 460.0 }, .Hug, dst)
-        let filtered_out = total > 0u64 && !s.logs.reloading
+        let filtered_out = total > 0u64 && !loading
         if filtered_out {
             let reset_label = "Reset filters (${total} hidden)"
             button_sized(mut v, "reset_filters", reset_label, .Secondary, t, true, 26.0, .ResetLogFilters)

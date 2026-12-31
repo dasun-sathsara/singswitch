@@ -176,9 +176,9 @@ priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs 
             }
         }
     }
-    // `LoginSettled` queues one more save; it is covered by this one.
-    s.effects.retain { e => !(e is .SaveSettings) }
-    if save || !s.effects.is_empty() {
+    // `LoginSettled` queues one more save; consume it in this pass, but do not let
+    // unrelated effects left for the next pass trigger a settings write.
+    if settings_save_requested(mut s.effects, save) {
         let error: Option<str> = try { save_settings(s.settings_path, s.settings)?; Option<str>.None } catch { x => .Some(error_text(x)) }
         if error.is_none() {
             s.saved_window_width = s.settings.window_width
@@ -187,6 +187,14 @@ priv fn run_effects(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs 
         if error.is_some() { update(mut s, .SettingsSaved { error }) }
     }
     true
+}
+
+/// Consumes every queued `.SaveSettings` effect and reports whether the settings should be
+/// written now, including one queued by an effect that settled during this turn.
+pub fn settings_save_requested(mut effects: Vec<Effect>, already: bool) -> bool {
+    let wanted = already || effects.contains(.SaveSettings)
+    effects.retain { e => !(e is .SaveSettings) }
+    wanted
 }
 
 /// Pushes what changed to the tray.
@@ -215,6 +223,61 @@ priv fn sync_tray(s: State, mut shown: TrayShown) needs { singswitch.mac.Tray, s
     }
 }
 
+/// Applies one native app-menu command (`ssw_app_menu_install` tag values). Commands that
+/// target a window surface open and focus the window first, matching the Rust app's menus.
+pub fn apply_app_menu(mut s: State, action: u32) {
+    if action == 0u32 { update(mut s, .OpenWindow) }
+    else if action == 1u32 {
+        update(mut s, .SelectTab { tab: .Settings })
+        update(mut s, .OpenWindow)
+    }
+    else if action == 2u32 { update(mut s, .Quit) }
+    else if action == 3u32 {
+        update(mut s, .SelectTab { tab: .Profiles })
+        update(mut s, .OpenAdd { mode: .New })
+        update(mut s, .OpenWindow)
+    }
+    else if action == 4u32 {
+        update(mut s, .SelectTab { tab: .Profiles })
+        update(mut s, .OpenAdd { mode: .Url })
+        update(mut s, .OpenWindow)
+    }
+    else if action == 5u32 {
+        if s.selected is .Some(name) { update(mut s, .EditProfile { name: name.clone() }) }
+        else { update(mut s, .OpenWindow) }
+    }
+    else if action == 6u32 {
+        update(mut s, .OpenWindow)
+        update(mut s, .EditorSave { activate: false })
+    }
+    else if action == 7u32 {
+        update(mut s, .OpenWindow)
+        update(mut s, .EditorSave { activate: true })
+    }
+    else if action == 8u32 {
+        update(mut s, .OpenWindow)
+        if s.selected is .Some(name) { update(mut s, .AskDelete { name: name.clone() }) }
+    }
+    else if action == 9u32 { update(mut s, .WindowClosed) }
+    else if action == 10u32 { connect_target(mut s, .Toolbar) }
+    else if action == 11u32 { update(mut s, .Disconnect) }
+    else if action == 12u32 { update(mut s, .RestartService) }
+    else if action == 13u32 { update(mut s, .SyncAll) }
+    else if action == 14u32 { update(mut s, .RefreshIp) }
+    else if action == 15u32 {
+        update(mut s, .SelectTab { tab: .Profiles })
+        update(mut s, .OpenWindow)
+    }
+    else if action == 16u32 {
+        update(mut s, .SelectTab { tab: .Logs })
+        update(mut s, .OpenWindow)
+    }
+    else if action == 17u32 {
+        update(mut s, .SelectTab { tab: .Settings })
+        update(mut s, .OpenWindow)
+    }
+}
+
 /// Turns queued tray events into messages. Returns whether any arrived.
 priv fn drain_tray(mut s: State, shown: TrayShown) -> bool needs { singswitch.mac.Tray } {
     let any = false
@@ -223,33 +286,7 @@ priv fn drain_tray(mut s: State, shown: TrayShown) -> bool needs { singswitch.ma
         match ev {
             .Clicked { tag } => if shown.menu.action(tag) is .Some(a) { update(mut s, a.msg()) }
             .FsChanged { config, logs } => update(mut s, .FsChanged { config, logs })
-            .AppMenu { action } => {
-                if action == 0u32 { update(mut s, .OpenWindow) }
-                else if action == 1u32 {
-                    update(mut s, .SelectTab { tab: .Settings })
-                    update(mut s, .OpenWindow)
-                }
-                else if action == 2u32 { update(mut s, .Quit) }
-                else if action == 3u32 { update(mut s, .OpenAdd { mode: .New }) }
-                else if action == 4u32 { update(mut s, .OpenAdd { mode: .Url }) }
-                else if action == 5u32 {
-                    if s.selected is .Some(name) { update(mut s, .EditProfile { name: name.clone() }) }
-                }
-                else if action == 6u32 { update(mut s, .EditorSave { activate: false }) }
-                else if action == 7u32 { update(mut s, .EditorSave { activate: true }) }
-                else if action == 8u32 {
-                    if s.selected is .Some(name) { update(mut s, .AskDelete { name: name.clone() }) }
-                }
-                else if action == 9u32 { update(mut s, .WindowClosed) }
-                else if action == 10u32 { connect_target(mut s, .Toolbar) }
-                else if action == 11u32 { update(mut s, .Disconnect) }
-                else if action == 12u32 { update(mut s, .RestartService) }
-                else if action == 13u32 { update(mut s, .SyncAll) }
-                else if action == 14u32 { update(mut s, .RefreshIp) }
-                else if action == 15u32 { update(mut s, .SelectTab { tab: .Profiles }) }
-                else if action == 16u32 { update(mut s, .SelectTab { tab: .Logs }) }
-                else if action == 17u32 { update(mut s, .SelectTab { tab: .Settings }) }
-            }
+            .AppMenu { action } => apply_app_menu(mut s, action)
             .AppearanceChanged { dark } => update(mut s, .Appearance { dark })
             .MenuOpened | .MenuClosed | .ReduceMotionChanged { .. } => {}
         }
@@ -281,7 +318,8 @@ priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     if !has_tray {
         set_notice(mut s, .Stage, .Warning, "The tray icon is unavailable, so closing the window will quit SingSwitch.")
     }
-    if !singswitch.mac.App.watch_paths(s.layout.profiles_dir, s.layout.active_config_path, s.layout.error_log_path, s.layout.access_log_path) {
+    let watching = singswitch.mac.App.watch_paths(s.layout.profiles_dir, s.layout.active_config_path, s.layout.error_log_path, s.layout.access_log_path)
+    if !watching {
         set_notice(mut s, .Stage, .Warning, "Live profile updates are unavailable; changes appear on the next refresh.")
     }
     start_up(mut s)
@@ -290,6 +328,14 @@ priv fn run_app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     let shown = TrayShown {}
     let dock: Option<bool> = .None
     loop {
+        if !watching {
+            // The directories may not exist yet on a fresh install; retry until a profile or log
+            // directory appears, as the Rust app does after profile creation/import.
+            watching = singswitch.mac.App.watch_paths(s.layout.profiles_dir, s.layout.active_config_path, s.layout.error_log_path, s.layout.access_log_path)
+            if watching && s.notice is .Some(n) && n.message == "Live profile updates are unavailable; changes appear on the next refresh." {
+                s.notice = .None
+            }
+        }
         stamp_clock(mut s)
         let changed = pump(mut s, mut kids, mut meta)
         if has_tray && drain_tray(mut s, shown) { changed = true }

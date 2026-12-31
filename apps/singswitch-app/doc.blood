@@ -219,7 +219,8 @@ pub fn parse_status(v: std.json.Value) -> Status fails { singswitch.Error } {
 /// `list --json`. Rows without a valid profile name are dropped: the app passes names back to
 /// the CLI as arguments, so it only keeps the ones the core would accept.
 pub fn parse_list(v: std.json.Value) -> Vec<ProfileRow> fails { singswitch.Error } {
-    if !singswitch.json.has(v, "profiles") { fail missing_field("list", "profiles") }
+    let .Some(profiles) = singswitch.json.field(v, "profiles") else { fail missing_field("list", "profiles") }
+    if !profiles.is_array() { fail unreadable("the list document's `profiles` is not a list") }
     let rows: Vec<ProfileRow> = []
     for p in object_items(v, "profiles") {
         let .Some(name) = text_field(p, "name") else { continue }

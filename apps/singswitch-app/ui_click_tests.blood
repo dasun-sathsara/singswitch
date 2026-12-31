@@ -431,3 +431,94 @@ test "menus stay open on release and click items under full motion" {
     assert match s.dialog { .Add { mode: .Link } => true, _ => false }
 }
 
+test "clicking a profile row selects it" {
+    let s = fixture_connected(false)
+    s.selected = .Some("home-vless")
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let name = click_content().child("connections").child("library_wrap").child("library").child("profile_library").index(1u64).child("line").child("profile").child("name")
+    assert tap(mut scene, mut s, name)
+    assert s.selected == .Some("tokyo-node")
+}
+
+test "active Connections tab leaves the editor" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let nav = ui.key("root").child("shell").child("titlebar").child("titlebar_row").child("nav_track").child("Connections")
+    assert tap(mut scene, mut s, nav)
+    assert s.editing is .None
+    assert s.tab == .Profiles
+    assert s.drafts.len() == 1u64 && s.drafts[0u64].name == "home-vless"
+}
+
+test "Escape closes an open menu" {
+    let s = fixture_connected(false)
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let trigger = click_content().child("connections").child("library_wrap").child("library_header").child("add_actions").child("add_profile")
+    assert tap(mut scene, mut s, trigger)
+    present(mut scene, s)
+    assert match s.menu { .Add => true, _ => false }
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, tap_draw, tap_on)
+    assert match s.menu { .Add => false, _ => true }
+}
+
+test "logs follow keeps Clear enabled" {
+    let s = fixture_connected(false)
+    update(mut s, .SelectTab { tab: .Logs })
+    let id = s.logs.job ?? 0u64
+    assert id != 0u64
+    update(mut s, .JobLine { id, text: "{\"line\": \"INFO started\"}" })
+    assert s.logs.service.len() == 1u64
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let clear = click_content().child("logs").child("toolbar_wrap").child("toolbar").child("clear")
+    assert tap(mut scene, mut s, clear)
+    assert s.logs.service.len() == 0u64
+}
+
+test "Enter in a focused add field submits the dialog" {
+    let s = fixture_connected(false)
+    update(mut s, .OpenAdd { mode: .New })
+    update(mut s, .AddName { text: "office" })
+    s.requests.clear()
+    let scene = ui.Scene.open<Msg>(8192, 960.0, 620.0)
+    present(mut scene, s)
+    let field = ui.key("root").child("dialog").child("center").child("panel").child("name").child("field")
+    scene.input_with(mut s, .Focus { id: field }, tap_draw, tap_on)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, tap_draw, tap_on)
+    assert s.dialog is .None
+    assert s.requests.find_index { r => r.args.contains("add") && r.args.contains("office") }.is_some()
+}
+
+test "JSON line field Enter inserts and Backspace merges" {
+    let s = fixture_editor_json(false)
+    s.editor.json_text = "{\n  \"a\": 1\n}"
+    s.editor.json_cursor = 0u64
+    let scene = ui.Scene.open<Msg>(8192, 1000.0, 640.0)
+    present(mut scene, s)
+    let field = ui.key("root").child("shell").child("stage").child("editor_stage").child("editor").child("json_card").child("json_scroll").child("json_lines").child("json_row_0").child("line_stack").child("line")
+    scene.input_with(mut s, .Focus { id: field }, tap_draw, tap_on)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, tap_draw)
+    let before = split_editor_lines(s.editor.json_text).len()
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, tap_draw, tap_on)
+    assert split_editor_lines(s.editor.json_text).len() == before + 1u64
+
+    let s2 = fixture_editor_json(false)
+    s2.editor.json_text = "{\n\n}"
+    s2.editor.json_cursor = 0u64
+    let scene2 = ui.Scene.open<Msg>(8192, 1000.0, 640.0)
+    present(mut scene2, s2)
+    let empty = ui.key("root").child("shell").child("stage").child("editor_stage").child("editor").child("json_card").child("json_scroll").child("json_lines").child("json_row_1").child("line_stack").child("line")
+    scene2.input_with(mut s2, .Focus { id: empty }, tap_draw, tap_on)
+    let sh2 = ui.FakeShell {}
+    let _ = scene2.step_with(s2, mut sh2, ui.OutlineText {}, tap_draw)
+    let before2 = split_editor_lines(s2.editor.json_text).len()
+    scene2.input_with(mut s2, .Key { key: .Backspace, mods: ui.Mods {} }, tap_draw, tap_on)
+    assert split_editor_lines(s2.editor.json_text).len() == before2 - 1u64
+}

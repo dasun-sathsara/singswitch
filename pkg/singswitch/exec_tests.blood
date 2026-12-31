@@ -62,3 +62,35 @@ test "capture is capped but every byte is counted" {
 test "sudo runs -n with the program first" {
     assert sudo_argv("/bin/launchctl", ["print", "system/x"]) == ["-n", "/bin/launchctl", "print", "system/x"]
 }
+
+test "a timeout still fires after the child closes its output pipes" {
+    provide { std.sys.Host } {
+        let started = std.perf.now_ns()
+        let o = run("/bin/sh", ["-c", "exec >/dev/null 2>&1; sleep 2"], 300_000_000u64)?
+        let elapsed = std.perf.now_ns() - started
+        assert o.timed_out
+        assert elapsed < 1_500_000_000u64
+    }
+}
+
+test "a child that stops reading a large stdin still times out" {
+    provide { std.sys.Host } {
+        let big = std.bytes.Bytes.with_capacity(200_000u64)
+        for _ in 0..200_000u64 { big.push_byte('a') }
+        let started = std.perf.now_ns()
+        let o = run_with("/bin/sh", ["-c", "exec >/dev/null 2>&1; sleep 2"], Options { stdin: big.view_of().to_vec(), timeout_ns: 300_000_000u64 })?
+        let elapsed = std.perf.now_ns() - started
+        assert o.timed_out
+        assert elapsed < 1_500_000_000u64
+    }
+}
+
+test "output is drained while a large stdin is being fed" {
+    provide { std.sys.Host } {
+        let big = std.bytes.Bytes.with_capacity(200_000u64)
+        for _ in 0..200_000u64 { big.push_byte('a') }
+        let o = run_with("/bin/sh", ["-c", "/usr/bin/head -c 200000 /dev/zero; /bin/cat >/dev/null"], Options { stdin: big.view_of().to_vec(), timeout_ns: 10_000_000_000u64 })?
+        assert o.ok
+        assert o.stdout_len == 200000u64
+    }
+}

@@ -182,6 +182,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .SyncAll => { let origin = s.origin_for_tab(); let _ = begin(mut s, .SyncAll, origin) }
         .Probe { name, kind } => probe(mut s, name, kind)
         .EditProfile { name } => {
+            if s.is_busy() { return }
             s.selected = .Some(name.clone())
             s.editing = .Some(name)
             s.tab = .Profiles
@@ -199,11 +200,13 @@ pub fn update(mut s: State, move msg: Msg) {
             open_window(mut s)
         }
         .AskDelete { name } => {
+            if s.is_busy() { return }
             let live = s.live_profile() is .Some(n) && n == name
             let origin: Origin = if s.editing is .Some(_) { .Editor } else { .Stage }
             s.dialog = .ConfirmDelete { name, live, origin }
         }
         .ConfirmDelete => {
+            if s.is_busy() { return }
             if std.mem.replace(mut s.dialog, .None) is .ConfirmDelete { name, origin, live: _ } {
                 let _ = begin(mut s, .Delete { name }, origin)
             }
@@ -211,6 +214,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .SelectMember { group, member } => select_member(mut s, group, member)
         .Refresh => { refresh(mut s, true); refresh_ip(mut s, true) }
         .OpenAdd { mode } => {
+            if s.is_busy() { return }
             s.tab = .Profiles
             s.add = AddForm { mode }
             s.dialog = .Add { mode }
@@ -287,12 +291,14 @@ pub fn update(mut s: State, move msg: Msg) {
         .EditorValidate => editor_validate(mut s)
         .EditorTestLatency => editor_test_latency(mut s)
         .EditorSave { activate } => {
-            if s.tab != .Profiles { select_tab(mut s, .Profiles) }
-            editor_save(mut s, activate)
+            if s.editing is .Some(_) && s.tab == .Profiles {
+                editor_save(mut s, activate)
+            }
         }
         .AskSaveDraft => ask_save_draft(mut s)
         .SaveDraftFromBanner => ask_save_draft_from_banner(mut s)
         .ConfirmSaveDraft => {
+            if s.is_busy() || s.editor.checking { return }
             if std.mem.replace(mut s.dialog, .None) is .ConfirmSaveDraft { name, content } {
                 editor_save_content(mut s, name, content, false, true)
             }
@@ -370,6 +376,10 @@ priv fn submit_add(mut s: State) {
             s.add.error = "Paste the share link."
             return
         }
+        if !is_share_link(source) {
+            s.add.error = "Paste a vless, vmess, trojan, ss, hysteria2, or hy2 share link."
+            return
+        }
     }
     let named: Result<(), singswitch.Error> = try singswitch.profile.validate_name(name)
     if named is .Err(e) {
@@ -399,6 +409,7 @@ priv fn submit_add(mut s: State) {
 pub fn add_problem(mode: AddMode, name: str, source: str) -> Option<str> {
     if mode == .Url && source.is_empty() { return .Some("Enter the configuration URL.") }
     if mode == .Link && source.is_empty() { return .Some("Paste the share link.") }
+    if mode == .Link && !is_share_link(source.trim()) { return .Some("Paste a vless, vmess, trojan, ss, hysteria2, or hy2 share link.") }
     let named: Result<(), singswitch.Error> = try singswitch.profile.validate_name(name)
     if named is .Err(e) { return .Some(e.message.clone()) }
     if mode == .Url {

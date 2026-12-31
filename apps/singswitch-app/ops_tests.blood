@@ -535,3 +535,157 @@ test "node selector opens its anchored member menu and picking a member closes i
     w.input_with(mut s, .Up { x: item_x, y: item_y }, menu_test_draw, menu_test_on)
     assert s.menu == .None
 }
+
+test "editing cancels a pending editor latency and allows retesting" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorTestLatency)
+    assert s.editor.latency is .Measuring { .. }
+    let id = s.requests[0u64].id
+    s.requests.clear()
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.1" })
+    update(mut s, .JobDone { id, end: .Doc { text: "{\"schema\": 1, \"latency_ms\": 12.0}", exit_code: 0 } })
+    assert s.editor.latency is .None
+    s.requests.clear()
+    update(mut s, .EditorTestLatency)
+    assert s.requests.len() == 1u64
+}
+
+test "stale editor check for another profile is ignored" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorValidate)
+    let check_id = s.requests[0u64].id
+    s.requests.clear()
+    update(mut s, .EditProfile { name: "tokyo-node" })
+    let other = FIXTURE_PROFILE_JSON.replace("104.28.19.42", "198.51.100.9")
+    update(mut s, .EditorLoaded { name: "tokyo-node", content: other })
+    update(mut s, .JobDone { id: check_id, end: .Doc { text: "{\"schema\": 1, \"valid\": false, \"error\": \"old profile failed\", \"missing\": []}", exit_code: 0 } })
+    assert s.editor.validation == .None
+    assert s.editor.profile == .Some("tokyo-node")
+}
+
+test "stale editor save for another profile does not clobber the open one" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.10" })
+    s.requests.clear()
+    update(mut s, .EditorSave { activate: false })
+    let save_id = s.requests[0u64].id
+    s.requests.clear()
+    load_editor(mut s, "tokyo-node")
+    let other = FIXTURE_PROFILE_JSON.replace("104.28.19.42", "198.51.100.9")
+    update(mut s, .EditorLoaded { name: "tokyo-node", content: other })
+    update(mut s, .JobDone { id: save_id, end: .Doc { text: "{\"schema\": 1, \"profile\": \"home-vless\", \"valid\": true, \"ready\": true, \"missing\": []}", exit_code: 0 } })
+    assert s.editor.profile == .Some("tokyo-node")
+    assert s.editor.model.server == "198.51.100.9"
+    assert s.editor.disk.contains("198.51.100.9")
+}
+
+test "edits made during a save survive its reply" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.10" })
+    s.requests.clear()
+    update(mut s, .EditorSave { activate: false })
+    let save_id = s.requests[0u64].id
+    s.requests.clear()
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    update(mut s, .JobDone { id: save_id, end: .Doc { text: "{\"schema\": 1, \"profile\": \"home-vless\", \"reloaded\": true, \"ready\": true, \"valid\": true, \"missing\": []}", exit_code: 0 } })
+    assert s.editor.model.server == "192.0.2.20"
+    assert s.editor.disk.contains("192.0.2.10")
+    assert s.editor.dirty
+    assert s.editor.validation == .None
+    assert !s.editor.saving
+}
+
+test "a failed save does not mark edits made during it invalid" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.10" })
+    s.requests.clear()
+    update(mut s, .EditorSave { activate: false })
+    let save_id = s.requests[0u64].id
+    s.requests.clear()
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    update(mut s, .JobDone { id: save_id, end: .Doc { text: "{\"schema\": 1, \"code\": 2, \"error\": \"bad config\"}", exit_code: 2 } })
+    assert s.editor.model.server == "192.0.2.20"
+    assert s.editor.validation == .None
+    assert !s.editor.saving
+}
+
+test "follow toggle replaces an in-flight log reload" {
+    let s = fixture_logs(false)
+    update(mut s, .SetLogFollow { on: false })
+    update(mut s, .ReloadLogs)
+    let reload_id = s.logs.job ?? 0u64
+    assert reload_id != 0u64
+    update(mut s, .SetLogFollow { on: true })
+    let follow_id = s.logs.job ?? 0u64
+    assert follow_id != 0u64 && follow_id != reload_id
+    let req = for r in s.requests { if r.id == follow_id { break r.clone() } } else { assert false; return }
+    assert req.args.contains("--follow")
+}
+
+test "link import rejects a non-link before starting" {
+    let s = fixture_connected(false)
+    update(mut s, .OpenAdd { mode: .Link })
+    update(mut s, .AddName { text: "office" })
+    update(mut s, .AddSource { text: "https://example.com/config.json" })
+    s.requests.clear()
+    update(mut s, .SubmitAdd)
+    assert s.add.error.contains("share link")
+    assert s.requests.is_empty()
+    assert s.dialog is .Add { .. }
+}
+
+test "opening logs cancels the startup log prefetch" {
+    let s = State.new(fixture_env(false))
+    prefetch_service_logs(mut s)
+    let prefetch_id = s.live[0u64].id
+    update(mut s, .SelectTab { tab: .Logs })
+    let still = for j in s.live { if j.id == prefetch_id { break true } } else { false }
+    assert !still
+    assert (s.cancel.find_index { x => x == prefetch_id }).is_some()
+    assert s.logs.job is .Some(_)
+    assert s.logs.reloading
+}
+
+test "starting follow clears a stale log error" {
+    let s = fixture_logs(false)
+    update(mut s, .SetLogFollow { on: false })
+    s.logs.error = .Some("permission denied")
+    assert s.logs.error is .Some(_)
+    update(mut s, .SetLogFollow { on: true })
+    assert s.logs.error is .None
+    assert s.logs.job is .Some(_)
+}
+
+test "reload during save keeps the editor busy until the save ends" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.10" })
+    s.requests.clear()
+    update(mut s, .EditorSave { activate: false })
+    let save_id = s.live[s.live.len() - 1u64].id
+    let other = FIXTURE_PROFILE_JSON.replace("104.28.19.42", "198.51.100.9")
+    update(mut s, .ReloadEditor)
+    update(mut s, .EditorLoaded { name: "home-vless", content: other })
+    assert s.is_busy()
+    s.requests.clear()
+    update(mut s, .EditorField { field: .Server, text: "192.0.2.20" })
+    update(mut s, .EditorSave { activate: false })
+    assert s.requests.is_empty()
+    update(mut s, .JobDone { id: save_id, end: .Doc { text: "{\"schema\": 1, \"profile\": \"home-vless\", \"valid\": true, \"ready\": true, \"missing\": []}", exit_code: 0 } })
+    assert !s.is_busy()
+    assert s.editor.model.server == "192.0.2.20"
+}
+
+test "busy shortcuts and probes do not start work" {
+    let s = fixture_connected(false)
+    update(mut s, .Connect { name: "tokyo-node", origin: .Stage })
+    assert s.is_busy()
+    s.requests.clear()
+    update(mut s, .OpenAdd { mode: .New })
+    assert s.dialog is .None
+    update(mut s, .EditProfile { name: "tokyo-node" })
+    assert s.editing is .None
+    update(mut s, .Probe { name: "singapore-vless", kind: .Latency })
+    update(mut s, .SelectMember { group: "region", member: "direct" })
+    update(mut s, .CheckUpdate)
+    assert s.requests.is_empty()
+}

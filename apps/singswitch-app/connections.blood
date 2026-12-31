@@ -342,6 +342,7 @@ priv fn profile_row(s: State, t: Theme, r: ProfileRow, i: u64, mut v: ui.View<Ms
     v.col_ix(i, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
         let rowpad = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } })
         v.row("line", ui.Box { style: rowpad, w: .Fill, min_h: ROW_H, gap: 10.0, align: .Center }) { mut v =>
+            v.on_click(.SelectProfile { name: r.name.clone() })
             // PROFILE: chevron, status glyph, name.
             v.row("profile", ui.Box { w: .Fill, min_w: 220.0, gap: 8.0, align: .Center }) { mut v =>
                 icon_button_sized(mut v, "expand", if expanded { .ChevronDown } else { .ChevronRight }, "${r.name} details", t, true, t.muted_fg(), 18.0, .ToggleDetails { name: r.name.clone() })

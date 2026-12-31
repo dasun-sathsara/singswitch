@@ -291,7 +291,11 @@ pub struct EditorState {
     pub latency: EditorLatency = .None
     pub dirty: bool = false
     pub saving: bool = false
+    /// The live `edit` job for `saving`, so a late result cannot clear another save.
+    pub saving_job: Option<u64> = .None
     pub checking: bool = false
+    /// The live `check` job for `checking`, so stale results are ignored.
+    pub checking_job: Option<u64> = .None
     pub saving_activate: bool = false
     /// The baseline model parsed from `disk`, for the dirty check on the Guided tab.
     pub disk_model: Option<singswitch.form.Model> = .None
@@ -504,7 +508,11 @@ pub fn State.theme(s: State) -> Theme { Theme.new(s.settings.theme, s.settings.p
 /// No status answer and no failure yet: the first frame must not claim "Disconnected".
 pub fn State.is_probing(s: State) -> bool { s.status.is_none() && s.status_error.is_none() }
 
-pub fn State.is_busy(s: State) -> bool { !(s.busy is .Idle) || s.editor.saving }
+pub fn State.is_busy(s: State) -> bool {
+    if !(s.busy is .Idle) || s.editor.saving { return true }
+    for j in s.live { if j.job is .EditorSave { .. } { return true } }
+    false
+}
 
 pub fn State.running(s: State) -> bool {
     if s.status is .Some(st) { st.running } else { false }

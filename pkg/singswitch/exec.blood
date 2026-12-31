@@ -117,15 +117,36 @@ pub fn run_with(program: str, args: [str], options: Options) -> Outcome needs { 
     let out = std.bytes.Bytes.new()
     let err = std.bytes.Bytes.new()
     let out_len: u64 = 0
-    let end = if piped { feed(mut io, options.stdin) } else { PumpEnd.Done }
-    if end is .Done {
-        end = pump(mut io, mut out, mut err, mut out_len, deadline, options.max_capture_bytes)
-    }
+    let input = options.stdin
+    let end = pump(mut io, mut out, mut err, mut out_len, input.view_of(), deadline, options.max_capture_bytes)
     match end {
         .Done => {
-            let exit = io.close_exit() catch { e => fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e") }
-            let code: Option<u8> = if exit is .Code { code } { .Some(code) } else { .None }
-            finish(code == .Some(0u8), code, false, move out, err, out_len, options.raw_stdout)
+            if options.timeout_ns == 0u64 {
+                let exit = io.close_exit() catch { e => fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e") }
+                let code: Option<u8> = if exit is .Code { code } { .Some(code) } else { .None }
+                return finish(code == .Some(0u8), code, false, move out, err, out_len, options.raw_stdout)
+            }
+            let now = std.perf.now_ns()
+            let remaining = if deadline > now { deadline - now } else { 0u64 }
+            let wait_result = try io.wait_within(remaining)
+            let waited = match move wait_result {
+                .Ok(w) => w
+                .Err(e) => {
+                    io.abort()
+                    fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e")
+                }
+            }
+            match move waited {
+                .Some(_) => {
+                    let exit = io.close_exit() catch { e => fail singswitch.Error.general("could not wait for $program: $e").with_cause("$e") }
+                    let code: Option<u8> = if exit is .Code { code } { .Some(code) } else { .None }
+                    finish(code == .Some(0u8), code, false, move out, err, out_len, options.raw_stdout)
+                }
+                .None => {
+                    io.abort()
+                    finish(false, .None, true, move out, err, out_len, options.raw_stdout)
+                }
+            }
         }
         .TimedOut => {
             io.abort()
@@ -172,54 +193,107 @@ priv enum PumpEnd {
     Failed(std.sys.IoError)
 }
 
-/// Writes `input` to the child's stdin, then closes it so the child sees EOF.
-priv fn feed(mut io: std.sys.IoChild, input: [u8]) -> PumpEnd needs { std.sys.Process } {
-    let r = try io.write_all(input)
-    io.close_stdin()
-    match r {
-        .Ok(_) => .Done
-        // The child stopped reading early (it may have failed on its own); its output says why.
-        .Err(std.sys.IoError { kind: .BrokenPipe, .. }) => .Done
-        .Err(e) => .Failed(e)
-    }
-}
-
-/// Reads both streams until each reaches EOF or the deadline passes.
-priv fn pump(mut io: std.sys.IoChild, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes, mut out_len: u64, deadline: u64, cap: u64) -> PumpEnd {
+/// Feeds stdin, reads both streams, and enforces the deadline while neither side can block the
+/// other: a child that stops reading a large stdin is timed out instead of wedging the parent.
+priv fn pump(mut io: std.sys.IoChild, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes, mut out_len: u64, input: [u8], deadline: u64, cap: u64) -> PumpEnd needs { std.sys.Process } {
     let scratch = std.bytes.Bytes.new()
     let out_open = true
     let err_open = true
-    while out_open || err_open {
+    let in_off: u64 = 0
+    let in_open = !input.is_empty()
+    while in_open || out_open || err_open {
         let now = std.perf.now_ns()
         if now >= deadline { return .TimedOut }
         let wait = std.num.min(deadline - now, SLICE_NS)
+        let progressed = false
+        if in_open {
+            let w = try io.write_some(input[in_off..input.len()])
+            match move w {
+                .Ok(n) => {
+                    if n > 0u64 {
+                        in_off += n
+                        progressed = true
+                        if in_off >= input.len() {
+                            io.close_stdin()
+                            in_open = false
+                        }
+                    }
+                }
+                .Err(e) => {
+                    if e.kind is .BrokenPipe {
+                        io.close_stdin()
+                        in_open = false
+                        progressed = true
+                    } else if !(e.kind is .WouldBlock) {
+                        return .Failed(e.clone())
+                    }
+                }
+            }
+        }
         if out_open {
             scratch.clear()
-            let r = try io.read_stdout_within(mut scratch, wait)
+            let w = if in_open { 0u64 } else { wait }
+            let r = try io.read_stdout_within(mut scratch, w)
             match move r {
                 .Ok(0) => out_open = false
                 .Ok(n) => {
                     out_len += n
                     keep(mut out, scratch.view_of(), cap)
+                    progressed = true
                 }
                 .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
             }
         }
         if err_open {
             scratch.clear()
-            // While stdout is open its wait already blocked; stderr is only polled.
-            let w = if out_open { 0u64 } else { wait }
+            let w = if in_open || out_open { 0u64 } else { wait }
             let r = try io.read_stderr_within(mut scratch, w)
             match move r {
                 .Ok(0) => err_open = false
-                .Ok(_) => keep(mut err, scratch.view_of(), cap)
+                .Ok(_) => {
+                    keep(mut err, scratch.view_of(), cap)
+                    progressed = true
+                }
                 .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
+            }
+        }
+        if !in_open && !out_open && !err_open { return .Done }
+        if in_open && !progressed {
+            // The stdin pipe is full and nothing was read. Wait one slice on a stream (or the
+            // child) so this loop does not spin and still wakes at the deadline.
+            let now2 = std.perf.now_ns()
+            if now2 >= deadline { return .TimedOut }
+            let wait2 = std.num.min(deadline - now2, SLICE_NS)
+            if out_open {
+                scratch.clear()
+                let r = try io.read_stdout_within(mut scratch, wait2)
+                match move r {
+                    .Ok(0) => out_open = false
+                    .Ok(n) => {
+                        out_len += n
+                        keep(mut out, scratch.view_of(), cap)
+                    }
+                    .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
+                }
+            } else if err_open {
+                scratch.clear()
+                let r = try io.read_stderr_within(mut scratch, wait2)
+                match move r {
+                    .Ok(0) => err_open = false
+                    .Ok(_) => keep(mut err, scratch.view_of(), cap)
+                    .Err(e) => if !(e.kind is .TimedOut) { return .Failed(e.clone()) }
+                }
+            } else {
+                let waited = io.wait_within(wait2) catch { e => return .Failed(e.clone()) }
+                if waited is .Some(_) {
+                    io.close_stdin()
+                    in_open = false
+                }
             }
         }
     }
     .Done
 }
-
 /// Appends as much of `chunk` as fits under `cap`.
 priv fn keep(mut into: std.bytes.Bytes, chunk: [u8], cap: u64) {
     if into.len() >= cap { return }

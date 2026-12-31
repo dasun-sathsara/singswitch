@@ -21,9 +21,11 @@ test "diagnose_active names a vanished profile and a dangling link" {
 
 test "the log repair script covers both logs in one directory" {
     let l = singswitch.Layout.rooted("/r")
-    assert macos_logs_root_script(l) == .Some("/bin/chmod 0755 '/r/logs' && /bin/chmod 0644 '/r/logs'/error.log '/r/logs'/access.log")
+    assert macos_logs_root_script(l) == .Some("/bin/chmod 0755 '/r/logs' && /bin/chmod 0644 '/r/logs/error.log' '/r/logs/access.log'")
     let split = singswitch.Layout { access_log_path: "/elsewhere/access.log", ..l }
     assert macos_logs_root_script(split).is_none()
+    let hostile = singswitch.Layout.rooted("/tmp/it's here")
+    assert macos_logs_root_script(hostile) == .Some("/bin/chmod 0755 '/tmp/it'\\''s here/logs' && /bin/chmod 0644 '/tmp/it'\\''s here/logs/error.log' '/tmp/it'\\''s here/logs/access.log'")
 }
 
 test "a fresh sandbox reports what is missing and why" {
@@ -68,5 +70,47 @@ test "an installed sandbox passes" {
             assert named(r, "profiles").detail == "1 profile in ${l.profiles_dir}"
             assert named(r, "active_profile").detail == "home"
         }
+    }
+}
+
+test "a stale probe file does not make the config directory look unwritable" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-doctor-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        let dir = std.path.parent(l.active_config_path) ?? "."
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(std.path.join(dir, ".singswitch-doctor-${std.sys.Process.pid()}"), "")?
+        let c = check_config_dir(l)
+        assert c.ok
+    }
+}
+
+test "filesystem errors are reported instead of read as missing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ssw-doctor-")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = singswitch.Layout.rooted(t.path())
+        let blocker = std.path.join(t.path(), "blocker")
+        std.sys.write_text(blocker, "x")?
+        let locked = std.path.join(t.path(), "locked")
+        std.sys.Fs.make_dir_all(locked)?
+        let _ = singswitch.exec.run_bounded("/bin/chmod", ["000", locked.clone()], 5_000_000_000u64)?
+        let broken = singswitch.Layout {
+            plist_path: std.path.join(locked, "plist")
+            error_log_path: std.path.join(locked, "error.log")
+            access_log_path: std.path.join(locked, "access.log")
+            ..l.clone()
+        }
+        let daemon = check_daemon(broken)
+        let logs = check_logs(broken)
+        let _ = singswitch.exec.run_bounded("/bin/chmod", ["755", locked], 5_000_000_000u64)?
+        assert daemon.detail.starts_with("could not check ")
+        assert logs.detail.starts_with("could not check ")
+        // An unreadable store must not be reported as the active profile no longer existing.
+        let bad_store = singswitch.Layout { profiles_dir: blocker.clone(), ..l }
+        std.sys.Fs.symlink(std.path.join(blocker, "home.json"), bad_store.active_config_path)?
+        let active = check_active(bad_store)
+        assert !active.ok && active.detail.starts_with("could not read the profile store: ")
     }
 }

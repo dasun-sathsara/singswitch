@@ -122,7 +122,7 @@ pub fn run_doctor(mut s: State) {
 }
 
 pub fn check_update(mut s: State, manual: bool) {
-    if s.update.checking || (s.busy is .Working { op: .InstallUpdate { .. }, .. }) { return }
+    if s.update.checking || s.is_busy() { return }
     if manual { clear_notice_for(mut s, .Update) }
     s.update.checking = true
     s.update.up_to_date = false
@@ -224,6 +224,7 @@ pub fn toggle_service(mut s: State, origin: Origin) {
 
 /// Starts a latency or speed probe for `name`; a second click on the same row is ignored.
 pub fn probe(mut s: State, name: str, kind: ProbeKind) {
+    if s.is_busy() { return }
     let enabled = match kind {
         .Latency => s.settings.latency_testing_enabled
         .Speed => s.settings.speed_testing_enabled
@@ -272,7 +273,7 @@ pub fn clear_readings(mut s: State, kind: ProbeKind) {
 
 /// Switches a selector group through the Clash API (runtime only; no profile file changes).
 pub fn select_member(mut s: State, group: str, member: str) {
-    if !s.running() { return }
+    if !s.running() || s.is_busy() { return }
     let _ = start_job(mut s, .Select { group: group.clone(), member: member.clone() }, ["select", group.clone(), member.clone()], .None, .Final, FAST_TIMEOUT_NS, false)
 }
 
@@ -353,8 +354,8 @@ pub fn job_done(mut s: State, id: u64, end: JobEnd) {
         .Notify => {}
         .Ip { generation } => on_ip(mut s, generation, move result)
         .Logs { stream } => on_logs_done(mut s, id, stream, move result)
-        .EditorSave { name, activate, content, allow_invalid } => on_editor_save(mut s, name, activate, content, allow_invalid, move result)
-        .EditorCheck { name, revision } => on_editor_check(mut s, name, revision, move result)
+        .EditorSave { name, activate, content, allow_invalid } => on_editor_save(mut s, id, name, activate, content, allow_invalid, move result)
+        .EditorCheck { name, revision } => on_editor_check(mut s, id, name, revision, move result)
         .EditorLatency { name, revision } => on_editor_latency(mut s, name, revision, move result)
         .LogsPrefetch => on_logs_prefetch(mut s, move result)
     }
@@ -579,8 +580,12 @@ priv fn on_auto_sync(mut s: State, move result: Result<std.json.Value, singswitc
 }
 
 priv fn on_operation(mut s: State, id: u64, move result: Result<std.json.Value, singswitch.Error>) {
-    let .Working { op, job, origin, .. } = std.mem.replace(mut s.busy, .Idle) else { return }
-    if job != id { return }
+    let current: Option<u64> = match s.busy {
+        .Working { job, .. } => .Some(job)
+        .Idle => .None
+    }
+    if current != .Some(id) { return }
+    let .Working { op, origin, .. } = std.mem.replace(mut s.busy, .Idle) else { return }
     match move result {
         .Ok(v) => op_succeeded(mut s, op, origin, v)
         .Err(e) => op_failed(mut s, op, origin, e)
@@ -623,6 +628,15 @@ priv fn op_succeeded(mut s: State, op: Operation, origin: Origin, v: std.json.Va
         .Delete { name } => {
             if s.selected is .Some(n) && n == name { s.selected = .None }
             if s.expanded is .Some(n) && n == name { s.expanded = .None }
+            if s.editing is .Some(n) && n == name {
+                s.editing = .None
+                s.editor.validation = .None
+            }
+            if s.editor.profile is .Some(n) && n == name {
+                let keep_tab = s.editor.tab
+                let keep_revision = s.editor.revision
+                s.editor = EditorState { tab: keep_tab, revision: keep_revision }
+            }
             s.drafts.retain { d => d.name != name }
             refresh(mut s, true)
         }
@@ -652,10 +666,10 @@ priv fn op_succeeded(mut s: State, op: Operation, origin: Origin, v: std.json.Va
 priv fn op_failed(mut s: State, op: Operation, origin: Origin, e: singswitch.Error) {
     let text = error_text(e)
     match op {
-        .Connect { .. } => {
+        .Connect { name } => {
             // A service failure already left its own trace in the logs; others are news.
             if e.code != .Service { notify_failure(mut s, "sing-box activation failed", e.message) }
-            if origin == .Editor {
+            if origin == .Editor && s.editor.profile is .Some(current) && current == name {
                 s.editor.validation = .Invalid { message: text.clone() }
                 s.editor.error = .None
             }
@@ -728,6 +742,9 @@ priv fn clear_log_buffer(mut s: State, stream: LogStream) {
 /// Starts `logs` for the active stream. A following job draws the tail then stays live.
 pub fn logs_start(mut s: State, tail: u64, clear: bool) {
     cancel_log_job(mut s)
+    let prefetch: Vec<u64> = []
+    for j in s.live { if j.job is .LogsPrefetch { prefetch.push(j.id) } }
+    for id in prefetch { cancel_job(mut s, id) }
     let stream = s.logs.stream
     if clear {
         clear_log_buffer(mut s, stream)
@@ -737,6 +754,7 @@ pub fn logs_start(mut s: State, tail: u64, clear: bool) {
     }
     if !(s.window_open && s.tab == .Logs) { return }
     s.logs.reloading = true
+    s.logs.error = .None
     let args: Vec<str> = ["logs", "-n", "$tail"]
     if stream == .Access { args.push("--access") }
     let mode: StreamMode = if s.logs.follow { args.push("--follow"); .Lines } else { .Final }
@@ -764,8 +782,11 @@ pub fn logs_set_follow(mut s: State, on: bool) {
     if s.logs.follow == on { return }
     s.logs.follow = on
     if on {
-        if s.logs.job.is_none() && s.window_open && s.tab == .Logs {
-            let tail: u64 = if s.logs.loaded && !active_logs(s).is_empty() { 0u64 } else { LOG_TAIL_LINES }
+        if s.window_open && s.tab == .Logs {
+            // A finite reload left over from paused mode must be replaced by the live stream;
+            // only resuming with no job can reuse the lines already in the buffer.
+            let resume = s.logs.job.is_none() && s.logs.loaded && !active_logs(s).is_empty()
+            let tail: u64 = if resume { 0u64 } else { LOG_TAIL_LINES }
             logs_start(mut s, tail, false)
         }
     } else {
@@ -925,6 +946,9 @@ fn editor_touched(mut s: State) {
     s.editor.preedit = ""
     s.editor.validation = .None
     s.editor.error = .None
+    s.editor.latency = .None
+    s.editor.checking = false
+    s.editor.checking_job = .None
     editor_derived(mut s)
 }
 
@@ -933,7 +957,11 @@ pub fn ensure_editor(mut s: State) {
         else if s.selected is .Some(n) { .Some(n.clone()) }
         else if s.rows().len() > 0u64 { .Some(s.rows()[0u64].name.clone()) }
         else { .None }
-    let .Some(name) = target else { s.editor = EditorState {}; return }
+    let .Some(name) = target else {
+        let revision = s.editor.revision
+        s.editor = EditorState { revision }
+        return
+    }
     s.editing = .Some(name.clone())
     if s.editor.loaded && s.editor.profile == .Some(name.clone()) && s.editor.load_error.is_none() { return }
     if s.editor.loading && s.editor.loading_name == .Some(name.clone()) { return }
@@ -943,7 +971,8 @@ pub fn ensure_editor(mut s: State) {
 pub fn load_editor(mut s: State, name: str) {
     if s.editor.loaded && s.editor.profile is .Some(prev) && prev != name { stash_editor_draft(mut s) }
     let keep_tab = s.editor.tab
-    s.editor = EditorState { tab: keep_tab, profile: .Some(name.clone()), loading_name: .Some(name.clone()), loading: true }
+    let keep_revision = s.editor.revision
+    s.editor = EditorState { tab: keep_tab, revision: keep_revision, profile: .Some(name.clone()), loading_name: .Some(name.clone()), loading: true }
     s.effects.push(.LoadEditor)
 }
 
@@ -1036,7 +1065,10 @@ pub fn editor_loaded(mut s: State, name: str, move content: str) {
     s.editor.load_error = .None
     s.editor.validation = .None
     s.editor.saving = false
+    s.editor.saving_job = .None
+    s.editor.saving_activate = false
     s.editor.checking = false
+    s.editor.checking_job = .None
     s.editor.revision = s.editor.revision.wrapping_add(1u64)
     s.editor.latency = .None
     editor_derived(mut s)
@@ -1157,6 +1189,9 @@ priv fn editor_touched_keep_dirty(mut s: State) {
     s.editor.preedit = ""
     s.editor.validation = .None
     s.editor.error = .None
+    s.editor.latency = .None
+    s.editor.checking = false
+    s.editor.checking_job = .None
     editor_derived(mut s)
 }
 
@@ -1351,15 +1386,16 @@ priv fn editor_move_vertical(mut s: State, down: bool) {
         let next_start = end + 1u64
         if next_start > text.len() { return }
         let rest = text[next_start..text.len()].clone()
-        let next_end = std.text.find(rest, "\n") catch { std.NotFound { .. } => text.len() }
-        let avail = next_end - next_start
-        s.editor.json_cursor = next_start + std.num.min(col, avail)
+        let avail = std.text.find(rest, "\n") catch { std.NotFound { .. } => rest.len() }
+        let target = next_start + std.num.min(col, avail)
+        s.editor.json_cursor = std.text.floor_char_boundary(text, target)
     } else {
         if start == 0u64 { s.editor.json_cursor = 0u64; return }
         let prev_end = start - 1u64
         let prev_start = cursor_at_line_start(s, prev_end)
         let avail = prev_end - prev_start
-        s.editor.json_cursor = prev_start + std.num.min(col, avail)
+        let target = prev_start + std.num.min(col, avail)
+        s.editor.json_cursor = std.text.floor_char_boundary(text, target)
     }
 }
 
@@ -1379,8 +1415,16 @@ pub fn editor_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, repeat: bool) {
         }
         .Enter => editor_insert(mut s, "\n"),
         .Tab => editor_insert(mut s, "  "),
-        .Backspace => if mods.cmd { s.editor.json_cursor = cursor_at_line_start(s, editor_cursor_clamp(s)) } else { editor_backspace(mut s) },
-        .Delete => editor_delete(mut s),
+        .Backspace => if mods.cmd {
+            let pos = editor_cursor_clamp(s)
+            let start = cursor_at_line_start(s, pos)
+            if start < pos { editor_delete_range(mut s, start, pos) }
+        } else { editor_backspace(mut s) },
+        .Delete => if mods.cmd {
+            let pos = editor_cursor_clamp(s)
+            let end = cursor_at_line_end(s, pos)
+            if end > pos { editor_delete_range(mut s, pos, end) }
+        } else { editor_delete(mut s) },
         .Left => editor_move_left(mut s, mods.cmd || mods.opt),
         .Right => editor_move_right(mut s, mods.cmd || mods.opt),
         .Up => editor_move_vertical(mut s, false),
@@ -1425,6 +1469,7 @@ pub fn editor_disk_checked(mut s: State, name: str, content: Option<str>) {
         s.editor.load_error = .Some("Could not read $name")
         return
     }
+    s.editor.load_error = .None
     if latest == s.editor.disk {
         s.editor.external_change = false
         return
@@ -1475,15 +1520,18 @@ fn apply_editor_disk(mut s: State, move content: str) {
         }
     }
     s.editor.external_change = false
+    s.editor.last_submitted = .None
     s.editor.validation = .None
     s.editor.error = .None
+    s.editor.checking = false
+    s.editor.checking_job = .None
     s.editor.revision = s.editor.revision.wrapping_add(1u64)
     s.editor.latency = .None
     editor_derived(mut s)
 }
 
 pub fn editor_validate(mut s: State) {
-    if s.editor.saving || s.editor.checking || !s.editor.loaded { return }
+    if s.is_busy() || s.editor.checking || !s.editor.loaded { return }
     let .Some(name) = s.editor.profile.clone() else { return }
     let model = match editor_model(s) { .Ok(m) => m, .Err(msg) => {
         s.editor.validation = .Invalid { message: msg.clone() }
@@ -1495,11 +1543,12 @@ pub fn editor_validate(mut s: State) {
         set_notice(mut s, .Editor, .Error, msg)
         return
     } }
+    let revision = s.editor.revision
+    let id = start_job(mut s, .EditorCheck { name: name.clone(), revision }, ["check", name, "--from", "-"], .Some(content), .Final, FAST_TIMEOUT_NS, false)
     s.editor.checking = true
+    s.editor.checking_job = .Some(id)
     s.editor.validation = .Validating
     s.editor.error = .None
-    let revision = s.editor.revision
-    let _ = start_job(mut s, .EditorCheck { name: name.clone(), revision }, ["check", name, "--from", "-"], .Some(content), .Final, FAST_TIMEOUT_NS, false)
 }
 
 /// The document the probe runs on, without pushing the guided form into the buffer.
@@ -1514,9 +1563,9 @@ fn editor_probe_content(s: State, model: singswitch.form.Model) -> Result<str, s
 }
 
 pub fn editor_test_latency(mut s: State) {
-    if !s.editor.loaded || !s.settings.latency_testing_enabled { return }
+    if s.is_busy() || !s.editor.loaded || !s.settings.latency_testing_enabled { return }
     let .Some(name) = s.editor.profile.clone() else { return }
-    if s.editor.latency is .Measuring { .. } { return }
+    if s.editor.latency is .Measuring { revision } && revision == s.editor.revision { return }
     let model = match editor_model(s) {
         .Ok(m) => m
         .Err(msg) => {
@@ -1561,6 +1610,7 @@ pub fn editor_save(mut s: State, activate: bool) {
 
 priv fn editor_save_content(mut s: State, name: str, content: str, activate: bool, allow_invalid: bool) {
     if editor_busy_for_save(s) { return }
+    if !(s.editor.profile is .Some(current) && current == name) { return }
     let args: Vec<str> = ["edit", name.clone(), "--from", "-"]
     if allow_invalid { args.push("--allow-invalid") }
     s.editor.json_text = content.clone()
@@ -1573,7 +1623,8 @@ priv fn editor_save_content(mut s: State, name: str, content: str, activate: boo
     s.editor.last_submitted = .Some(content.clone())
     drop_draft(mut s, name)
     if activate { clear_notice_for(mut s, .Editor) }
-    let _ = start_job(mut s, .EditorSave { name: name.clone(), activate, content: content.clone(), allow_invalid }, args, .Some(content.clone()), .Final, SWITCH_TIMEOUT_NS, true)
+    let id = start_job(mut s, .EditorSave { name: name.clone(), activate, content: content.clone(), allow_invalid }, args, .Some(content.clone()), .Final, SWITCH_TIMEOUT_NS, true)
+    s.editor.saving_job = .Some(id)
 }
 
 /// Applies the guided form to the JSON buffer, as the JSON tab shows it.
@@ -1598,7 +1649,7 @@ priv fn apply_guided_buffer(mut s: State, model: singswitch.form.Model) -> Resul
 /// "Save as draft…" in the editor options menu: the JSON tab hands over its raw
 /// buffer, while the guided tab folds the form into the buffer first.
 pub fn ask_save_draft(mut s: State) {
-    if !s.editor.loaded || s.is_busy() { return }
+    if !s.editor.loaded || s.is_busy() || s.editor.checking { return }
     let .Some(name) = s.editor.profile.clone() else { return }
     let is_active = s.active_name() == .Some(name.clone())
     if is_active { return }
@@ -1614,7 +1665,7 @@ pub fn ask_save_draft(mut s: State) {
 /// "Save Draft..." in the invalid-config banner: validates the buffer and stays
 /// silent when it cannot be turned into a document.
 pub fn ask_save_draft_from_banner(mut s: State) {
-    if !s.editor.loaded || s.is_busy() { return }
+    if !s.editor.loaded || s.is_busy() || s.editor.checking { return }
     let .Some(name) = s.editor.profile.clone() else { return }
     let is_active = s.active_name() == .Some(name.clone())
     if is_active { return }
@@ -1630,61 +1681,92 @@ pub fn ask_save_draft_from_banner(mut s: State) {
     s.dialog = .ConfirmSaveDraft { name, content }
 }
 
-priv fn on_editor_save(mut s: State, name: str, activate: bool, content: str, allow_invalid: bool, move result: Result<std.json.Value, singswitch.Error>) {
-    s.editor.saving = false
-    s.editor.saving_activate = false
+priv fn on_editor_save(mut s: State, id: u64, name: str, activate: bool, content: str, allow_invalid: bool, move result: Result<std.json.Value, singswitch.Error>) {
+    let mine = (s.editor.saving_job is .Some(job) && job == id)
+        && (s.editor.profile is .Some(current) && current == name)
+    // Edits made while the save was in flight must survive its reply; only an untouched buffer
+    // takes the saved document as its new working copy.
+    let unchanged = mine && (editor_content_for_stash(s) is .Some(now) && now == content)
+    if mine {
+        s.editor.saving = false
+        s.editor.saving_job = .None
+        s.editor.saving_activate = false
+    }
     match move result {
         .Ok(v) => {
             let r = parse_edit(v)
-            s.editor.disk = content.clone()
-            s.editor.json_text = content.clone()
-            let len = s.editor.json_text.len()
-            s.editor.json_cursor = len
-            s.editor.last_submitted = .None
-            s.editor.external_change = false
-            s.editor.missing = r.missing.clone()
-            let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(content)
-            match move parsed {
-                .Ok(m) => {
-                    let port = "${m.server_port}"
-                    let mtu = "${m.tun_mtu}"
-                    s.editor.model = m.clone()
-                    s.editor.disk_model = .Some(m)
-                    s.editor.port_text = port
-                    s.editor.mtu_text = mtu
-                }
-                .Err(_) => { s.editor.disk_model = .None }
-            }
-            s.editor.revision = s.editor.revision.wrapping_add(1u64)
-            editor_derived(mut s)
-            if !allow_invalid {
-                if r.valid {
-                    s.editor.validation = .Valid
-                    s.editor.error = .None
-                    clear_notice_for(mut s, .Editor)
+            if mine {
+                let parsed: Result<singswitch.form.Model, singswitch.Error> = try singswitch.form.Model.from_json_str(content)
+                s.editor.disk = content.clone()
+                s.editor.last_submitted = .None
+                s.editor.external_change = false
+                if unchanged {
+                    s.editor.json_text = content.clone()
+                    let len = s.editor.json_text.len()
+                    s.editor.json_cursor = len
+                    s.editor.missing = r.missing.clone()
+                    match move parsed {
+                        .Ok(m) => {
+                            let port = "${m.server_port}"
+                            let mtu = "${m.tun_mtu}"
+                            s.editor.model = m.clone()
+                            s.editor.disk_model = .Some(m)
+                            s.editor.port_text = port
+                            s.editor.mtu_text = mtu
+                        }
+                        .Err(_) => { s.editor.disk_model = .None }
+                    }
+                    drop_draft(mut s, name)
                 } else {
-                    let why = if r.message.is_empty() { "sing-box rejected the document" } else { r.message.clone() }
-                    s.editor.validation = .Invalid { message: why.clone() }
-                    s.editor.error = .None
-                    set_notice(mut s, .Editor, .Error, why)
+                    match move parsed {
+                        .Ok(m) => { s.editor.disk_model = .Some(m) }
+                        .Err(_) => { s.editor.disk_model = .None }
+                    }
+                    s.editor.validation = .None
+                }
+                s.editor.latency = .None
+                s.editor.revision = s.editor.revision.wrapping_add(1u64)
+                editor_derived(mut s)
+                if !allow_invalid {
+                    if r.valid {
+                        if unchanged {
+                            s.editor.validation = .Valid
+                            s.editor.error = .None
+                        }
+                        clear_notice_for(mut s, .Editor)
+                    } else {
+                        let why = if r.message.is_empty() { "sing-box rejected the document" } else { r.message.clone() }
+                        if unchanged {
+                            s.editor.validation = .Invalid { message: why.clone() }
+                            s.editor.error = .None
+                        }
+                        set_notice(mut s, .Editor, .Error, why)
+                    }
                 }
             }
             refresh(mut s, true)
-            if activate && r.valid && r.ready && !allow_invalid {
+            if mine && activate && r.valid && r.ready && !allow_invalid {
                 if begin(mut s, .Connect { name: name.clone() }, .Editor) { s.watch = .Off }
             }
         }
         .Err(e) => {
             let message = error_text(e)
-            s.editor.validation = .Invalid { message: message.clone() }
-            set_notice(mut s, .Editor, .Error, message)
+            if mine {
+                if unchanged {
+                    s.editor.validation = .Invalid { message: message.clone() }
+                }
+                s.editor.last_submitted = .None
+                set_notice(mut s, .Editor, .Error, message)
+            }
         }
     }
 }
 
-priv fn on_editor_check(mut s: State, name: str, revision: u64, move result: Result<std.json.Value, singswitch.Error>) {
-    let _ = name
+priv fn on_editor_check(mut s: State, id: u64, name: str, revision: u64, move result: Result<std.json.Value, singswitch.Error>) {
+    if !(s.editor.checking_job is .Some(job) && job == id) { return }
     s.editor.checking = false
+    s.editor.checking_job = .None
+    if !(s.editor.profile is .Some(current) && current == name) { return }
     if s.editor.revision != revision { return }
     match move result {
         .Ok(v) => {
@@ -1711,7 +1793,12 @@ priv fn on_editor_check(mut s: State, name: str, revision: u64, move result: Res
 
 priv fn on_editor_latency(mut s: State, name: str, revision: u64, move result: Result<std.json.Value, singswitch.Error>) {
     if !(s.editor.profile is .Some(current) && current == name) { return }
-    if s.editor.revision != revision { return }
+    if s.editor.revision != revision {
+        if s.editor.latency is .Measuring { revision: measured } && measured == revision {
+            s.editor.latency = .None
+        }
+        return
+    }
     match move result {
         .Ok(v) => {
             let ms: Result<f64, singswitch.Error> = try parse_latency(v)

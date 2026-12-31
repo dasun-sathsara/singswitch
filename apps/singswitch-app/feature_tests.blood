@@ -307,3 +307,38 @@ test "drafts survive leaving the editor and return when the profile is reopened"
     update(mut s, .EditorLoaded { name: "home-vless", content: FIXTURE_PROFILE_JSON })
     assert s.editor.model.server == "192.0.2.99" && s.editor.dirty
 }
+
+test "JSON vertical movement clamps to character boundaries" {
+    let s = fixture_editor_json(false)
+    s.editor.json_text = "ab\néx"
+    s.editor.json_cursor = 1u64
+    update(mut s, .EditorKey { key: .Down, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_cursor == 3u64
+    update(mut s, .EditorKey { key: .Char { ch: 'z' }, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_text == "ab\nzéx"
+    s.editor.json_text = "0123456789\nab\ncd"
+    s.editor.json_cursor = 0u64
+    update(mut s, .EditorKey { key: .Down, mods: ui.Mods {}, repeat: false })
+    assert s.editor.json_cursor == 11u64
+}
+
+test "JSON cmd-backspace deletes to the start of the line" {
+    let s = fixture_editor_json(false)
+    s.editor.json_text = "{\n  \"a\": 1\n}"
+    s.editor.json_cursor = 10u64
+    update(mut s, .EditorKey { key: .Backspace, mods: ui.Mods { cmd: true }, repeat: false })
+    assert s.editor.json_text == "{\n\n}"
+    s.editor.json_text = "{\n  \"a\": 1\n}"
+    s.editor.json_cursor = 2u64
+    update(mut s, .EditorKey { key: .Delete, mods: ui.Mods { cmd: true }, repeat: false })
+    assert s.editor.json_text == "{\n\n}"
+}
+
+test "editor disk read error clears after a readable check" {
+    let s = fixture_editor(false)
+    update(mut s, .EditorDiskChecked { name: "home-vless", content: .None })
+    assert s.editor.load_error is .Some(_)
+    let changed = FIXTURE_PROFILE_JSON.replace("104.28.19.42", "192.0.2.77")
+    update(mut s, .EditorDiskChecked { name: "home-vless", content: .Some(changed) })
+    assert s.editor.load_error is .None
+}

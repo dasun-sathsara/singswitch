@@ -16,6 +16,7 @@ test "shell_quote and applescript_literal escape exactly" {
     assert shell_quote("it's") == "'it'\\''s'"
     assert shell_quote("") == "''"
     assert applescript_literal("a\\b\"c\nd") == "a\\\\b\\\"c\\nd"
+    assert applescript_literal("a\rb") == "a\\rb"
     assert admin_applescript("echo \"hi\"") == "do shell script \"echo \\\"hi\\\"\" with administrator privileges"
 }
 

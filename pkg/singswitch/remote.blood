@@ -21,7 +21,10 @@ pub fn normalise_profile_url(raw_url: str) -> str fails { singswitch.Error } {
     let end: u64 = 0
     while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
     let host = rest[0..end]
-    let spaced = for i in 0..host.len() { if std.text.is_ascii_space(host.byte(i)) { break true } } else { false }
+    let spaced = for c in host.chars() {
+        let u: u32 = c
+        if u <= 0x20u32 || u == 0x7fu32 || std.text.is_whitespace(c) { break true }
+    } else { false }
     if host.is_empty() || spaced { fail invalid_url(trimmed) }
     trimmed.clone()
 }

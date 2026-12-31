@@ -31,6 +31,7 @@ pub fn menu_overlay(s: State, t: Theme, mut v: ui.View<Msg>) {
 
     let layer = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack("menu_layer", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseMenu)
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("menu_backdrop", ui.Box { style: clear, w: .Fill, h: .Fill })
         v.on_click(.CloseMenu)
@@ -204,12 +205,15 @@ pub fn menu_body(s: State, t: Theme, mut v: ui.View<Msg>) {
         .EditorOverflow => {
             let busy = s.is_busy()
             let dirty = s.editor.dirty
-            let active = s.status is .Some(st) && st.running && s.live_profile() is .Some(live) && s.editor.profile is .Some(editing_name) && live == editing_name
-            menu_item(mut v, "validate", "Validate", .CircleCheck, 0u8, leading, !busy, t, .EditorValidate)
+            let active = if s.editor.profile is .Some(editing_name) {
+                let editing = editing_name.clone()
+                s.active_name() == .Some(editing)
+            } else { false }
+            menu_item(mut v, "validate", "Validate", .CircleCheck, 0u8, leading, !busy && !s.editor.checking, t, .EditorValidate)
             menu_item(mut v, "format", "Format JSON", .FileText, 0u8, leading, !busy, t, .EditorFormat)
             menu_separator(mut v, "sep", t)
             menu_item(mut v, "revert", "Revert changes", .RefreshCw, 0u8, leading, dirty && !busy, t, .EditorRevert)
-            menu_item(mut v, "draft", "Save as draft…", .FilePlus, 0u8, leading, !busy && !active, t, .AskSaveDraft)
+            menu_item(mut v, "draft", "Save as draft…", .FilePlus, 0u8, leading, !busy && !s.editor.checking && !active, t, .AskSaveDraft)
         }
         .SpeedBytes => {
             let bytes = s.settings.speed_test_bytes
